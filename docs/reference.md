@@ -913,19 +913,73 @@ height is `max(order earliest_submit_height, ticket bound_change_height)`; when 
 key with a cutoff is refused (`DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE`).
 
 `VerifyDispatchResultHeaderParams` = `{ chainId, sessionId, taskId, taskHash, builders,
-earliestSubmitHeight?, keys }` (`keys`: anything with `getCurrentServiceKey`, e.g. `HubReader`).
-It checks that the winner ticket binds the order (chain, session, task, the signed `task_hash`)
+earliestSubmitHeight?, orderSequence?, modelId?, profileVersion?, keys, draw, drawCache? }`
+(`keys`: anything with `getCurrentServiceKey`; `draw`: a `DispatchDrawReader`; `HubReader` is
+both). It checks that the winner ticket binds the order (chain, session, task, the signed `task_hash`)
 and that its Builder is in `builders`; that the accept names the same task, `task_hash` and the
 ticket's digest, by the ticket's target; that the header is signed by the ticket's Builder with a
 nonce not older than the ticket's; that the ticket is signed by its Builder and the accept by the
 Worker (the header's signature does not vouch for them); and that the Worker's current key is
 `ACTIVE`. Each key binding read must name the signer it was read for (Builder for the header and
-ticket, Cortex for the accept), else `DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE`. It does not verify the
-VRF draw or the roster behind the ticket. `VerifiedDispatchResult` = `{ taskId, taskHash, dispatchTicketHash,
+ticket, Cortex for the accept), else `DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE`. It also verifies the
+ticket's VRF draw against the order (below). `VerifiedDispatchResult` = `{ taskId, taskHash, dispatchTicketHash,
 dispatchAcceptDigest, builder, winnerWorker, workerServicePubKey, recordStatus }`, with
 `recordStatus` `'PENDING' | 'RECORDED' | 'REJECTED'`. Errors: `DATA_OUTPUT_DISPATCH_HEADER_INVALID`,
 `DATA_OUTPUT_DISPATCH_BUILDER_UNEXPECTED`, `DATA_OUTPUT_DISPATCH_SIGNATURE_INVALID`,
-`DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE`, `OUTPUT_TRUST_ANCHOR_WORKER_KEY_INACTIVE`.
+`DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE`, `OUTPUT_TRUST_ANCHOR_WORKER_KEY_INACTIVE`, and the draw
+errors below.
+
+**The VRF draw.** A Builder picks the Worker with a VRF whose input the user's own order fixes:
+
+```ts
+function dispatchVrfAlpha(input: DispatchVrfInput): Uint8Array               // 32-byte VRF input
+function reduceDispatchRandomness(beta: Uint8Array): Uint8Array              // 64-byte output -> ticket vrf_output
+function verifyDispatchVrf(publicKey, alpha, proof, randomness): boolean
+function ecvrfVerify(publicKey, alpha, proof): Uint8Array | undefined        // RFC 9381 ECVRF-EDWARDS25519-SHA512-ELL2
+function dispatchEpochOf(orderHeight: bigint, epochLengthBlocks: bigint): { epoch: bigint; referenceHeight: bigint }
+function resolveDispatchEpochSeed(orderHeight: bigint, epochLengthBlocks: bigint, beacon: BeaconView): DispatchEpochSeed
+function verifyDispatchDraw(ticket: DispatchTicketV1, p: VerifyDispatchDrawParams): Promise<void>
+class DispatchDrawCache { reader(reader: DispatchDrawReader): DispatchDrawReader; invalidate(): void }
+```
+
+`verifyDispatchDraw` (run by `verifyDispatchResultHeader`, its reads alongside the service key
+reads) checks, with the epoch, session and sequence taken from the order and never from the
+ticket:
+
+- `epoch = earliest_submit_height / epoch_length_blocks` (integer division); the ticket's
+  `vrf_epoch` is that epoch, its `reference_height` is `epoch * epoch_length_blocks`, its scheme is
+  the Builder VRF and its `order_sequence` is the order's (`DATA_OUTPUT_DISPATCH_VRF_EPOCH_MISMATCH`,
+  `DATA_OUTPUT_DISPATCH_VRF_INVALID`);
+- the epoch seed is the randomness of the beacon at exactly that height, which must be a verified
+  `proposer_vrf_v1` beacon. A placeholder beacon is not a seed, and epoch zero has none
+  (`DATA_OUTPUT_DISPATCH_VRF_SEED_UNAVAILABLE`);
+- the Builder's VRF key: the active key, only when `active_from_epoch <= epoch`. A pending key is
+  never used; an answer whose pending key should already be active is read once more
+  (`DATA_OUTPUT_DISPATCH_VRF_KEY_UNAVAILABLE`). The chain also keeps retired keys for earlier
+  epochs; the REST query does not return them, so a ticket of an epoch before the active key's
+  is refused;
+- `vrf_proof` (80 bytes) verifies under that key over
+  `alpha = SHA-256(FRAME_V1("TRUEOPEN_DISPATCH_VRF_INPUT_V1", chain_id, epoch, epoch_seed, session_id, order_sequence))`,
+  and `vrf_output` is `SHA-256("TRUEOPEN_DISPATCH_RANDOMNESS_V1" || 0x00 || beta)` of its 64-byte
+  output. Non-canonical or small-order public keys, a non-canonical Gamma and `s` at or above the
+  group order are refused (`DATA_OUTPUT_DISPATCH_VRF_INVALID`);
+- the ticket's target is in the ticket's candidate pool snapshot with the same `slot` and
+  `slot_version` and a non-zero `candidate_weight` for the order's `model_id` and
+  `profile_version`, and the snapshot is of the order's epoch
+  (`DATA_OUTPUT_DISPATCH_TARGET_NOT_IN_POOL`).
+
+Without `earliestSubmitHeight`, `orderSequence`, `modelId` and `profileVersion` the draw cannot be
+checked and the ticket is refused (`DATA_OUTPUT_DISPATCH_DRAW_UNVERIFIABLE`). Not verified: the
+draw **order** and the **roster**. The randomness is checked, but not that the target is the first
+available member of the weighted order it yields, so a Builder can still name any member of the
+pool; the chain decides that when it records the dispatch.
+
+`DispatchDrawReader` = `{ getEpochLengthBlocks, getBeacon, getBuilderVrfKey,
+getCandidatePoolSnapshot, getCandidatePoolSnapshotMember }`. `DispatchDrawCache` reuses those
+reads across calls: a committed beacon, a snapshot header and a membership until evicted, the
+epoch length and VRF keys for `DISPATCH_DRAW_MUTABLE_READ_TTL_MS` (60 s); and it remembers each
+verified ticket, so a header re-sent for it costs no read and no VRF computation. The alpha,
+seed derivation and VRF are pinned by wire's `dispatch_v1.json` vectors and the RFC 9381 examples.
 
 ### 8.3 Streaming
 
@@ -949,7 +1003,7 @@ async *streamOutput(p: StreamOutputParams): AsyncIterable<OutputStreamEvent>
 | `admissionWait?` | `waitForAnchors` with `{ sessionId, ...admissionWait }` (options without `sessionId`); `waitForAnchors` takes precedence. |
 | `pendingAnchors?` | Early subscribe with a promise of `{ taskHash, workerServicePubKey }` the caller already has; takes precedence over `waitForAnchors`. |
 | `maxPendingFrames?` | Read-ahead bound before the anchors arrive (default `DEFAULT_MAX_PENDING_FRAMES`, 256). At the bound the SDK stops reading the subscription; nothing is dropped. |
-| `beforeRecord?` | Stream before the chain records the dispatch (see below). `StreamBeforeRecordOptions` = `{ taskHash, builders, earliestSubmitHeight? }`; pass the `openTask` result. Needs `hub.getCurrentServiceKey`, and `config.taskReader` for the confirmation. Explicit `taskHash` + `workerServicePubKey` + `dispatchTicketHash` take precedence; `waitForAnchors` / `pendingAnchors` are not used with it. |
+| `beforeRecord?` | Stream before the chain records the dispatch (see below). `StreamBeforeRecordOptions` = `{ taskHash, builders, earliestSubmitHeight?, orderSequence?, modelId?, profileVersion? }`; pass the `openTask` result (the model is then taken from its `retryParams.order`). Needs `hub.getCurrentServiceKey` and the draw reads (`getEpochLengthBlocks`, `getBeacon`, `getBuilderVrfKey`, `getCandidatePoolSnapshot`, `getCandidatePoolSnapshotMember`), and `config.taskReader` for the confirmation. Explicit `taskHash` + `workerServicePubKey` + `dispatchTicketHash` take precedence; `waitForAnchors` / `pendingAnchors` are not used with it. |
 | `signal?` | Abort: closes the subscription and any anchor wait, throws `OUTPUT_STREAM_ABORTED`. |
 
 `OutputStreamEvent`:
@@ -987,15 +1041,27 @@ first:
 
 - The header is checked with `verifyDispatchResultHeader` (§8.2a): the winner ticket binds
   this order and comes from one of `builders`, the accept is of that ticket by its target, the
-  header and ticket are signed by the ticket's Builder and the accept by the Worker, and the
-  Worker's current key is `ACTIVE`. Anything else is a bad source (the next source is tried);
-  nothing is delivered from it.
+  header and ticket are signed by the ticket's Builder and the accept by the Worker, the ticket's
+  VRF draw is the one this order fixes and its target is in the epoch's candidate pool, and the
+  Worker's current key is `ACTIVE`. Anything else is a bad source and nothing is delivered from
+  it: the next source is tried, and with a single source the SDK subscribes to the same Builder
+  again and gives up at the retry limit (`DATA_OUTPUT_STREAM_RETRIES_EXHAUSTED`).
+- The draw needs the order's own `earliestSubmitHeight`, `orderSequence`, `modelId` and
+  `profileVersion` (an `OpenTaskResult` has them all); without them every header is refused
+  (`DATA_OUTPUT_DISPATCH_DRAW_UNVERIFIABLE`). An `orderSequence` that does not derive the
+  stream's `taskId` is `SDK_LOCAL_TASK_ID_MISMATCH`.
 - Frames are then verified exactly as usual against the header's ticket and the Worker's
   current key, and delivered at once with `recorded: false`.
 - Signer keys are read once per stream (the Builder keys as soon as the stream starts), so the
   header the Builder re-sends on every record status change and resubscription is verified
   without a chain read; a header that does not verify with the cached keys is verified once
   more with fresh reads. The chain confirmation always reads afresh.
+- The draw's reads (epoch length, epoch beacon, Builder VRF key, candidate pool snapshot and
+  membership) are kept per client, across streams, and each verified ticket is remembered, so a
+  re-sent header costs no read and no VRF computation. The epoch length, the beacon and the
+  Builders' VRF keys are read while the subscription opens. A header refused for the Builder's
+  VRF key or proof is verified once more with fresh reads. `invalidateChainReadCache()` drops
+  them.
 - A RECORDED header (or a verified fin, whichever comes first) starts a chain read
   (`waitForOutputTrustAnchors`, paced by `admissionWait`'s `pollIntervalMs` / `timeoutMs`). When
   the anchors name the same `task_hash`, ticket and Worker with the same key, later chunks carry
@@ -1011,11 +1077,14 @@ first:
 - After `NEXUS_INGRESS_ATTEMPT_STALE` the replacement header is verified the same way (not
   through `resolveDispatchResult`) and is provisional until the chain records it.
 - Without `beforeRecord` nothing changes, and chunks have no `recorded` field.
-- Trust: output delivered with `recorded: false` trusts the dispatching Builder's statement of
-  who won. The SDK verifies the signatures, the ticket and the accept, but not the VRF draw or
-  the roster behind the ticket. The exposure is bounded by the chain's
-  `max_prerecord_output_tokens`, and if the chain records another attempt the stream resets.
-- `config.taskReader`, `hub.getCurrentServiceKey` and `admissionWait`'s `pollIntervalMs` /
+- Trust: the SDK verifies the signatures, the ticket and the accept, and the ticket's VRF draw
+  against this order (epoch, seed, the Builder's VRF key, proof and output, and that the target is
+  in the epoch's candidate pool with a weight for the order's model profile). It does not verify
+  the draw order or the roster, so output delivered with `recorded: false` still trusts the
+  dispatching Builder's statement of which pool member won: a Builder can name any member of the
+  pool. The exposure is bounded by the chain's `max_prerecord_output_tokens`, and if the chain
+  records another attempt the stream resets.
+- `config.taskReader`, `hub.getCurrentServiceKey`, the hub's draw reads and `admissionWait`'s `pollIntervalMs` /
   `timeoutMs` are checked when the stream starts (`SDK_LOCAL_TRUST_ANCHORS_UNCONFIGURED`,
   `SDK_LOCAL_POLL_INTERVAL_INVALID`, `SDK_LOCAL_TIMEOUT_INVALID`), before anything is subscribed.
 
@@ -1291,7 +1360,9 @@ class RestChainReader  // task.v1.Query (session / task / infer receipt)
 `HubReader` (`baseUrl`, `fetch`, `retry?`) reads: models (`listModels`), profiles
 (`getProfile`), pricing, builder set by height (`getBuilderSetAtHeight`), service
 descriptors (`getServiceDescriptor`), current service keys (`getCurrentServiceKey`, with the
-previous proof key and an explicit `revokedHeight` when the chain reports them),
+previous proof key and an explicit `revokedHeight` when the chain reports them), the dispatch
+draw's facts (`getEpochLengthBlocks`, `getBuilderVrfKey`, `getCandidatePoolSnapshot`,
+`getCandidatePoolSnapshotMember`, with `getBeacon`),
 `business_denom` (`getBusinessDenom`), and manifest state
 (`getProfileManifestState`). Hash32 fields decode to `0x` + 64 lowercase hex through
 `restHash32`: the `0x` form passes through, a protojson base64 value is converted, and a bare

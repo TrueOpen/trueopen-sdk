@@ -257,3 +257,43 @@ export interface TaskGenerationLimits {
   readonly stopSequenceMaxTotalBytes: bigint;
   readonly stopTokenMaxItems: bigint;
 }
+
+/** `source_tag` of a beacon produced by the block proposer's VRF (the only source dispatch seeds accept). */
+export const BEACON_SOURCE_PROPOSER_VRF_V1 = 'proposer_vrf_v1';
+
+/**
+ * A Builder's VRF key row (hub.v1 VrfKey query with participant type BUILDER). The active key
+ * serves epochs from `activeFromEpoch` on; a pending key replaces it at `pendingFromEpoch` and
+ * must never be used before the chain activates it.
+ */
+export interface BuilderVrfKey {
+  /** 32-byte ed25519 public key; empty when the row has no active key. */
+  readonly activeVrfPubKey: Uint8Array;
+  readonly activeFromEpoch: bigint;
+  readonly pendingVrfPubKey?: Uint8Array;
+  readonly pendingFromEpoch?: bigint;
+  readonly vrfAuthorizationNonce: bigint;
+}
+
+/** The header fields of a candidate pool snapshot that dispatch verification reads. */
+export interface CandidatePoolSnapshotHeader {
+  /** Hash32 text, `0x` + 64 lowercase hex. */
+  readonly snapshotId: string;
+  /** The epoch the snapshot was built for. */
+  readonly epoch: bigint;
+  /** CANDIDATE_POOL_SNAPSHOT_STATUS_* (may be empty). */
+  readonly status: string;
+}
+
+/**
+ * One operator's membership in a candidate pool snapshot, with the weight frozen for one model
+ * profile (hub.v1 CandidatePoolSnapshotMember query). An operator outside the snapshot is
+ * `inPool: false` with zero values.
+ */
+export interface CandidatePoolSnapshotMember {
+  readonly inPool: boolean;
+  readonly slot: number;
+  readonly slotVersion: bigint;
+  /** The frozen draw weight for the requested model profile; 0 when it has none. */
+  readonly candidateWeight: bigint;
+}

@@ -19,6 +19,7 @@ import type { DispatchSignedMessageName, VerifyDispatchResultHeaderParams } from
 import type { ServiceKeyBinding } from '../../src/types/hub';
 import { fromHex, toHex } from '../../src/util/bytes';
 import { hash32Text } from '../../src/codec/hash32';
+import { DRAW_MODEL_ID, DRAW_PROFILE_VERSION, wireVectorHeader } from '../helpers/dispatch-draw-fixture';
 
 // Pinned by third_party/wire/testdata/v1/task/dispatch_v1.json: wire's published direct-dispatch
 // projections (protobuf, preimage, digest, signature, public key) for the three messages.
@@ -46,7 +47,8 @@ interface RetainedCase {
   readonly allowed: boolean;
 }
 
-const doc = JSON.parse(readFileSync('third_party/wire/testdata/v1/task/dispatch_v1.json', 'utf8')) as { vectors: Vector[] };
+const doc = JSON.parse(readFileSync('third_party/wire/testdata/v1/task/dispatch_v1.json', 'utf8')) as { vectors: Vector[]; vrf: { proof_hex: string; public_key_hex: string } };
+const wireVrf = doc.vrf;
 const vector = (name: string): Vector => doc.vectors.find((v) => v.name === name)!;
 const rotation = JSON.parse(readFileSync('third_party/wire/testdata/v1/shared/service_key_rotation_v1.json', 'utf8')) as {
   retained_message_cases: RetainedCase[];
@@ -150,9 +152,12 @@ describe('service key generation selection follows wire rotation cases', () => {
 });
 
 describe('verifyDispatchResultHeader', () => {
-  const v = vector('nexus_v1_dispatchresultheaderv1');
-  const base = (): DispatchResultHeaderV1 => fromBinary(DispatchResultHeaderV1Schema, fromHex(v.protobuf_hex));
+  // wire's header vector, with wire's published VRF proof on its ticket (the header vector itself
+  // carries a placeholder proof) and re-signed with the vector key.
+  const fx = wireVectorHeader();
+  const base = fx.header;
   const h0 = base();
+  const drawChain = fx.chain();
   const BUILDER = h0.winnerTicket!.builderAddress;
   const pub = (priv: Uint8Array): Uint8Array => secp256k1.getPublicKey(priv, true);
   const binding = (pt: string, addr: string, key = pub(VECTOR_PRIV), extra: Partial<ServiceKeyBinding> = {}): ServiceKeyBinding => ({
@@ -169,8 +174,18 @@ describe('verifyDispatchResultHeader', () => {
     taskHash: hash32Text(h0.winnerTicket!.taskHash),
     builders: [BUILDER],
     keys,
+    earliestSubmitHeight: fx.order.earliestSubmitHeight,
+    orderSequence: fx.order.orderSequence,
+    modelId: DRAW_MODEL_ID,
+    profileVersion: DRAW_PROFILE_VERSION,
+    draw: drawChain.reader,
     ...over,
   });
+  const without = (field: keyof VerifyDispatchResultHeaderParams, over: Partial<VerifyDispatchResultHeaderParams> = {}): VerifyDispatchResultHeaderParams => {
+    const p = { ...params(over) } as Partial<VerifyDispatchResultHeaderParams>;
+    delete p[field];
+    return p as VerifyDispatchResultHeaderParams;
+  };
   const sign = (digest: Uint8Array, priv = VECTOR_PRIV): Uint8Array => secp256k1.sign(digest, priv).toCompactRawBytes();
   /** Re-sign the header (after changing its ticket or accept) with the Builder key. */
   const resignHeader = (h: DispatchResultHeaderV1, priv = VECTOR_PRIV): DispatchResultHeaderV1 => {
@@ -182,8 +197,8 @@ describe('verifyDispatchResultHeader', () => {
   it('verifies the wire vector header and reports the attempt it names', async () => {
     const r = await verifyDispatchResultHeader(base(), params());
     expect(r).toMatchObject({
-      dispatchTicketHash: `0x${vector('task_v1_dispatchticketv1').digest_hex}`,
-      dispatchAcceptDigest: `0x${vector('task_v1_dispatchacceptv1').digest_hex}`,
+      dispatchTicketHash: hash32Text(dispatchTicketDigest(h0.winnerTicket!)),
+      dispatchAcceptDigest: hash32Text(dispatchAcceptDigest(h0.accept!)),
       builder: BUILDER,
       winnerWorker: h0.accept!.member!.operatorAddress,
       recordStatus: 'PENDING',
@@ -242,14 +257,15 @@ describe('verifyDispatchResultHeader', () => {
     const rotatedKeys = {
       async getCurrentServiceKey(pt: string, addr: string) {
         return pt === 'PARTICIPANT_TYPE_BUILDER'
-          ? binding(pt, addr, pub(OTHER_PRIV), { serviceAuthorizationNonce: 2n, previousServicePubKey: pub(VECTOR_PRIV), previousServiceAuthorizationNonce: 1n, previousRetiredHeight: 100n })
+          ? binding(pt, addr, pub(OTHER_PRIV), { serviceAuthorizationNonce: 2n, previousServicePubKey: pub(VECTOR_PRIV), previousServiceAuthorizationNonce: 1n, previousRetiredHeight: 110n })
           : binding(pt, addr);
       },
     } as VerifyDispatchResultHeaderParams['keys'];
     // The ticket (nonce 1) now needs the previous key, which needs the order height.
-    await expect(verifyDispatchResultHeader(rotated, params({ keys: rotatedKeys }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE' });
-    await expect(verifyDispatchResultHeader(rotated, params({ keys: rotatedKeys, earliestSubmitHeight: 99n }))).resolves.toMatchObject({ recordStatus: 'PENDING' });
-    await expect(verifyDispatchResultHeader(rotated, params({ keys: rotatedKeys, earliestSubmitHeight: 100n }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE' });
+    await expect(verifyDispatchResultHeader(rotated, without('earliestSubmitHeight', { keys: rotatedKeys }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE' });
+    // Heights 109 and 110 are both of the ticket's epoch; only the first is below the cutoff.
+    await expect(verifyDispatchResultHeader(rotated, params({ keys: rotatedKeys, earliestSubmitHeight: 109n }))).resolves.toMatchObject({ recordStatus: 'PENDING' });
+    await expect(verifyDispatchResultHeader(rotated, params({ keys: rotatedKeys, earliestSubmitHeight: 110n }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE' });
     const zero = base();
     zero.serviceAuthorizationNonce = 0n;
     await expect(verifyDispatchResultHeader(resignHeader(zero), params())).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE' });
@@ -276,6 +292,61 @@ describe('verifyDispatchResultHeader', () => {
       },
     } as VerifyDispatchResultHeaderParams['keys'];
     await expect(verifyDispatchResultHeader(base(), params({ keys: revoked }))).rejects.toMatchObject({ code: 'OUTPUT_TRUST_ANCHOR_WORKER_KEY_INACTIVE' });
+  });
+
+  it('verifies the ticket draw against the order, alongside the key reads', async () => {
+    const chain = fx.chain();
+    // The ticket's proof is wire's published one, under wire's published VRF key.
+    expect(toHex(h0.winnerTicket!.vrfProof)).toBe(wireVrf.proof_hex);
+    expect(toHex(fx.vrfPublicKey)).toBe(wireVrf.public_key_hex);
+    chain.latencyMs = 20;
+    const started: string[] = [];
+    const slowKeys = {
+      async getCurrentServiceKey(pt: string, addr: string) {
+        started.push(pt);
+        await new Promise((r) => setTimeout(r, 20));
+        return binding(pt, addr);
+      },
+    } as VerifyDispatchResultHeaderParams['keys'];
+    const pending = verifyDispatchResultHeader(base(), params({ draw: chain.reader, keys: slowKeys }));
+    // Two service key reads and the five draw reads are in flight together.
+    expect(started).toHaveLength(2);
+    expect(chain.reads).toHaveLength(5);
+    await expect(pending).resolves.toMatchObject({ recordStatus: 'PENDING' });
+    expect(chain.reads).toHaveLength(5);
+  });
+
+  it('refuses a ticket whose draw is not the one the order fixes', async () => {
+    // Without the order height there is no epoch to check the draw against.
+    await expect(verifyDispatchResultHeader(base(), without('earliestSubmitHeight'))).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_DRAW_UNVERIFIABLE' });
+    await expect(verifyDispatchResultHeader(base(), without('orderSequence'))).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_DRAW_UNVERIFIABLE' });
+    await expect(verifyDispatchResultHeader(base(), without('modelId'))).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_DRAW_UNVERIFIABLE' });
+    await expect(verifyDispatchResultHeader(base(), without('profileVersion'))).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_DRAW_UNVERIFIABLE' });
+    // An order of the next epoch.
+    await expect(verifyDispatchResultHeader(base(), params({ earliestSubmitHeight: 200n }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_VRF_EPOCH_MISMATCH' });
+    // The vector's own placeholder proof, validly signed by the Builder.
+    const placeholder = base();
+    placeholder.winnerTicket!.vrfProof = new Uint8Array([1, 1, 1, 1]);
+    await expect(verifyDispatchResultHeader(fx.resign(placeholder), params())).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_VRF_INVALID' });
+    const output = base();
+    output.winnerTicket!.vrfOutput = new Uint8Array(32).fill(8);
+    await expect(verifyDispatchResultHeader(fx.resign(output), params())).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_VRF_INVALID' });
+    // A target outside the pool, accepted and signed by that target.
+    const outsider = fx.chain();
+    outsider.members.clear();
+    await expect(verifyDispatchResultHeader(base(), params({ draw: outsider.reader }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_TARGET_NOT_IN_POOL' });
+    const noKey = fx.chain();
+    noKey.vrfKeys.clear();
+    await expect(verifyDispatchResultHeader(base(), params({ draw: noKey.reader }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_VRF_KEY_UNAVAILABLE' });
+    const placeholderBeacon = fx.chain();
+    placeholderBeacon.beacons.set(100n, { ...placeholderBeacon.beacons.get(100n)!, sourceTag: 'placeholder_blockhash_v1', verified: false });
+    await expect(verifyDispatchResultHeader(base(), params({ draw: placeholderBeacon.reader }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_VRF_SEED_UNAVAILABLE' });
+  });
+
+  it('reports a signature failure before a draw failure', async () => {
+    const noKey = fx.chain();
+    noKey.vrfKeys.clear();
+    await expect(verifyDispatchResultHeader(resignHeader(base(), OTHER_PRIV), params({ draw: noKey.reader }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_DISPATCH_SIGNATURE_INVALID' });
   });
 
   it('refuses a header without its ticket or accept', async () => {

@@ -17,7 +17,10 @@
 - New exports: `orderInputTokensDigest`, `orderInputTokensTypedData`, `signOrderInputTokens`,
   `encodeOrderInputTokens`, `committedInputTokenCount`, `checkInputTokenCount` (compares the
   attested count with the count the accepted receipt commits to, per wire
-  `docs/TOKEN_USAGE_V1.md`, and reports `match` / `mismatch` / `unavailable`).
+  `docs/TOKEN_USAGE_V1.md`, and reports `match` / `mismatch` / `unavailable`), and
+  `V1_MAX_TOKENS_PER_ARTIFACT` (8,388,607): an input or generated count above it is unavailable.
+  `committedInputTokenCount` passes every `input_token_count_derivation` case of wire
+  `token_ids_v1.json`.
 - The wire submodule moves to the Verifier-panel audit contract (`541085f`, wire PR #60, not yet
   tagged upstream). The regenerated bindings only add fields; no existing encoding changes.
 

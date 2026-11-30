@@ -9,6 +9,7 @@ import {
   signOrderInputTokens,
   encodeOrderInputTokens,
   committedInputTokenCount,
+  V1_MAX_TOKENS_PER_ARTIFACT,
   checkInputTokenCount,
   inputTokenCountValue,
 } from '../../src/order/input-tokens';
@@ -232,6 +233,28 @@ describe('attested count against the receipt', () => {
     expect(committedInputTokenCount(7n, 0n)).toBeUndefined();
     expect(committedInputTokenCount(30n, 3n)).toBeUndefined();
     expect(committedInputTokenCount(20n, 3n)).toBeUndefined();
+  });
+
+  it('matches every input_token_count_derivation case of wire token_ids_v1.json', () => {
+    const derivation = (
+      JSON.parse(readFileSync('third_party/wire/testdata/v1/task/token_ids_v1.json', 'utf8')) as {
+        input_token_count_derivation: {
+          cases: { name: string; encoded_size_bytes: string; generated_token_count: string; input_token_count: string | null }[];
+        };
+      }
+    ).input_token_count_derivation;
+    expect(derivation.cases.length).toBeGreaterThanOrEqual(20);
+    for (const c of derivation.cases) {
+      const want = c.input_token_count === null ? undefined : BigInt(c.input_token_count);
+      expect(committedInputTokenCount(BigInt(c.encoded_size_bytes), BigInt(c.generated_token_count)), c.name).toBe(want);
+    }
+  });
+
+  it('treats a count above the V1 bound of 8,388,607 tokens per artifact as unavailable', () => {
+    // 4 + 4 * 8_388_607 bytes of input and an empty generated artifact: the largest valid input.
+    expect(committedInputTokenCount(8n + 4n * V1_MAX_TOKENS_PER_ARTIFACT, 0n)).toBe(V1_MAX_TOKENS_PER_ARTIFACT);
+    expect(committedInputTokenCount(8n + 4n * (V1_MAX_TOKENS_PER_ARTIFACT + 1n), 0n)).toBeUndefined();
+    expect(committedInputTokenCount(8n + 4n * (V1_MAX_TOKENS_PER_ARTIFACT + 2n), V1_MAX_TOKENS_PER_ARTIFACT + 1n)).toBeUndefined();
   });
 
   it('reports match, mismatch and unavailable', () => {

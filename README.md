@@ -594,8 +594,9 @@ const client = new TrueOpenClient({
   `input_token_tolerance` is zero ignores the statement.
 - After the receipt is accepted, `checkInputTokenCount({ attested, tokenOpeningEncodedSizeBytes, generatedTokenCount })`
   compares the attested count with the one the receipt commits to and returns `match`,
-  `mismatch` (with the difference) or `unavailable`. It only reports; the SDK sends nothing to the
-  chain about a mismatch.
+  `mismatch` (with the difference) or `unavailable`. A receipt whose input count or generated count
+  is above the V1 bound of 8,388,607 tokens per artifact is `unavailable`. It only reports; the SDK
+  sends nothing to the chain about a mismatch.
 
 Delivered output is already checked against the chain: `confirmOutput` / the assistant view
 recompute the output commitment (MMR root, leaf count, byte size) from the delivered chunks and

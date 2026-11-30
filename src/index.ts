@@ -214,6 +214,7 @@ export {
   signOrderInputTokens,
   encodeOrderInputTokens,
   committedInputTokenCount,
+  V1_MAX_TOKENS_PER_ARTIFACT,
   checkInputTokenCount,
 } from './order/input-tokens';
 export type {

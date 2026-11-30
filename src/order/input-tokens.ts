@@ -183,19 +183,24 @@ export interface InputTokenCountCheck {
   readonly difference?: bigint;
 }
 
+/** The V1 bound on the tokens of one token-ID artifact (input or generated), wire TOKEN_USAGE_V1. */
+export const V1_MAX_TOKENS_PER_ARTIFACT = 8_388_607n;
+
 /**
  * The input token count an accepted receipt commits to (wire docs/TOKEN_USAGE_V1.md):
  * `(S − 8) / 4 − G`, with S the encoded size of the receipt's WORKER_TOKEN_OPENING commitment
- * and G its generated_token_count. Undefined when the rule's validity conditions fail; never
- * truncated, clamped or replaced by a Worker-reported usage figure.
+ * and G its generated_token_count. Undefined when the rule's validity conditions fail, including
+ * an input count or G above the V1 bound of 8,388,607 tokens per artifact; never truncated,
+ * clamped or replaced by a Worker-reported usage figure.
  */
 export function committedInputTokenCount(tokenOpeningEncodedSizeBytes: bigint, generatedTokenCount: bigint): bigint | undefined {
   const s = tokenOpeningEncodedSizeBytes;
   const g = generatedTokenCount;
-  if (s < 8n || g < 0n || (s - 8n) % 4n !== 0n) return undefined;
+  if (s < 8n || g < 0n || g > V1_MAX_TOKENS_PER_ARTIFACT || (s - 8n) % 4n !== 0n) return undefined;
   const total = (s - 8n) / 4n;
   if (total <= g) return undefined;
-  return total - g;
+  const input = total - g;
+  return input > V1_MAX_TOKENS_PER_ARTIFACT ? undefined : input;
 }
 
 /**

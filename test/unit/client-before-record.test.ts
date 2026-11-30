@@ -18,16 +18,26 @@ import type { ServiceKeyBinding } from '../../src/types/hub';
 import type { ChainTaskSnapshot } from '../../src/types/node';
 import { ethSecp256k1Address } from '../../src/signer/eth-secp256k1';
 import { privateKeyTypedDataSigner } from '../../src/signer/typed-data-signer';
+import { deriveTaskId } from '../../src/order/order-signing';
+import { fromHex } from '../../src/util/bytes';
+import { ecvrfPublicKey } from '../helpers/ecvrf-prove';
+import { DRAW_MODEL_ID, DRAW_PROFILE_VERSION, DRAW_VRF_SEED, drawChain, drawTicketFields, seedDrawChain } from '../helpers/dispatch-draw-fixture';
+import type { DrawOrder } from '../helpers/dispatch-draw-fixture';
 
 // streamOutput({ beforeRecord }): output is delivered from the Builder-signed dispatch header
 // before the chain records the dispatch, marked provisional until the chain confirms it.
 
 const CHAIN_ID = 'trueopen-devnet-1';
-const rawTask = new Uint8Array(32).fill(0xe4);
 const rawSession = new Uint8Array(32).fill(0xb7);
 const rawTaskHash = new Uint8Array(32).fill(0xcc);
-const TASK = hash32Text(rawTask);
 const SESSION = hash32Text(rawSession);
+// The order: sequence 1 of the session (which derives the task_id), admissible from height 100,
+// so its dispatch epoch is 1 with 100-block epochs.
+const ORDER: DrawOrder = { chainId: CHAIN_ID, sessionId: rawSession, orderSequence: 1n, earliestSubmitHeight: 100n };
+const TASK = deriveTaskId(SESSION, ORDER.orderSequence);
+const rawTask = fromHex(TASK.slice(2));
+const EPOCH_SEED = new Uint8Array(32).fill(0x5e);
+const SNAPSHOT = new Uint8Array(32).fill(9);
 const TASK_HASH = hash32Text(rawTaskHash);
 const priv = (b: number): Uint8Array => new Uint8Array(32).fill(b);
 const pub = (k: Uint8Array): Uint8Array => secp256k1.getPublicKey(k, true);
@@ -50,6 +60,8 @@ interface AttemptOpts {
   readonly taskHash?: Uint8Array;
   readonly builderPriv?: Uint8Array;
   readonly acceptPriv?: Uint8Array;
+  /** The seed of the VRF key the ticket's proof is made with (default: the Builder's registered one). */
+  readonly vrfSeed?: Uint8Array;
 }
 
 /** A signed winner ticket + accept, and headers of it at any record status. */
@@ -60,8 +72,8 @@ function attempt(o: AttemptOpts = {}) {
   const target = { candidatePoolSnapshotId: h32(9), slot: 1, slotVersion: 1n, operatorAddress: worker };
   const ticket = create(DispatchTicketV1Schema, {
     schemaVersion: 1, chainId: CHAIN_ID, taskId: rawTask, taskHash: th, sessionId: rawSession, orderSequence: 1n,
-    builderAddress: BUILDER, referenceHeight: 10n, candidatePoolSnapshotId: h32(9), vrfEpoch: 1n, vrfOutput: h32(8),
-    vrfProof: new Uint8Array([1, 2]), randomnessScheme: 1, rosterHash: h32(7), handraiseRootDigest: h32(6),
+    builderAddress: BUILDER, candidatePoolSnapshotId: h32(9), ...drawTicketFields(ORDER, EPOCH_SEED, o.vrfSeed ?? DRAW_VRF_SEED),
+    rosterHash: h32(7), handraiseRootDigest: h32(6),
     dispatchRound: o.round ?? 1, rank: 1, target, acceptDeadlineMs: 500n, inputHash: h32(5), boundChangeHeight: 10n,
     serviceAuthorizationNonce: 1n,
   });
@@ -167,7 +179,18 @@ function chain() {
   return { reader, state, record: (ticket: string, worker: string) => { state.ticket = ticket; state.worker = worker; } };
 }
 
+/** The chain facts the draw check reads: epoch beacon, Builder VRF key, candidate pool with both Workers. */
+const draw = drawChain();
+for (const operator of [WORKER, OTHER_WORKER]) {
+  seedDrawChain(draw, ORDER, EPOCH_SEED, { builder: BUILDER, snapshotId: SNAPSHOT, operator, slot: 1, slotVersion: 1n });
+}
+
 const hub = {
+  getEpochLengthBlocks: () => draw.reader.getEpochLengthBlocks(),
+  getBeacon: (height: bigint) => draw.reader.getBeacon(height),
+  getBuilderVrfKey: (builder: string) => draw.reader.getBuilderVrfKey(builder),
+  getCandidatePoolSnapshot: (id: string) => draw.reader.getCandidatePoolSnapshot(id),
+  getCandidatePoolSnapshotMember: (id: string, operator: string, modelId: string, version: bigint) => draw.reader.getCandidatePoolSnapshotMember(id, operator, modelId, version),
   keyReads: 0,
   /** Bindings that replace an operator's default one (a rotated key). */
   rotated: {} as Record<string, Omit<ServiceKeyBinding, 'participantType' | 'operatorAddress' | 'serviceAddress'>>,
@@ -182,21 +205,24 @@ const hub = {
   },
 };
 
-function makeClient(reader: OutputTaskReader): TrueOpenClient {
+function makeClient(reader: OutputTaskReader, hubReader: unknown = hub): TrueOpenClient {
   return new TrueOpenClient({
     chainId: CHAIN_ID, userAddress: ethSecp256k1Address(pub(WALLET_PRIV), 'trueopen'), wallet: privateKeyTypedDataSigner(WALLET_PRIV),
     signatureChainId: 424242n,
     chain: { querySession: async () => { throw new Error('unused'); }, querySessionNonce: async () => ({ nextSessionNonce: 0n }), createSession: async () => { throw new Error('unused'); }, cancelOrder: async () => { throw new Error('unused'); }, updateSessionKey: async () => { throw new Error('unused'); } },
-    ingressTransport: createRouterTransport(() => {}), taskReader: reader, hub: hub as never,
+    ingressTransport: createRouterTransport(() => {}), taskReader: reader, hub: hubReader as never,
   });
 }
 
 // What openTask returns, as far as beforeRecord reads it.
-const openTaskResult = { taskHash: TASK_HASH, builders: [{ address: BUILDER }], earliestSubmitHeight: 100n };
+const openTaskResult = {
+  taskHash: TASK_HASH, builders: [{ address: BUILDER }], earliestSubmitHeight: ORDER.earliestSubmitHeight, orderSequence: ORDER.orderSequence,
+  modelId: DRAW_MODEL_ID, profileVersion: DRAW_PROFILE_VERSION,
+};
 
-function start(reader: OutputTaskReader, source: OutputStreamSource, extra: Partial<StreamOutputParams> = {}, before = true) {
+function start(reader: OutputTaskReader, source: OutputStreamSource, extra: Partial<StreamOutputParams> = {}, before = true, client = makeClient(reader)) {
   const events: OutputStreamEvent[] = [];
-  const it = makeClient(reader).streamOutput({
+  const it = client.streamOutput({
     sessionId: SESSION, taskId: TASK, sources: [source], ...(before ? { beforeRecord: openTaskResult } : {}), admissionWait: { pollIntervalMs: 5, timeoutMs: 2000 }, ...extra,
   })[Symbol.asyncIterator]();
   let failed: unknown;
@@ -320,11 +346,127 @@ describe('streamOutput beforeRecord', () => {
     expect(acks).toEqual([0n]);
   });
 
+  it('reads the draw facts once per client: a re-sent header and a second stream read nothing', async () => {
+    const a = attempt();
+    const out = output(a.ticketHash, WORKER_PRIV, ['one ', 'two']);
+    const c = chain();
+    const client = makeClient(c.reader);
+    const first = liveSource();
+    draw.reads.length = 0;
+    const run = start(c.reader, first.source, {}, true, client);
+    await tick(10);
+    // Warmed while the subscription opens: the Builder's VRF key, the epoch length, the epoch beacon.
+    expect([...draw.reads].sort()).toEqual(['beacon:100', 'epochLength', `vrfKey:${BUILDER}`]);
+    first.send(0, headerMsg(a.header(DispatchRecordStatusV1.PENDING)), out.chunks[0]!);
+    await tick(20);
+    expect(run.events.map(label)).toEqual(['c0?']);
+    // The header added the two candidate pool reads only.
+    expect(draw.reads).toHaveLength(5);
+    c.record(a.ticketHex, WORKER);
+    first.send(0, headerMsg(a.header(DispatchRecordStatusV1.RECORDED)));
+    await tick(30);
+    first.send(0, out.chunks[1]!, out.fin);
+    first.feed(0, { end: true });
+    await run.done;
+    expect(run.state().failed).toBeUndefined();
+    expect(draw.reads).toHaveLength(5);
+
+    // A second stream of the same client, for the same ticket: no draw read at all.
+    const second = liveSource();
+    const again = start(c.reader, second.source, {}, true, client);
+    await tick(10);
+    second.send(0, headerMsg(a.header(DispatchRecordStatusV1.RECORDED)), out.chunks[0]!, out.chunks[1]!, out.fin);
+    second.feed(0, { end: true });
+    await again.done;
+    expect(again.state().failed).toBeUndefined();
+    expect(again.events.map(label)).toEqual(['c0?', 'c1+', 'fin']);
+    expect(draw.reads).toHaveLength(5);
+
+    // invalidateChainReadCache drops them.
+    client.invalidateChainReadCache();
+    const third = liveSource();
+    const fresh = start(c.reader, third.source, {}, true, client);
+    await tick(10);
+    third.send(0, headerMsg(a.header(DispatchRecordStatusV1.RECORDED)), out.chunks[0]!, out.chunks[1]!, out.fin);
+    third.feed(0, { end: true });
+    await fresh.done;
+    expect(fresh.state().failed).toBeUndefined();
+    expect(draw.reads).toHaveLength(10);
+  });
+
+  it('takes the order model from an OpenTaskResult passed as is', async () => {
+    const a = attempt();
+    const out = output(a.ticketHash, WORKER_PRIV, ['one']);
+    const { source, send } = liveSource();
+    const { modelId, profileVersion, ...rest } = openTaskResult;
+    const result = { ...rest, retryParams: { order: { modelId, profileVersion: Number(profileVersion) } } };
+    const run = start(chain().reader, source, { beforeRecord: result as never });
+    await tick(10);
+    send(0, headerMsg(a.header(DispatchRecordStatusV1.PENDING)), out.chunks[0]!);
+    await tick(20);
+    expect(run.state().failed).toBeUndefined();
+    expect(run.events.map(label)).toEqual(['c0?']);
+  });
+
+  it('verifies once more with fresh reads when the cached Builder VRF key does not serve the ticket', async () => {
+    // The Builder rotated its VRF key: the client still holds the old one.
+    const rotatedSeed = new Uint8Array(32).fill(0x66);
+    const a = attempt({ vrfSeed: rotatedSeed });
+    const out = output(a.ticketHash, WORKER_PRIV, ['one']);
+    const c = chain();
+    const { source, send, feed } = liveSource();
+    const before = draw.vrfKeys.get(BUILDER)!;
+    try {
+      const run = start(c.reader, source);
+      await tick(10);
+      draw.vrfKeys.set(BUILDER, { activeVrfPubKey: ecvrfPublicKey(rotatedSeed), activeFromEpoch: 1n, vrfAuthorizationNonce: 2n });
+      draw.reads.length = 0;
+      send(0, headerMsg(a.header(DispatchRecordStatusV1.PENDING)), out.chunks[0]!);
+      await tick(30);
+      expect(run.events.map(label)).toEqual(['c0?']);
+      expect(draw.reads.filter((r) => r.startsWith('vrfKey:'))).toHaveLength(1);
+      c.record(a.ticketHex, WORKER);
+      send(0, headerMsg(a.header(DispatchRecordStatusV1.RECORDED)));
+      await tick(30);
+      send(0, out.fin);
+      feed(0, { end: true });
+      await run.done;
+      expect(run.state().failed).toBeUndefined();
+    } finally {
+      draw.vrfKeys.set(BUILDER, before);
+    }
+  });
+
+  it('refuses a Builder without a usable VRF key after one fresh read', async () => {
+    const a = attempt();
+    const out = output(a.ticketHash, WORKER_PRIV, ['never shown']);
+    const { source, send } = liveSource();
+    const before = draw.vrfKeys.get(BUILDER)!;
+    draw.vrfKeys.delete(BUILDER);
+    try {
+      const run = start(chain().reader, source, { maxAttempts: 1 });
+      await tick(10);
+      draw.reads.length = 0;
+      send(0, headerMsg(a.header(DispatchRecordStatusV1.PENDING)), out.chunks[0]!, out.fin);
+      await run.done;
+      expect(run.events).toEqual([]);
+      expect((run.state().failed as Error).message).toContain('none is registered');
+      // The header's own read, then the one re-verification with everything read afresh.
+      expect(draw.reads.filter((r) => r.startsWith('vrfKey:'))).toHaveLength(2);
+    } finally {
+      draw.vrfKeys.set(BUILDER, before);
+    }
+  });
+
   const refused: Array<[string, () => { header: DispatchResultHeaderV1; ticket: Uint8Array }, Partial<StreamOutputParams>, string]> = [
     ['a header signed by another key', () => { const a = attempt({ builderPriv: STRANGER_PRIV }); return { header: a.header(DispatchRecordStatusV1.PENDING), ticket: a.ticketHash }; }, {}, 'DispatchResultHeaderV1 Builder signature does not verify'],
     ['a Builder the order was not sent to', () => { const a = attempt(); return { header: a.header(DispatchRecordStatusV1.PENDING), ticket: a.ticketHash }; }, { beforeRecord: { ...openTaskResult, builders: [OTHER_WORKER] } }, 'is not one this order was sent to'],
     ['a ticket for another task_hash', () => { const a = attempt({ taskHash: new Uint8Array(32).fill(0xdd) }); return { header: a.header(DispatchRecordStatusV1.PENDING), ticket: a.ticketHash }; }, {}, 'does not bind this order'],
     ['an accept signed by another key', () => { const a = attempt({ acceptPriv: STRANGER_PRIV }); return { header: a.header(DispatchRecordStatusV1.PENDING), ticket: a.ticketHash }; }, {}, 'DispatchAcceptV1 Worker signature does not verify'],
+    ['a ticket whose VRF proof is not by the Builder\'s VRF key', () => { const a = attempt({ vrfSeed: new Uint8Array(32).fill(0x77) }); return { header: a.header(DispatchRecordStatusV1.PENDING), ticket: a.ticketHash }; }, {}, 'the proof does not verify'],
+    ['a ticket drawn for another epoch than the order\'s', () => { const a = attempt(); return { header: a.header(DispatchRecordStatusV1.PENDING), ticket: a.ticketHash }; }, { beforeRecord: { ...openTaskResult, earliestSubmitHeight: 200n } }, 'the order\'s epoch is 2'],
+    ['a ticket when the order height is not given', () => { const a = attempt(); return { header: a.header(DispatchRecordStatusV1.PENDING), ticket: a.ticketHash }; }, { beforeRecord: { taskHash: TASK_HASH, builders: [{ address: BUILDER }], orderSequence: 1n, modelId: DRAW_MODEL_ID, profileVersion: 1n } }, 'the dispatch draw needs the order\'s earliest_submit_height'],
+    ['a ticket whose target is not in the candidate pool', () => { const a = attempt({ worker: BUILDER, workerPriv: BUILDER_PRIV }); return { header: a.header(DispatchRecordStatusV1.PENDING), ticket: a.ticketHash }; }, {}, 'is not in snapshot'],
   ];
   for (const [name, make, extra, why] of refused) {
     it(`refuses ${name} and delivers nothing`, async () => {
@@ -493,6 +635,12 @@ describe('streamOutput beforeRecord', () => {
     const first = (p: Partial<StreamOutputParams>, client = noReader) =>
       client.streamOutput({ sessionId: SESSION, taskId: TASK, sources: [source], beforeRecord: openTaskResult, ...p })[Symbol.asyncIterator]().next();
     await expect(first({})).rejects.toMatchObject({ code: 'SDK_LOCAL_TRUST_ANCHORS_UNCONFIGURED', message: expect.stringMatching(/taskReader/) });
+    // A hub reader without the draw reads cannot check the ticket's draw.
+    for (const method of ['getEpochLengthBlocks', 'getBeacon', 'getBuilderVrfKey', 'getCandidatePoolSnapshot', 'getCandidatePoolSnapshotMember']) {
+      const partial = makeClient(chain().reader, { ...hub, [method]: undefined });
+      await expect(first({}, partial), method).rejects.toMatchObject({ code: 'SDK_LOCAL_TRUST_ANCHORS_UNCONFIGURED', message: expect.stringMatching(/VRF draw/) });
+    }
+    await expect(first({ beforeRecord: { ...openTaskResult, orderSequence: 2n } }, makeClient(chain().reader))).rejects.toMatchObject({ code: 'SDK_LOCAL_TASK_ID_MISMATCH' });
     await expect(first({ admissionWait: { pollIntervalMs: 0 } }, makeClient(chain().reader))).rejects.toMatchObject({ code: 'SDK_LOCAL_POLL_INTERVAL_INVALID' });
     await expect(first({ admissionWait: { timeoutMs: -1 } }, makeClient(chain().reader))).rejects.toMatchObject({ code: 'SDK_LOCAL_TIMEOUT_INVALID' });
     expect(subs).toHaveLength(0);

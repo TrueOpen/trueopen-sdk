@@ -24,6 +24,41 @@
 - The wire submodule moves to the Verifier-panel audit contract (`541085f`, wire PR #60, not yet
   tagged upstream). The regenerated bindings only add fields; no existing encoding changes.
 
+### Changed: the dispatch header check verifies the ticket's VRF draw
+
+- **Changed (breaking):** `verifyDispatchResultHeader` (and so `streamOutput({ beforeRecord })`)
+  now verifies the winner ticket's VRF draw against the user's own order, with reads from chain:
+  the ticket's `vrf_epoch` and `reference_height` are those of
+  `earliest_submit_height / epoch_length_blocks`; the epoch seed is the verified `proposer_vrf_v1`
+  beacon of that height (a placeholder beacon is refused, epoch zero has no seed); the proof
+  verifies (RFC 9381 ECVRF-EDWARDS25519-SHA512-ELL2) under the Builder's VRF key for that epoch
+  over the order's own chain, session and sequence; `vrf_output` is the reduced output; and the
+  target is a member of the ticket's candidate pool snapshot (of that epoch) with the ticket's
+  slot and a non-zero weight for the order's model profile. New errors:
+  `DATA_OUTPUT_DISPATCH_DRAW_UNVERIFIABLE`, `DATA_OUTPUT_DISPATCH_VRF_EPOCH_MISMATCH`,
+  `DATA_OUTPUT_DISPATCH_VRF_SEED_UNAVAILABLE`, `DATA_OUTPUT_DISPATCH_VRF_KEY_UNAVAILABLE`,
+  `DATA_OUTPUT_DISPATCH_VRF_INVALID`, `DATA_OUTPUT_DISPATCH_TARGET_NOT_IN_POOL`.
+- **Still not verified:** the draw order and the roster. A Builder can still name any member of
+  the pool as the winner until the chain records the dispatch.
+- **Migration:** `VerifyDispatchResultHeaderParams` requires `draw` (a `DispatchDrawReader`;
+  `HubReader` is one) and takes `orderSequence`, `modelId`, `profileVersion` and an optional
+  `drawCache`. `StreamBeforeRecordOptions` takes `orderSequence`, `modelId` and `profileVersion`;
+  an `OpenTaskResult` passed as is provides everything. A `beforeRecord` without
+  `earliestSubmitHeight`, `orderSequence` and the model now has every header refused
+  (`DATA_OUTPUT_DISPATCH_DRAW_UNVERIFIABLE`), and the hub reader must provide
+  `getEpochLengthBlocks`, `getBeacon`, `getBuilderVrfKey`, `getCandidatePoolSnapshot` and
+  `getCandidatePoolSnapshotMember` (`SDK_LOCAL_TRUST_ANCHORS_UNCONFIGURED` otherwise).
+- **Added:** `HubReader.getEpochLengthBlocks`, `getBuilderVrfKey`, `getCandidatePoolSnapshot`,
+  `getCandidatePoolSnapshotMember`; `verifyDispatchDraw`, `DispatchDrawCache`, `dispatchVrfAlpha`,
+  `reduceDispatchRandomness`, `verifyDispatchVrf`, `dispatchEpochOf`, `resolveDispatchEpochSeed`,
+  `ecvrfVerify`, `ecvrfEncodeToCurve`; types `BuilderVrfKey`, `CandidatePoolSnapshotHeader`,
+  `CandidatePoolSnapshotMember`.
+- **Latency:** the draw's reads start together with the service key reads, and are kept per
+  client across streams (the epoch length and VRF keys for 60 s, committed facts until evicted);
+  a verified ticket is remembered, so a re-sent header costs no read and no VRF computation.
+- **Tests:** the VRF input, the epoch seed derivation and the VRF proof are checked against wire's
+  `dispatch_v1.json` vectors byte for byte, and the VRF against the RFC 9381 examples.
+
 ### Changed: TASK_BUILDER_ALL_ENDPOINTS_FAILED names each Builder's reason
 
 - **Changed:** the message of `TaskBuilderAllEndpointsFailedError` now ends with each Builder and

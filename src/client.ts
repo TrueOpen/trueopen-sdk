@@ -49,13 +49,15 @@ import { TrueOpenError, dataError } from './errors/errors';
 import { sha256 } from './codec/hash';
 import { outputHash as outputMmrRoot, OutputStreamVerifier, verifyOutputFinSignature } from './output/output-commitment';
 import type { OutputStreamVerifierCheckpoint } from './output/output-commitment';
-import { verifyDispatchResultHeader } from './output/dispatch-proof';
+import { dropStaleDispatchReads, verifyDispatchResultHeader } from './output/dispatch-proof';
 import type { DispatchProofKeyReader, VerifiedDispatchResult } from './output/dispatch-proof';
+import { DispatchDrawCache, dispatchEpochOf } from './output/dispatch-draw';
+import type { DispatchDrawReader } from './output/dispatch-draw';
 import { confirmOutputWithReceipt } from './output/output-confirmation';
 import type { ConfirmedOutputEvent } from './output/output-confirmation';
 import type { FinishReasonV1 } from './gen/task/v1/evidence_pb.js';
 import type { InferReceiptView, ChainTaskSnapshot } from './types/node';
-import type { ProfileInfo, ProfilePricing, ServiceKeyBinding, ParticipantTypeName } from './types/hub';
+import type { BuilderVrfKey, CandidatePoolSnapshotHeader, CandidatePoolSnapshotMember, ProfileInfo, ProfilePricing, ServiceKeyBinding, ParticipantTypeName } from './types/hub';
 import { PARTICIPANT_TYPE } from './types/hub';
 import { resolveFeeDenom } from './order/fee-denom';
 import type { TaskBuilderEndpoint } from './hub/stage1-routing';
@@ -298,6 +300,14 @@ export type FacadeHubReader = TaskBuilderReader &
     getProfile?(modelId: string, profileVersion: bigint): Promise<ProfileInfo>;
     /** The Worker's current service key, for the output trust anchors. */
     getCurrentServiceKey?(participantType: ParticipantTypeName, operatorAddress: string): Promise<ServiceKeyBinding>;
+    /** Hub params epoch.epoch_length_blocks, for the dispatch epoch of an order (beforeRecord). */
+    getEpochLengthBlocks?(): Promise<bigint>;
+    /** A Builder's VRF key row, for the dispatch draw check (beforeRecord). */
+    getBuilderVrfKey?(builderAddress: string): Promise<BuilderVrfKey>;
+    /** A candidate pool snapshot's header, for the dispatch draw check (beforeRecord). */
+    getCandidatePoolSnapshot?(snapshotId: string): Promise<CandidatePoolSnapshotHeader>;
+    /** An operator's membership and frozen weight in a candidate pool snapshot (beforeRecord). */
+    getCandidatePoolSnapshotMember?(snapshotId: string, operatorAddress: string, modelId: string, profileVersion: bigint): Promise<CandidatePoolSnapshotMember>;
     /** Latest height, for the task-data request expiry. */
     getLatestHeight(): Promise<bigint>;
     /** Task params session.anchor_freshness_window_blocks, for reusing a session anchor across orders. */
@@ -807,15 +817,18 @@ export interface StreamOutputParams {
   /**
    * Stream before the chain records the dispatch: deliver verified output while the dispatch
    * record is still pending, instead of waiting for the chain's anchors first. Pass the
-   * `openTask` result (it has `taskHash`, `builders` and `earliestSubmitHeight`). Needs a hub
-   * reader with getCurrentServiceKey, and config.taskReader for the confirmation.
+   * `openTask` result (it has `taskHash`, `builders`, `earliestSubmitHeight`, `orderSequence` and
+   * the order's model). Needs a hub reader with getCurrentServiceKey and the draw reads
+   * (getEpochLengthBlocks, getBeacon, getBuilderVrfKey, getCandidatePoolSnapshot,
+   * getCandidatePoolSnapshotMember), and config.taskReader for the confirmation.
    *
    * The Builder's first message is its signed DispatchResultHeaderV1. It is verified with
    * verifyDispatchResultHeader (the winner ticket binds this order and comes from one of these
    * Builders; the header and ticket are signed by that Builder and the accept by the target
-   * Worker; the Worker's current key is ACTIVE) and frames are then verified against its ticket
-   * and the Worker's key, as usual, and delivered at once with `recorded: false`. The Builder
-   * forwards only the first max_prerecord_output_tokens of output until the record lands.
+   * Worker; the ticket's VRF draw is the one this order fixes and its target is in the epoch's
+   * candidate pool; the Worker's current key is ACTIVE) and frames are then verified against its
+   * ticket and the Worker's key, as usual, and delivered at once with `recorded: false`. The
+   * Builder forwards only the first max_prerecord_output_tokens of output until the record lands.
    *
    * When the Builder reports the record (a RECORDED header), or a verified Fin arrives first,
    * the chain anchors are read (polled with `admissionWait`'s pollIntervalMs / timeoutMs). If
@@ -824,10 +837,16 @@ export interface StreamOutputParams {
    * and the stream continues with the chain's attempt. A REJECTED header ends the stream with
    * OUTPUT_RECORD_REJECTED. `fin` (and the ack) only ever follow a confirmed record.
    *
-   * Trust: output delivered with `recorded: false` trusts the dispatching Builder's statement of
-   * who won. The SDK verifies the signatures, the ticket and the accept, but not the VRF draw or
-   * the roster behind the ticket. The exposure is bounded by the chain's
-   * max_prerecord_output_tokens, and if the chain records another attempt the stream resets.
+   * Trust: the SDK verifies the signatures, the ticket and the accept, and the ticket's VRF draw
+   * against this order: the epoch and seed the order's earliest_submit_height fixes, the
+   * Builder's VRF key for that epoch, the proof and its output, and that the target is a member
+   * of the epoch's candidate pool with a weight for the order's model profile. It does not verify
+   * the draw order or the roster, so output delivered with `recorded: false` still trusts the
+   * dispatching Builder's statement of which pool member won: a Builder can name any member of
+   * the pool. The exposure is bounded by the chain's max_prerecord_output_tokens, and if the
+   * chain records another attempt the stream resets. A header that fails these checks is a bad
+   * source like any other verification failure: with one source the SDK subscribes to the same
+   * Builder again and gives up at the retry limit.
    * config.taskReader, the hub reader and `admissionWait`'s values are checked when the stream
    * starts.
    *
@@ -853,10 +872,23 @@ export interface StreamBeforeRecordOptions {
   /** The Builders the order was sent to (OpenTaskResult.builders, or their addresses). */
   readonly builders: readonly (string | { readonly address: string })[];
   /**
-   * The order's earliest_submit_height (OpenTaskResult.earliestSubmitHeight). Without it, a
-   * header, ticket or accept signed by a previous or emergency-revoked service key is refused.
+   * The order's earliest_submit_height (OpenTaskResult.earliestSubmitHeight). It fixes the
+   * order's dispatch epoch: without it the ticket's VRF draw cannot be checked and every header
+   * is refused (DATA_OUTPUT_DISPATCH_DRAW_UNVERIFIABLE).
    */
   readonly earliestSubmitHeight?: bigint;
+  /**
+   * The order's order_sequence (OpenTaskResult.orderSequence): part of the VRF input. Required
+   * for the draw check like earliestSubmitHeight; it must derive the stream's task_id.
+   */
+  readonly orderSequence?: bigint;
+  /**
+   * The order's model_id (Hash32 text) and profile_version: the target's pool weight is read
+   * for them. Required for the draw check; when absent they are taken from
+   * `retryParams.order` of an OpenTaskResult passed as is.
+   */
+  readonly modelId?: string;
+  readonly profileVersion?: number | bigint;
 }
 
 /**
@@ -1106,6 +1138,8 @@ export class TrueOpenClient {
 
   /** config.chainReadCache, when enabled. */
   private readonly readCache: ChainReadCache | undefined;
+  /** The dispatch draw's chain reads and verified tickets, shared by this client's streams. */
+  private readonly drawCache = new DispatchDrawCache();
   /**
    * The hub reads an order makes: through readCache when it is enabled, and recording every
    * latest height read (readLatestHeight).
@@ -1224,9 +1258,10 @@ export class TrueOpenClient {
     return this.latestHeight(what);
   }
 
-  /** Drops every result config.chainReadCache holds (a no-op without it). */
+  /** Drops every result config.chainReadCache holds, and the dispatch draw reads streamOutput's beforeRecord keeps. */
   invalidateChainReadCache(): void {
     this.readCache?.invalidate();
+    this.drawCache.invalidate();
   }
 
   /** The signer-chosen EIP-712 domain chainId: config.signatureChainId, else the default 1. */
@@ -3271,6 +3306,20 @@ export class TrueOpenClient {
         throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TRUST_ANCHORS_UNCONFIGURED',
           'beforeRecord verifies the dispatch header with service keys from chain: it needs a hub reader with getCurrentServiceKey (HubReader)');
       }
+      const { getEpochLengthBlocks, getBeacon, getBuilderVrfKey, getCandidatePoolSnapshot, getCandidatePoolSnapshotMember } = hub;
+      if (getEpochLengthBlocks === undefined || getBeacon === undefined || getBuilderVrfKey === undefined ||
+          getCandidatePoolSnapshot === undefined || getCandidatePoolSnapshotMember === undefined) {
+        throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TRUST_ANCHORS_UNCONFIGURED',
+          'beforeRecord verifies the dispatch ticket\'s VRF draw against the chain: it needs a hub reader with getEpochLengthBlocks, getBeacon, ' +
+          'getBuilderVrfKey, getCandidatePoolSnapshot and getCandidatePoolSnapshotMember (HubReader)');
+      }
+      const drawReader: DispatchDrawReader = {
+        getEpochLengthBlocks: () => getEpochLengthBlocks.call(hub),
+        getBeacon: (height) => getBeacon.call(hub, height),
+        getBuilderVrfKey: (builder) => getBuilderVrfKey.call(hub, builder),
+        getCandidatePoolSnapshot: (id) => getCandidatePoolSnapshot.call(hub, id),
+        getCandidatePoolSnapshotMember: (id, operator, modelId, version) => getCandidatePoolSnapshotMember.call(hub, id, operator, modelId, version),
+      };
       // The confirmation reads the chain anchors later; refuse now what it could not do then.
       if (this.cfg.taskReader === undefined) {
         throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TRUST_ANCHORS_UNCONFIGURED',
@@ -3297,6 +3346,18 @@ export class TrueOpenClient {
       // output behind it. The Builder keys are read at once, while the subscription opens. A
       // header that does not verify with the cached bindings (a newer key generation, say) is
       // verified once more with fresh reads. The chain confirmation always reads afresh.
+      //
+      // The draw's reads (epoch length, epoch beacon, Builder VRF key, candidate pool snapshot
+      // and membership) and each verified ticket are kept in the client's drawCache, across
+      // streams: a header re-sent for a verified ticket costs no read and no VRF computation.
+      const drawCache = this.drawCache;
+      // The order's own facts the draw is checked against; the model also from an OpenTaskResult.
+      const orderOf = 'retryParams' in before ? (before as unknown as OpenTaskResult).retryParams?.order : undefined;
+      const orderModelId = before.modelId ?? orderOf?.modelId;
+      const orderProfileVersion = before.profileVersion ?? orderOf?.profileVersion;
+      if (before.orderSequence !== undefined && deriveTaskId(p.sessionId, before.orderSequence) !== p.taskId) {
+        throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TASK_ID_MISMATCH', 'beforeRecord.orderSequence does not derive taskId in this session');
+      }
       const cache = new Map<string, Promise<ServiceKeyBinding>>();
       const cachedKeys: DispatchProofKeyReader = {
         getCurrentServiceKey: (pt, addr) => {
@@ -3311,19 +3372,30 @@ export class TrueOpenClient {
         },
       };
       for (const b of builders) void cachedKeys.getCurrentServiceKey(PARTICIPANT_TYPE.BUILDER, b).catch(() => undefined);
+      // Warm what the draw check reads and the order already fixes, while the subscription opens.
+      const warmDraw = (): void => {
+        const warm = drawCache.reader(drawReader);
+        for (const b of builders) void warm.getBuilderVrfKey(b).catch(() => undefined);
+        const esh = before.earliestSubmitHeight;
+        void warm.getEpochLengthBlocks()
+          .then((length) => (esh === undefined ? undefined : warm.getBeacon(dispatchEpochOf(esh, length).referenceHeight)))
+          .catch(() => undefined);
+      };
+      warmDraw();
       const verifyWith = (header: DispatchResultHeaderV1, keys: DispatchProofKeyReader): Promise<VerifiedDispatchResult> =>
         verifyDispatchResultHeader(header, {
           chainId: this.cfg.chainId, sessionId: p.sessionId, taskId: p.taskId, taskHash: signedTaskHash, builders,
           ...(before.earliestSubmitHeight !== undefined ? { earliestSubmitHeight: before.earliestSubmitHeight } : {}), keys,
+          ...(before.orderSequence !== undefined ? { orderSequence: before.orderSequence } : {}),
+          ...(orderModelId !== undefined ? { modelId: orderModelId } : {}),
+          ...(orderProfileVersion !== undefined ? { profileVersion: BigInt(orderProfileVersion) } : {}),
+          draw: drawReader, drawCache,
         });
       verifyHeader = async (header) => {
         try {
           return await verifyWith(header, cachedKeys);
         } catch (e) {
-          const stale = e instanceof TrueOpenError &&
-            ['DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE', 'DATA_OUTPUT_DISPATCH_SIGNATURE_INVALID', 'OUTPUT_TRUST_ANCHOR_WORKER_KEY_INACTIVE'].includes(e.code);
-          if (!stale) throw e;
-          cache.clear();
+          if (!dropStaleDispatchReads(e, header, cache, drawCache)) throw e;
           return verifyWith(header, cachedKeys);
         }
       };

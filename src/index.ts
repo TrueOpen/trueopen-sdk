@@ -29,8 +29,8 @@ export { HubReader } from './transport/hub-reader';
 export type { HubReaderOptions } from './transport/hub-reader';
 export { BUILDER_DESCRIPTOR_SCHEMA_V1, SERVICE_ENDPOINT_KIND_NEXUS_GRPC, nexusGrpcUri, nexusGrpcEndpoint, nexusHttpBaseUri } from './types/hub';
 export type { ParticipantType, BuilderInfo, ServiceEndpointV1, ServiceDescriptorRef, BuilderDescriptorDoc, BuilderEndpoint, ModelState, ParserRefV1, ProfileInfo, ProfilePricing, TaskGenerationLimits, BeaconView, ParameterBucketView } from './types/hub';
-export { BUCKET_KIND, DEFAULT_PARAMETER_BUCKET_KEY, PARTICIPANT_TYPE } from './types/hub';
-export type { ParticipantTypeName, ServiceKeyBinding } from './types/hub';
+export { BUCKET_KIND, DEFAULT_PARAMETER_BUCKET_KEY, PARTICIPANT_TYPE, BEACON_SOURCE_PROPOSER_VRF_V1 } from './types/hub';
+export type { ParticipantTypeName, ServiceKeyBinding, BuilderVrfKey, CandidatePoolSnapshotHeader, CandidatePoolSnapshotMember } from './types/hub';
 export { verifyAndParseBuilderDescriptor, resolveBuilderEndpoints } from './hub/builder-discovery';
 export type {
   DescriptorDocFetch,
@@ -379,6 +379,28 @@ export type {
   VerifyDispatchResultHeaderParams,
   VerifiedDispatchResult,
 } from './output/dispatch-proof';
+export {
+  DOMAIN_DISPATCH_VRF_INPUT_V1,
+  DISPATCH_RANDOMNESS_REDUCTION_DOMAIN,
+  DISPATCH_DRAW_MUTABLE_READ_TTL_MS,
+  DISPATCH_DRAW_CACHE_MAX_ENTRIES,
+  DispatchDrawCache,
+  dispatchVrfInputPreimage,
+  dispatchVrfAlpha,
+  reduceDispatchRandomness,
+  verifyDispatchVrf,
+  dispatchEpochOf,
+  resolveDispatchEpochSeed,
+  verifyDispatchDraw,
+} from './output/dispatch-draw';
+export type {
+  DispatchVrfInput,
+  DispatchEpochSeed,
+  DispatchDrawReader,
+  DispatchDrawCacheOptions,
+  VerifyDispatchDrawParams,
+} from './output/dispatch-draw';
+export { ECVRF_PUBLIC_KEY_BYTES, ECVRF_PROOF_BYTES, ECVRF_OUTPUT_BYTES, ecvrfVerify, ecvrfEncodeToCurve } from './codec/ecvrf';
 export { confirmOutputWithReceipt } from './output/output-confirmation';
 export type {
   ConfirmOutputWithReceiptInput,

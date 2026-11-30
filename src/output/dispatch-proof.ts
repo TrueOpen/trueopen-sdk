@@ -14,6 +14,8 @@ import type { ServiceKeyBinding } from '../types/hub';
 import { PARTICIPANT_TYPE } from '../types/hub';
 import type { ParticipantTypeName } from '../types/hub';
 import { bytesEqual } from '../util/bytes';
+import { verifyDispatchDraw } from './dispatch-draw';
+import type { DispatchDrawCache, DispatchDrawReader } from './dispatch-draw';
 
 /**
  * Direct-dispatch signing projections and signature checks for the three messages a client sees
@@ -351,13 +353,26 @@ export interface VerifyDispatchResultHeaderParams {
   /** The Builders the order was sent to; the winner ticket's Builder must be one of them. */
   readonly builders: readonly string[];
   /**
-   * The order's earliest_submit_height (OpenTaskResult.earliestSubmitHeight). Needed only to
-   * accept a signature by a previous or emergency-revoked key, which verifies only proofs of
-   * orders below its cutoff; without it such a signature is refused.
+   * The order's earliest_submit_height (OpenTaskResult.earliestSubmitHeight). It fixes the
+   * order's dispatch epoch, so the VRF draw cannot be checked without it and the ticket is
+   * refused. It is also what admits a signature by a previous or emergency-revoked key, which
+   * verifies only proofs of orders below its cutoff.
    */
   readonly earliestSubmitHeight?: bigint;
   /** Service key reads; resolved once per signer for this call. */
   readonly keys: DispatchProofKeyReader;
+  /**
+   * The order's order_sequence, model_id (Hash32 text) and profile_version, as the user signed
+   * them. With earliestSubmitHeight they are what the VRF draw is checked against; without all
+   * four the ticket is refused (DATA_OUTPUT_DISPATCH_DRAW_UNVERIFIABLE).
+   */
+  readonly orderSequence?: bigint;
+  readonly modelId?: string;
+  readonly profileVersion?: bigint;
+  /** The chain reads of the draw check (epoch length, beacon, Builder VRF key, candidate pool). */
+  readonly draw: DispatchDrawReader;
+  /** Reuses the draw reads, and the result per ticket, across calls. */
+  readonly drawCache?: DispatchDrawCache;
 }
 
 /** What a verified DispatchResultHeaderV1 establishes. Hashes are Hash32 text. */
@@ -401,12 +416,24 @@ const RECORD_STATUS: Readonly<Partial<Record<DispatchRecordStatusV1, VerifiedDis
  *    selects; that nonce is not older than the ticket's (wire `VerifyDispatchProof`);
  * 3. the ticket is signed by its Builder, and the accept by the target Worker, each with the key
  *    its own signed nonce selects (the header's signature does not vouch for either);
- * 4. the Worker's current service key is ACTIVE; it is the key the output frames verify with.
+ * 4. the ticket's VRF draw is the one the user's own order fixes (verifyDispatchDraw): the
+ *    ticket's epoch and reference height are those of the order's earliest_submit_height, the
+ *    seed is the verified proposer-VRF beacon of that height, the proof verifies under the
+ *    Builder's VRF key for that epoch over the order's own session and sequence, vrf_output is
+ *    its reduced output, and the target is a member of the ticket's candidate pool snapshot (of
+ *    that epoch) with the ticket's slot and a non-zero weight for the order's model profile;
+ * 5. the Worker's current service key is ACTIVE; it is the key the output frames verify with.
  *
  * Each key binding read must name the signer it was read for (Builder for the header and
- * ticket, Cortex for the accept), else DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE. This does not
- * verify the VRF draw or the roster behind the ticket: it trusts the ticket's Builder about who
- * won, until the chain records the dispatch.
+ * ticket, Cortex for the accept), else DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE.
+ *
+ * Not verified: the draw ORDER and the ROSTER. The randomness is checked, but not that the
+ * target is the first available member of the weighted order it yields, so a Builder can still
+ * name any member of the pool as the winner. Until the chain records the dispatch, who won
+ * among the pool's members is the ticket Builder's statement.
+ *
+ * The draw's chain reads run alongside the service key reads; its refusal is reported after the
+ * signature checks.
  *
  * Previous and revoked keys follow selectServiceProofKey, with the proof height
  * max(earliestSubmitHeight, ticket bound_change_height). Throws a DATA error on anything that
@@ -443,9 +470,19 @@ export async function verifyDispatchResultHeader(header: DispatchResultHeaderV1,
     : p.earliestSubmitHeight > ticket.boundChangeHeight ? p.earliestSubmitHeight : ticket.boundChangeHeight;
 
   const worker = accept.member!.operatorAddress;
-  const [builderKey, workerKey] = await Promise.all([
+  // The draw never rejects inside Promise.all: its outcome is looked at after the signatures.
+  const drawCheck = verifyDispatchDraw(ticket, {
+    chainId: p.chainId, sessionId: p.sessionId, ticketHash: ticketDigest, reader: p.draw,
+    ...(p.drawCache !== undefined ? { cache: p.drawCache } : {}),
+    ...(p.orderSequence !== undefined ? { orderSequence: p.orderSequence } : {}),
+    ...(p.earliestSubmitHeight !== undefined ? { earliestSubmitHeight: p.earliestSubmitHeight } : {}),
+    ...(p.modelId !== undefined ? { modelId: p.modelId } : {}),
+    ...(p.profileVersion !== undefined ? { profileVersion: p.profileVersion } : {}),
+  }).then(() => undefined, (error: unknown) => ({ error }));
+  const [builderKey, workerKey, drawFailure] = await Promise.all([
     p.keys.getCurrentServiceKey(PARTICIPANT_TYPE.BUILDER, ticket.builderAddress),
     p.keys.getCurrentServiceKey(PARTICIPANT_TYPE.CORTEX, worker),
+    drawCheck,
   ]);
   // A reader that answers for another participant must not supply the key.
   const requireSigner = (binding: ServiceKeyBinding, participantType: ParticipantTypeName, operator: string): void => {
@@ -465,6 +502,7 @@ export async function verifyDispatchResultHeader(header: DispatchResultHeaderV1,
   check('DispatchResultHeaderV1 Builder', builderKey, header.serviceAuthorizationNonce, headerDigest, header.builderServiceSignature);
   check('DispatchTicketV1 Builder', builderKey, ticket.serviceAuthorizationNonce, ticketDigest, ticket.builderServiceSignature);
   check('DispatchAcceptV1 Worker', workerKey, accept.serviceAuthorizationNonce, acceptDigest, accept.serviceSignature);
+  if (drawFailure !== undefined) throw drawFailure.error;
   if (workerKey.status !== 'ACTIVE') {
     throw new TrueOpenError('CHAIN_REJECT', 'OUTPUT_TRUST_ANCHOR_WORKER_KEY_INACTIVE',
       `winner Worker ${worker} service key status is ${workerKey.status || 'unset'}, not ACTIVE`);
@@ -479,4 +517,32 @@ export async function verifyDispatchResultHeader(header: DispatchResultHeaderV1,
     workerServicePubKey: workerKey.servicePubKey,
     recordStatus,
   };
+}
+
+const STALE_SERVICE_KEY_CODES = ['DATA_OUTPUT_DISPATCH_KEY_UNAVAILABLE', 'DATA_OUTPUT_DISPATCH_SIGNATURE_INVALID', 'OUTPUT_TRUST_ANCHOR_WORKER_KEY_INACTIVE'];
+const STALE_VRF_KEY_CODES = ['DATA_OUTPUT_DISPATCH_VRF_KEY_UNAVAILABLE', 'DATA_OUTPUT_DISPATCH_VRF_INVALID'];
+
+/**
+ * After a failed header verification: drops only the cached reads that may be stale for that
+ * error, and says whether verifying once more is worth it.
+ *
+ * A service key error drops the stream's service keys and nothing of the draw. A VRF key error
+ * drops the cached VRF key of the header's Builder alone. Reads that cannot change (beacon,
+ * snapshot header, membership) and tickets already verified are kept, so a bad header on one
+ * stream costs the client's other streams nothing.
+ */
+export function dropStaleDispatchReads(
+  e: unknown, header: DispatchResultHeaderV1, serviceKeys: { clear(): void }, drawCache?: DispatchDrawCache,
+): boolean {
+  if (!(e instanceof TrueOpenError)) return false;
+  if (STALE_SERVICE_KEY_CODES.includes(e.code)) {
+    serviceKeys.clear();
+    return true;
+  }
+  if (STALE_VRF_KEY_CODES.includes(e.code)) {
+    const builder = header.winnerTicket?.builderAddress;
+    if (builder !== undefined && builder !== '') drawCache?.forgetBuilderVrfKey(builder);
+    return true;
+  }
+  return false;
 }

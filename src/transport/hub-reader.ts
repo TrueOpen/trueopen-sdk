@@ -16,6 +16,9 @@ import type {
   ServiceKeyBinding,
   BeaconView,
   ParameterBucketView,
+  BuilderVrfKey,
+  CandidatePoolSnapshotHeader,
+  CandidatePoolSnapshotMember,
 } from '../types/hub';
 import { BUCKET_KIND, DEFAULT_PARAMETER_BUCKET_KEY } from '../types/hub';
 import type { ProfileManifestState } from '../manifest/model-manifest';
@@ -44,6 +47,9 @@ export interface HubReaderOptions {
   /** Overrides DEFAULT_QUERY_RETRY; pass `{ attempts: 1 }` to opt out. */
   readonly retry?: Partial<QueryRetryPolicy>;
 }
+
+/** shared.v1 ParticipantType BUILDER, as the number a REST query parameter must carry. */
+const PARTICIPANT_TYPE_BUILDER_NUMBER = 2;
 
 /**
  * Reads hub.v1.Query (builder / service descriptors) via the node's gRPC gateway REST API.
@@ -244,6 +250,71 @@ export class HubReader {
   async getBeacon(height: bigint): Promise<BeaconView> {
     const body = await this.getJson(`/TrueOpen/hub/v1/beacon/${height.toString()}`);
     return toBeacon(asObject(body['beacon']));
+  }
+
+  /**
+   * Hub params `epoch.epoch_length_blocks`: the length of an epoch in blocks. A dispatch epoch is
+   * `earliest_submit_height / epoch_length_blocks`, seeded by the beacon at its first height.
+   */
+  async getEpochLengthBlocks(): Promise<bigint> {
+    const body = await this.getJson('/TrueOpen/hub/v1/params');
+    const length = u64(asObject(asObject(body['params'])['epoch']), 'epoch_length_blocks');
+    if (length === 0n) throw malformed('field epoch_length_blocks (zero)');
+    return length;
+  }
+
+  /**
+   * A Builder's VRF key row (QueryVrfKey with participant type BUILDER). The participant type
+   * is a query parameter here, and the node's REST gateway takes it as the enum NUMBER: the
+   * enum name is refused with HTTP 400, and so is a request without it. A Builder without a
+   * registered key is CHAIN_QUERY_NOT_FOUND.
+   */
+  async getBuilderVrfKey(builderAddress: string): Promise<BuilderVrfKey> {
+    const path = `/TrueOpen/hub/v1/vrf_key/${encodeURIComponent(builderAddress)}?participant_type=${PARTICIPANT_TYPE_BUILDER_NUMBER}`;
+    const b = await this.getJson(path);
+    const present = (key: string): boolean => {
+      const v = b[key] ?? b[camelKey(key)];
+      return v !== undefined && v !== null && v !== '';
+    };
+    const pendingKey = present('pending_vrf_pubkey');
+    if (pendingKey !== present('pending_from_epoch')) throw malformed('pending vrf key fields must have paired presence');
+    return {
+      activeVrfPubKey: present('active_vrf_pubkey') ? vrfPubKeyBytes(b, 'active_vrf_pubkey') : new Uint8Array(),
+      activeFromEpoch: u64opt(b, 'active_from_epoch'),
+      ...(pendingKey ? { pendingVrfPubKey: vrfPubKeyBytes(b, 'pending_vrf_pubkey'), pendingFromEpoch: u64(b, 'pending_from_epoch') } : {}),
+      vrfAuthorizationNonce: u64opt(b, 'vrf_authorization_nonce'),
+    };
+  }
+
+  /** The header of a candidate pool snapshot (QueryCandidatePoolSnapshot); `snapshotId` is Hash32 text. */
+  async getCandidatePoolSnapshot(snapshotId: string): Promise<CandidatePoolSnapshotHeader> {
+    const body = await this.getJson(`/TrueOpen/hub/v1/candidate_pool/snapshot/${encodeURIComponent(restHash32(snapshotId))}`);
+    const o = asObject(body['snapshot']);
+    return { snapshotId: hash32Hex(o, 'snapshot_id'), epoch: u64opt(o, 'epoch'), status: strOpt(o, 'status') };
+  }
+
+  /**
+   * One operator's membership in a candidate pool snapshot, with the weight frozen for the given
+   * model profile (QueryCandidatePoolSnapshotMember). Note the route prefix `trueopenhub`: it is
+   * not under `hub` like the other candidate pool routes. An operator outside the snapshot is
+   * returned as `inPool: false`.
+   */
+  async getCandidatePoolSnapshotMember(
+    snapshotId: string,
+    operatorAddress: string,
+    modelId: string,
+    profileVersion: bigint,
+  ): Promise<CandidatePoolSnapshotMember> {
+    const path =
+      `/TrueOpen/trueopenhub/v1/candidate_pool/${encodeURIComponent(restHash32(snapshotId))}/member_by_operator/${encodeURIComponent(operatorAddress)}` +
+      `?model_id=${encodeURIComponent(restHash32(modelId))}&profile_version=${profileVersion.toString()}`;
+    const o = asObject((await this.getJson(path))['member']);
+    return {
+      inPool: (o['in_pool'] ?? o['inPool']) === true,
+      slot: Number(u32(o, 'slot')),
+      slotVersion: u64opt(o, 'slot_version'),
+      candidateWeight: u64opt(o, 'candidate_weight'),
+    };
   }
 
   /**
@@ -522,6 +593,15 @@ function pubKeyBytes(o: Record<string, unknown>, key: string): Uint8Array {
   if (typeof v !== 'string' || v === '') throw malformed(`field ${key}`);
   const bytes = base64ToBytes(v);
   if (bytes.length !== 33) throw malformed(`field ${key} decodes to ${bytes.length} bytes, want 33`);
+  return bytes;
+}
+
+/** A VRF public key is a base64-encoded 32-byte ed25519 point in REST responses. */
+function vrfPubKeyBytes(o: Record<string, unknown>, key: string): Uint8Array {
+  const v = o[key] ?? o[camelKey(key)];
+  if (typeof v !== 'string' || v === '') throw malformed(`field ${key}`);
+  const bytes = base64ToBytes(v);
+  if (bytes.length !== 32) throw malformed(`field ${key} decodes to ${bytes.length} bytes, want 32`);
   return bytes;
 }
 

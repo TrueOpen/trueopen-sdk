@@ -337,6 +337,7 @@ preimages. `payload_ref` stays `"nexus://sha256/" + bare lowercase hex`. `hash32
 | `taskStatus(sessionId, taskId)` | local nexus status snapshot (informational) |
 | `watchTask(sessionId, taskId, fromCursor?, { signal? })` | subscribes to the task event stream (`AsyncIterable`); abort `signal` to close it |
 | `fetchTaskOutput({ sessionId, taskId, builderAddress, taskHash?, outputHash?, expiresAtHeight? })` | fetches the full output in ranges and recomputes the MMR root from `chunk_lengths` to verify it against the on-chain receipt (see section 4) |
+| `getSettlement(taskId, { sessionOwner? })` | reads `QuerySettlement`: where every amount of the prepayment went (Worker, verify share, Verifiers, routing fee, model revenue, gas, network fee, unpaid seats, refund), and checks the items against the plan and the prepayment; served until the task is compacted |
 | `streamOutput({ sessionId, taskId, taskHash?, dispatchTicketHash?, workerServicePubKey?, checkpoint?, sources?, idleTimeoutMs?, finSignaturePolicy?, ack?, waitForAnchors?, pendingAnchors?, maxPendingFrames?, signal? })` | resumable streaming subscription to output, with per-frame signature and MMR-root verification bound to the dispatch ticket and a verified terminal frame; `waitForAnchors` / `pendingAnchors` subscribe before the anchors are known; a `reset` event discards a voided attempt (see section 4) |
 | `confirmOutput({ taskId, taskHash, dispatchTicketHash, checkpoint, receipt })` | binds the checkpoint to the chain-recorded ticket and uses the on-chain Receipt's root / leaf count / size to upgrade provisional output to confirmed |
 | `serializeOutputStreamCheckpoint()` / `deserializeOutputStreamCheckpoint()` | strictly encodes a verifier checkpoint into JSON V1, stable across Node/browser |
@@ -1158,7 +1159,7 @@ Exit codes: 0 on success, 1 on error (with `--json`, errors are printed to stder
 
 ### Phase 1 migration (wire PR #49)
 
-This checkout pins wire `v0.6.2` (`ac563a9`: Phase 1, the ADR-0040 anchor audit and the Verifier-panel audit contract). It targets a fresh Phase 1 chain; old sessions,
+This checkout pins wire main at `20702ee` (`v0.6.2` plus fee rule 3, wire #66; not yet a tagged release). It targets a fresh Phase 1 chain; old sessions,
 output checkpoints and signatures are incompatible. See [the migration guide](docs/phase1-migration.md)
 for funding, recovery and output trust requirements. A Builder acknowledgement or signed Fin
 is provisional; only chain admission and settlement establish the corresponding final facts.

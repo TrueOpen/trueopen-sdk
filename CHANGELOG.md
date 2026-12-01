@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Added: fee rule 3 admission check and settlement items (ADR-0043, wire #66)
+
+- **Changed:** with profile pricing, `buildTaskOrder` (and so `openTask`) requires `max_fee` to
+  cover `order_value + routing_fee_max + model_revenue_max + tx_fee_reserve`
+  (`SDK_LOCAL_MAX_FEE_TOO_LOW`, whose message now names the two maxima when they are non-zero).
+  The rates come from the new `TaskOrderChainContext.feeRates`, read by
+  `HubReader.getTaskFeeRates()` from `params.fee` (absent fields read as 0, so a chain before fee
+  rule 3 checks exactly as before). New export `orderAdmissionCosts`, which reproduces every
+  admission case of wire `revenue_split_v1.json`; a step that leaves u64 is
+  `SDK_LOCAL_ORDER_AMOUNT_OVERFLOW`.
+- **Added:** `TrueOpenClient.getSettlement(taskId, { sessionOwner? })` and
+  `RestChainReader.querySettlement`: the `SettlementItemV1` list of a settled task, checked against
+  the list derived from its plan (`itemsMatchPlan`) and against the prepayment (`balanced`). New
+  exports `deriveSettlementItems`, `settlementItemsTotal`, `checkSettlement`,
+  `SETTLEMENT_ITEM_KINDS`; all four item cases of `revenue_split_v1.json` are reproduced. Without
+  `taskReader.querySettlement`: `SDK_LOCAL_SETTLEMENT_UNCONFIGURED`.
+- Pinned to wire main at `20702ee` (`v0.6.2` plus wire #66; not yet tagged). Besides fee rule 3 it
+  carries the display-only node inventory report and the glm47@1 parser vectors; the SDK does not
+  implement the glm47 parsers.
+
 ### Added: signed input token count beside the order
 
 - **New, off by default:** `TrueOpenConfig.inputTokenCounter`. When set, the SDK asks it for the

@@ -74,6 +74,8 @@ import {
   type DerivedViewOptions,
 } from './toolcall/assistant-view';
 import { BUILTIN_TOOL_CALL_PARSERS, resolveToolCalling, type ToolCallRegistry } from './toolcall/registry';
+import { checkSettlement } from './transport/settlement-items';
+import type { SettlementCheck, TaskSettlementView } from './transport/settlement-items';
 import { BUILTIN_REASONING_PARSERS, type ReasoningParser, type ReasoningRegistry } from './toolcall/reasoning';
 import type {
   AssistantStreamEvent,
@@ -358,6 +360,8 @@ export interface OutputTaskReader {
    * only to let fetchAssistantMessage choose the Builder itself.
    */
   queryTaskBuilders?(taskId: string): Promise<readonly string[]>;
+  /** QuerySettlement (RestChainReader provides it); needed only by getSettlement. */
+  querySettlement?(taskId: string): Promise<TaskSettlementView>;
 }
 
 /**
@@ -3027,6 +3031,25 @@ export class TrueOpenClient {
       eventsDone.abort();
       done.abort();
     }
+  }
+
+  /**
+   * The settlement of a task: where every amount of the prepayment went (fee rule 3, wire #66 /
+   * ADR-0043), read with QuerySettlement from config.taskReader, plus a local check. The items are
+   * derived again from the committed plan and compared (`itemsMatchPlan`), and their sum is compared
+   * with the prepayment (`balanced`). The refund goes to the session owner, which defaults to
+   * config.userAddress; pass `sessionOwner` for another account's task. It only reports.
+   *
+   * Served until the task is compacted (then CHAIN_QUERY_NOT_FOUND, and the record is the
+   * EventTaskSettled items); before settlement it is not found either.
+   */
+  async getSettlement(taskId: string, opts: { readonly sessionOwner?: string } = {}): Promise<{ settlement: TaskSettlementView; check: SettlementCheck }> {
+    const reader = this.cfg.taskReader;
+    if (reader?.querySettlement === undefined) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SETTLEMENT_UNCONFIGURED', 'getSettlement requires config.taskReader with querySettlement (RestChainReader)');
+    }
+    const settlement = await reader.querySettlement(hash32Text(strictHash32('task_id', taskId)));
+    return { settlement, check: checkSettlement(settlement, opts.sessionOwner ?? this.cfg.userAddress) };
   }
 
   /**

@@ -376,6 +376,33 @@ watchTask(sessionId: string, taskId: string, fromCursor?: string, opts?: { signa
   Abort `opts.signal` to close the request when giving up on it: stopping reads alone does
   not. It cancels only this stream, not the transport.
 
+### 1.5 Settlement: where the prepayment went
+
+```ts
+getSettlement(taskId: string, opts?: { sessionOwner?: string }): Promise<{ settlement: TaskSettlementView; check: SettlementCheck }>
+
+interface TaskSettlementView { taskId; plan: SettlementPlanAmounts; items: SettlementItem[]; workerOperatorAddress; workerNetHeldForBatch }
+interface SettlementItem { kind: SettlementItemKind; beneficiary?: string; amount: string; heldForBatch: boolean }
+interface SettlementCheck { itemsTotal: string; balanced: boolean; itemsMatchPlan?: boolean }
+```
+
+Reads `QuerySettlement` (`GET /TrueOpen/task/v1/task/{task_id}/settlement`) through
+`config.taskReader.querySettlement` (`RestChainReader`; without it
+`SDK_LOCAL_SETTLEMENT_UNCONFIGURED`). `items` is the chain's `SettlementItemV1` list (wire #66,
+ADR-0043), in kind order: `WORKER_INFERENCE`, `WORKER_VERIFY_SHARE` (the verify share an
+anchor-only task pays its Worker), `VERIFIER_FEE` (one per payout), `ROUTING_FEE` (to the Builder
+that recorded the task), `MODEL_REVENUE` (to the model's registrant), `GAS_REIMBURSEMENT`,
+`NETWORK_FEE`, `UNPAID_SEAT`, `REFUND`; zero amounts are omitted. The list is not hashed, so the
+SDK derives it again from the plan (`deriveSettlementItems`) and reports whether the node's list
+matches (`itemsMatchPlan`) and whether it sums to the prepayment, `original_reserved_amount`
+(`balanced`). The refund's beneficiary is the session owner, `opts.sessionOwner` or
+`config.userAddress`. It only reports.
+
+A task is served until it is compacted; after that, and before settlement,
+`CHAIN_QUERY_NOT_FOUND`. After compaction the record is `EventTaskSettled.items`, and a kept plan
+can be checked against the terminal summary's `settlement_plan_hash`. A plan the SDK cannot read
+as amounts is `SDK_LOCAL_SETTLEMENT_INVALID`.
+
 ---
 
 ## 2. Errors
@@ -431,6 +458,8 @@ its text form: `0x` + 64 lowercase hex (`MODEL_ID_GRAMMAR = '^0x[0-9a-f]{64}$'`)
 ```ts
 async function resolveTaskOrderContext(hub, chainId): Promise<TaskOrderChainContext>
 function buildTaskOrder(ctx, req: TaskOrderRequest, pricing?): TaskOrderV3
+function orderAdmissionCosts(p: { maxOutputTokens, priceBid, verifyRatioBps, txFeeReserve, routingFeeBps?, modelRevenueBps? }): OrderAdmissionCosts
+  // { workerMax, verifyMax, orderValue, routingFeeMax, modelRevenueMax, requiredMaxFee }
 function deriveTaskId(sessionId: string, orderSequence: bigint): string   // 0x + 64 lowercase hex in and out
 function defaultGenerationParams(maxOutputTokens: bigint, maxOutputDurationMs: bigint): GenerationParamsV1
 function payloadRefFor(payload: Uint8Array): string          // "nexus://sha256/<bare 64-hex>"
@@ -455,9 +484,21 @@ function payloadRefFor(payload: Uint8Array): string          // "nexus://sha256/
 `max_fee`, zero `assignment_priority_fee`, `payload_mode = PLAINTEXT`,
 `input_key_commitment = zero32`, empty `user_recipient_pubkey`.
 
+With `pricing`, `buildTaskOrder` also refuses an `order_value` below the profile's
+`min_order_value` (`SDK_LOCAL_ORDER_VALUE_BELOW_PROFILE_MIN`) and a `max_fee` below
+`orderAdmissionCosts(...).requiredMaxFee` (`SDK_LOCAL_MAX_FEE_TOO_LOW`): under fee rule 3 (wire
+#66, ADR-0043) `max_fee` must cover `order_value + routing_fee_max + model_revenue_max +
+tx_fee_reserve`, where `routing_fee_max = floor(worker_max × routing_fee_bps / 10000)` and
+`model_revenue_max = floor(worker_max × model_revenue_bps / 10000)` are not part of
+`order_value`. The rates are `ctx.feeRates` (absent: both 0). A step that leaves u64 is
+`SDK_LOCAL_ORDER_AMOUNT_OVERFLOW`. Admission applies the rates in force at admission, so an order
+signed before an announced increase needs `max_fee` for the higher rate.
+
 `resolveTaskOrderContext` anchors the order at the latest height (Phase 1 has no anchor lag,
 selection beacon or anchor block hash) and reads the builder set **at the anchor
-height**, the timeout bucket, and the generation limits. `resolveTaskOrderContextWithBuilderSet`
+height**, the timeout bucket, the generation limits, and, when the reader has
+`getTaskFeeRates` (`HubReader` does: `params.fee` of `/TrueOpen/task/v1/params`), the fee rule 3
+rates into `ctx.feeRates`. `resolveTaskOrderContextWithBuilderSet`
 also returns the BuilderSet it read, so routing does not read it again.
 
 `resolveFeeDenom(chainDenom, override)` picks the order's EIP-712 `feeDenom`: the chain

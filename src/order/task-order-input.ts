@@ -11,7 +11,7 @@ import {
 } from './task-order';
 import type { AmountV1, GenerationParamsV1, TaskOrderV3 } from './task-order';
 import { BUCKET_KIND } from '../types/hub';
-import type { BuilderSetSnapshot, BeaconView, ParameterBucketView, ProfilePricing, TaskGenerationLimits } from '../types/hub';
+import type { BuilderSetSnapshot, BeaconView, ParameterBucketView, ProfilePricing, TaskFeeRates, TaskGenerationLimits } from '../types/hub';
 
 /** Current chain context for a Phase 1 signed order. */
 export interface TaskOrderChainContext {
@@ -29,6 +29,12 @@ export interface TaskOrderChainContext {
    * it is harder to debug than skipping validation entirely.
    */
   readonly generationLimits: TaskGenerationLimits;
+  /**
+   * The fee rule 3 rates (routing fee, model revenue) in force when the context was read; absent
+   * means both are 0 (a chain before fee rule 3, or a reader without getTaskFeeRates). With
+   * profile pricing, buildTaskOrder requires max_fee to cover both maxima.
+   */
+  readonly feeRates?: TaskFeeRates;
   /** The latest block height at the time the context was fetched, so callers can derive a height window. */
   readonly latestHeight: bigint;
 }
@@ -44,6 +50,8 @@ export interface TaskOrderContextReader {
     bucketKey?: string,
   ): Promise<ParameterBucketView>;
   getTaskGenerationLimits(): Promise<TaskGenerationLimits>;
+  /** The fee rule 3 rates; without it the order context carries none (both read as 0). */
+  getTaskFeeRates?(): Promise<TaskFeeRates>;
 }
 
 /**
@@ -155,10 +163,11 @@ export async function resolveTaskOrderContextWithBuilderSet(
   const latestHeight = await hub.getLatestHeight();
   const anchorHeight = latestHeight;
 
-  const [set, timeout, generationLimits] = await Promise.all([
+  const [set, timeout, generationLimits, feeRates] = await Promise.all([
     hub.getBuilderSetAtHeight(anchorHeight),
     hub.getParameterBucket(BUCKET_KIND.TIMEOUT),
     hub.getTaskGenerationLimits(),
+    hub.getTaskFeeRates?.(),
   ]);
 
   // The anchor must not be earlier than that set's effective height - otherwise the
@@ -179,10 +188,56 @@ export async function resolveTaskOrderContextWithBuilderSet(
       // What gets signed in must be the **currently effective version**, not the version recorded on the bucket itself.
       timeoutBucketVersion: timeout.currentVersion,
       generationLimits,
+      ...(feeRates !== undefined ? { feeRates } : {}),
       latestHeight,
     },
     builderSet: set,
   };
+}
+
+const U64_MAX = (1n << 64n) - 1n;
+const BPS = 10_000n;
+
+/** What admission derives from an order and reserves inside its max_fee. */
+export interface OrderAdmissionCosts {
+  /** floor(max_output_tokens * price_bid / 1e6). */
+  readonly workerMax: bigint;
+  /** floor(worker_max * verify_ratio_bps / 10000). */
+  readonly verifyMax: bigint;
+  /** worker_max + verify_max; compared with the profile's min_order_value. */
+  readonly orderValue: bigint;
+  /** floor(worker_max * routing_fee_bps / 10000); fee rule 3, not part of order_value. */
+  readonly routingFeeMax: bigint;
+  /** floor(worker_max * model_revenue_bps / 10000); fee rule 3, not part of order_value. */
+  readonly modelRevenueMax: bigint;
+  /** order_value + routing_fee_max + model_revenue_max + tx_fee_reserve: the least max_fee admitted. */
+  readonly requiredMaxFee: bigint;
+}
+
+/**
+ * The admission arithmetic of wire task/v1/msg_assignment.proto (fee rule 3, wire #66): one floor
+ * per step, every value a u64. Throws SDK_LOCAL_ORDER_AMOUNT_OVERFLOW when a step leaves u64, as
+ * the chain rejects such an order. Rates default to 0 (fee rule 2).
+ */
+export function orderAdmissionCosts(p: {
+  readonly maxOutputTokens: bigint;
+  readonly priceBid: bigint;
+  readonly verifyRatioBps: bigint;
+  readonly txFeeReserve: bigint;
+  readonly routingFeeBps?: bigint;
+  readonly modelRevenueBps?: bigint;
+}): OrderAdmissionCosts {
+  const u64 = (what: string, v: bigint): bigint => {
+    if (v > U64_MAX) throw invalid('SDK_LOCAL_ORDER_AMOUNT_OVERFLOW', `${what} ${v} overflows u64`);
+    return v;
+  };
+  const workerMax = u64('worker_max', (p.maxOutputTokens * p.priceBid) / 1_000_000n);
+  const verifyMax = u64('verify_max', (workerMax * p.verifyRatioBps) / BPS);
+  const orderValue = u64('order_value', workerMax + verifyMax);
+  const routingFeeMax = u64('routing_fee_max', (workerMax * (p.routingFeeBps ?? 0n)) / BPS);
+  const modelRevenueMax = u64('model_revenue_max', (workerMax * (p.modelRevenueBps ?? 0n)) / BPS);
+  const requiredMaxFee = u64('required max_fee', orderValue + routingFeeMax + modelRevenueMax + p.txFeeReserve);
+  return { workerMax, verifyMax, orderValue, routingFeeMax, modelRevenueMax, requiredMaxFee };
 }
 
 /**
@@ -258,7 +313,15 @@ export function buildTaskOrder(
   // nexus has accepted the order (node TaskOrderCosts and "order_value is below the profile
   // minimum"). The max_fee bound applies even when the profile sets no minimum.
   if (pricing !== undefined) {
-    const orderValue = workerMax + (workerMax * pricing.verifyRatioBps) / 10_000n;
+    const costs = orderAdmissionCosts({
+      maxOutputTokens: req.generationParams.maxOutputTokens,
+      priceBid: BigInt(req.amounts.priceBid.atomicUnits),
+      verifyRatioBps: pricing.verifyRatioBps,
+      txFeeReserve: BigInt(req.amounts.txFeeReserve.atomicUnits),
+      routingFeeBps: ctx.feeRates?.routingFeeBps ?? 0n,
+      modelRevenueBps: ctx.feeRates?.modelRevenueBps ?? 0n,
+    });
+    const orderValue = costs.orderValue;
     if (orderValue < pricing.minOrderValue) {
       throw invalid(
         'SDK_LOCAL_ORDER_VALUE_BELOW_PROFILE_MIN',
@@ -267,12 +330,17 @@ export function buildTaskOrder(
           `price_bid must be at least ${minPriceBidFor(pricing.minOrderValue, req.generationParams.maxOutputTokens, pricing.verifyRatioBps)}`,
       );
     }
+    // Fee rule 3: max_fee also covers the routing fee and model revenue maxima (not part of
+    // order_value), at the rates in force when the context was read.
     const maxFee = BigInt(req.amounts.maxFee.atomicUnits);
-    const reserved = orderValue + BigInt(req.amounts.txFeeReserve.atomicUnits);
-    if (reserved > maxFee) {
+    if (costs.requiredMaxFee > maxFee) {
+      const fees =
+        costs.routingFeeMax + costs.modelRevenueMax === 0n
+          ? ''
+          : ` + routing_fee_max ${costs.routingFeeMax} + model_revenue_max ${costs.modelRevenueMax}`;
       throw invalid(
         'SDK_LOCAL_MAX_FEE_TOO_LOW',
-        `order_value ${orderValue} + tx_fee_reserve ${req.amounts.txFeeReserve.atomicUnits} = ${reserved} > max_fee ${maxFee}`,
+        `order_value ${orderValue}${fees} + tx_fee_reserve ${req.amounts.txFeeReserve.atomicUnits} = ${costs.requiredMaxFee} > max_fee ${maxFee}`,
       );
     }
   }

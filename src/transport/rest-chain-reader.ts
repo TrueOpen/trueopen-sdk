@@ -2,6 +2,8 @@ import { stringToU64, restHash32, base64ToBytes, bytesToBase64 } from '../codec/
 import { TrueOpenError } from '../errors/errors';
 import type { ChainReader } from './chain-client';
 import type { StreamStateView, ChainTaskSnapshot, InferReceiptView } from '../types/node';
+import { SETTLEMENT_ITEM_KINDS } from './settlement-items';
+import type { SettlementItem, SettlementItemKind, SettlementPlanAmounts, TaskSettlementView } from './settlement-items';
 
 /** Minimal fetch abstraction, portable across runtimes and easy to mock. */
 export interface FetchResponse {
@@ -216,6 +218,75 @@ export class RestChainReader implements ChainReader {
    * Builders that hold the task's data, so output retrieval asks them and no others. Empty once
    * the selection body is pruned.
    */
+  /**
+   * QuerySettlement: the committed plan and its SettlementItemV1 list (wire #66). Served until the
+   * task is compacted (then CHAIN_QUERY_NOT_FOUND; the record is EventTaskSettled.items). Before
+   * settlement it is not found either. On a node before fee rule 3 the new fields are absent and
+   * read as zero, and there are no items.
+   */
+  async querySettlement(taskId: string): Promise<TaskSettlementView> {
+    const body = await this.getJson(`/TrueOpen/task/v1/task/${encodeURIComponent(taskId)}/settlement`);
+    const state = obj(body, 'settlement');
+    const plan = obj(body, 'plan');
+    const list = (o: Record<string, unknown>, key: string): Record<string, unknown>[] => {
+      const v = raw(o, key);
+      if (v === undefined || v === null) return [];
+      if (!Array.isArray(v)) throw malformed(`field ${key}`);
+      return v.map((x, i) => {
+        if (typeof x !== 'object' || x === null) throw malformed(`field ${key}[${i}]`);
+        return x as Record<string, unknown>;
+      });
+    };
+    const u32 = (o: Record<string, unknown>, key: string): number => {
+      const v = raw(o, key);
+      if (v === undefined || v === null) return 0;
+      const n = u64Field(o, key);
+      if (n > 0xffff_ffffn) throw malformed(`field ${key}`);
+      return Number(n);
+    };
+    const planAmounts: SettlementPlanAmounts = {
+      feeRuleVersion: u64Field(plan, 'fee_rule_version'),
+      workerGross: amountField(plan, 'worker_gross'),
+      workerMaintenance: amountField(plan, 'worker_maintenance'),
+      workerNet: amountField(plan, 'worker_net'),
+      workerVerifyShareGross: amountField(plan, 'worker_verify_share_gross'),
+      workerVerifyShareMaintenance: amountField(plan, 'worker_verify_share_maintenance'),
+      verifierPayouts: list(plan, 'verifier_payouts').map((p) => ({ operatorAddress: field(p, 'operator_address'), net: amountField(p, 'net') })),
+      gasReimbursements: list(plan, 'gas_reimbursements').map((g) => ({ feePayer: field(g, 'fee_payer'), reimbursedAmount: amountField(g, 'reimbursed_amount') })),
+      maintenanceFee: amountField(plan, 'maintenance_fee'),
+      unpaidSeatTotal: amountField(plan, 'unpaid_seat_total'),
+      routingFeeBps: u32(plan, 'routing_fee_bps'),
+      routingFeePayee: pendingField(plan, 'routing_fee_payee'),
+      routingFee: amountField(plan, 'routing_fee'),
+      modelRevenueBps: u32(plan, 'model_revenue_bps'),
+      modelRevenuePayee: pendingField(plan, 'model_revenue_payee'),
+      modelRevenue: amountField(plan, 'model_revenue'),
+      refundAmount: amountField(plan, 'refund_amount'),
+      originalReservedAmount: amountField(plan, 'original_reserved_amount'),
+    };
+    const items: SettlementItem[] = list(body, 'items').map((it, i) => {
+      const kind = enumField(it, 'kind', 'SETTLEMENT_ITEM_KIND_V1_');
+      if (!(SETTLEMENT_ITEM_KINDS as readonly string[]).includes(kind)) throw malformed(`field items[${i}].kind ${kind}`);
+      const beneficiary = pendingField(it, 'beneficiary');
+      const held = raw(it, 'held_for_batch');
+      if (held !== undefined && held !== null && typeof held !== 'boolean') throw malformed(`field items[${i}].held_for_batch`);
+      return {
+        kind: kind as SettlementItemKind,
+        ...(beneficiary !== '' ? { beneficiary } : {}),
+        amount: amountField(it, 'amount'),
+        heldForBatch: held === true,
+      };
+    });
+    const held = raw(state, 'worker_net_held_for_batch');
+    return {
+      taskId: hash32Field(plan, 'task_id'),
+      plan: planAmounts,
+      items,
+      workerOperatorAddress: pendingField(state, 'worker_operator_address'),
+      workerNetHeldForBatch: held === true,
+    };
+  }
+
   async queryTaskBuilders(taskId: string): Promise<string[]> {
     const body = await this.getJson(`/TrueOpen/task/v1/task/${encodeURIComponent(taskId)}/builders`);
     const list = raw(obj(body, 'selection'), 'selected_task_builders') ?? [];

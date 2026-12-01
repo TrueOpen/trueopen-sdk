@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Added: signed input token count beside the order
+
+- **New, off by default:** `TrueOpenConfig.inputTokenCounter`. When set, the SDK asks it for the
+  order's input token count (the application supplies the Profile's tokenizer and chat template;
+  the SDK ships none), has the order's signer sign `OrderInputTokensAttestationV1` (domain
+  `TRUEOPEN_ORDER_INPUT_TOKENS_V1`, bound to the order's task hash) and sends it in
+  `OpenTaskHeader.input_tokens_attestation`. This is one more signature per order: one more wallet
+  prompt for a wallet-signed order, none with a registered session key. The signed order, its task
+  hash and the request envelope are unchanged, and without a counter nothing is sent.
+- `buildOpenTaskRequest` takes `inputTokenCount`; the result and the stored `SentOrderRecord` carry
+  `inputTokensAttestationHex` (optional), so a retry under the same idempotency key resends the
+  same statement without signing again.
+- New exports: `orderInputTokensDigest`, `orderInputTokensTypedData`, `signOrderInputTokens`,
+  `encodeOrderInputTokens`, `committedInputTokenCount`, `checkInputTokenCount` (compares the
+  attested count with the count the accepted receipt commits to, per wire
+  `docs/TOKEN_USAGE_V1.md`, and reports `match` / `mismatch` / `unavailable`), and
+  `V1_MAX_TOKENS_PER_ARTIFACT` (8,388,607): an input or generated count above it is unavailable.
+  `committedInputTokenCount` passes every `input_token_count_derivation` case of wire
+  `token_ids_v1.json`.
+- The signature is checked against the EIP-712 vector wire publishes
+  (`testdata/v1/task/order_input_tokens_eip712_v1.json`); the SDK keeps no copy of it.
+- Pinned to the wire `v0.6.2` release (`ac563a9`, wire #63: the Verifier-panel audit contract, the
+  input token attestation, two-step sampling and the proof verdict result). The regenerated
+  bindings only add fields; no existing encoding changes.
+
 ### Changed: the dispatch header check verifies the ticket's VRF draw
 
 - **Changed (breaking):** `verifyDispatchResultHeader` (and so `streamOutput({ beforeRecord })`)

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import {
   ORDER_INPUT_TOKENS_EIP712_DOMAIN_NAME,
   ORDER_INPUT_TOKENS_EIP712_DOMAIN_VERSION,
@@ -15,15 +15,14 @@ import { ethAddressBytes, ethSecp256k1Address, recoverEip712PubKey } from '../..
 import { fromHex, toHex } from '../../src/util/bytes';
 
 /**
- * The EIP-712 form of the input token attestation, as a vector another implementation (the
- * chain) can verify against. The canonical digest is wire's
- * testdata/v1/task/order_input_tokens_v1.json; this file adds the typed data, its hashes, and a
- * deterministic (RFC 6979, low S, V 27/28) signature by a published test key.
- *
- * Regenerate with UPDATE_VECTORS=1 only when the typed-data definition itself changes; the
- * test then fails on any drift.
+ * The EIP-712 form of the input token attestation, against the vector wire publishes
+ * (testdata/v1/task/order_input_tokens_eip712_v1.json, wire v0.6.2): the typed data, its hashes,
+ * and a deterministic (RFC 6979, low S, V 27/28) signature by a published test key. The canonical
+ * digest underneath is wire's testdata/v1/task/order_input_tokens_v1.json. The SDK rebuilds the
+ * whole vector and must match it byte for byte; wire is the authority, so it is never rewritten
+ * from here.
  */
-const PATH = 'test/fixtures/vectors/order_input_tokens_eip712_v1.json';
+const PATH = 'third_party/wire/testdata/v1/task/order_input_tokens_eip712_v1.json';
 const WIRE = JSON.parse(readFileSync('third_party/wire/testdata/v1/task/order_input_tokens_v1.json', 'utf8')) as {
   vectors: { digest_hex: string; fields: { name: string; utf8?: string; hex?: string; value?: number }[] }[];
 };
@@ -103,13 +102,8 @@ async function build(): Promise<Record<string, unknown>> {
 }
 
 describe('input token attestation: EIP-712 vector', () => {
-  it('matches the published vector byte for byte', async () => {
-    const built = await build();
-    if (process.env['UPDATE_VECTORS'] === '1' || !existsSync(PATH)) {
-      if (process.env['UPDATE_VECTORS'] !== '1') throw new Error(`${PATH} is missing; run with UPDATE_VECTORS=1`);
-      writeFileSync(PATH, JSON.stringify(built, null, 2) + '\n');
-    }
-    expect(JSON.parse(readFileSync(PATH, 'utf8'))).toEqual(built);
+  it('matches the wire vector', async () => {
+    expect(JSON.parse(readFileSync(PATH, 'utf8'))).toEqual(await build());
   });
 
   it('is self-consistent: the digest is the wire digest and the signature recovers to the signer', () => {

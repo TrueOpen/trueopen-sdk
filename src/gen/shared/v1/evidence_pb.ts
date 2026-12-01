@@ -28,6 +28,11 @@ export type InferEvidenceRequirementV1 = Message<"shared.v1.InferEvidenceRequire
   evidenceKind: EvidenceKind;
 
   /**
+   * For WORKER_ANCHOR_OPENING: 1 = one-step sampling; 2 = per-row commitment
+   * list recorded after selection and two-step sampling
+   * (docs/ANCHOR_TWO_STEP_SAMPLING_V1.md). The value is part of
+   * evidence_schema_hash, so a version-2 Profile is always a new Profile version.
+   *
    * @generated from field: uint32 commitment_schema_version = 2;
    */
   commitmentSchemaVersion: number;

@@ -1158,7 +1158,7 @@ Exit codes: 0 on success, 1 on error (with `--json`, errors are printed to stder
 
 ### Phase 1 migration (wire PR #49)
 
-This checkout pins wire at `541085f` (wire PR #60 on top of `v0.6.1`: Phase 1, the ADR-0040 anchor audit and the Verifier-panel audit contract; not yet a tagged release). It targets a fresh Phase 1 chain; old sessions,
+This checkout pins wire `v0.6.2` (`ac563a9`: Phase 1, the ADR-0040 anchor audit and the Verifier-panel audit contract). It targets a fresh Phase 1 chain; old sessions,
 output checkpoints and signatures are incompatible. See [the migration guide](docs/phase1-migration.md)
 for funding, recovery and output trust requirements. A Builder acknowledgement or signed Fin
 is provisional; only chain admission and settlement establish the corresponding final facts.

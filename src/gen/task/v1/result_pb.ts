@@ -7,13 +7,15 @@ import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import { file_cosmos_proto_cosmos } from "../../cosmos_proto/cosmos_pb.js";
 import { file_gogoproto_gogo } from "../../gogoproto/gogo_pb.js";
 import { file_shared_v1_rest_encoding } from "../../shared/v1/rest_encoding_pb.js";
+import type { AnchorPositionVerdictV1, AnchorVerdictV1 } from "./anchor_pb.js";
+import { file_task_v1_anchor } from "./anchor_pb.js";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file task/v1/result.proto.
  */
 export const file_task_v1_result: GenFile = /*@__PURE__*/
-  fileDesc("ChR0YXNrL3YxL3Jlc3VsdC5wcm90bxIHdGFzay52MSKXAwoPTWV0cmljU3VtbWFyeVYxEhQKDGZpbml0ZV9jb3VudBgBIAEoDRIeChZtaXNzaW5nX2NvbXBhcmVkX2NvdW50GAIgASgNEiQKHG1lYW5fYWJzX2xvZ3Byb2JfZGlmZl9mcF8xZTYYAyABKA0SIwobYWJzX2xvZ3Byb2JfZGlmZl9wOTVfZnBfMWU2GAQgASgNEiMKG2Fic19sb2dwcm9iX2RpZmZfcDk5X2ZwXzFlNhgFIAEoDRImCh5yYW5rX2RlbHRhX25vbnplcm9fcmF0ZV9mcF8xZTYYBiABKA0SJQoYdG9wa19qYWNjYXJkX21lYW5fZnBfMWU2GAcgASgNSACIAQESIAoTdW5pb25fanNfcDk5X2ZwXzFlNhgIIAEoDUgBiAEBEhsKE2NvbXBhcmVkX3RvcGtfY291bnQYCSABKA0SGwoTY29tcGFyZWRfcmFua19jb3VudBgKIAEoDUIbChlfdG9wa19qYWNjYXJkX21lYW5fZnBfMWU2QhYKFF91bmlvbl9qc19wOTlfZnBfMWU2IoUFCg9SZXN1bHRSZWNlaXB0VjMSFgoOc2NoZW1hX3ZlcnNpb24YASABKA0SEAoIY2hhaW5faWQYAiABKAkSFQoHdGFza19pZBgDIAEoDEIEyPMYAhIUCgx2ZXJpZnlfcm91bmQYBCABKA0SOwoZdmVyaWZpZXJfb3BlcmF0b3JfYWRkcmVzcxgFIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEiMKG3NlcnZpY2VfYXV0aG9yaXphdGlvbl9ub25jZRgGIAEoBBImChhnZW5lcmF0aW9uX3BhcmFtc19kaWdlc3QYByABKAxCBMjzGAISGQoLbWV0cmljX3Jvb3QYCCABKAxCBMjzGAISNgoObWV0cmljX3N1bW1hcnkYCSABKAsyGC50YXNrLnYxLk1ldHJpY1N1bW1hcnlWMUIEyN4fABIiChRhZ2dyZWdhdGVfcHJvb2ZfaGFzaBgKIAEoDEIEyPMYAhIrCh12ZXJpZmllcl9ldmlkZW5jZV9idW5kbGVfaGFzaBgLIAEoDEIEyPMYAhItCiV2ZXJpZmllcl9ldmlkZW5jZV9tYW5pZmVzdF9zaXplX2J5dGVzGAwgASgEEhIKBHNhbHQYDSABKAxCBMjzGAISFQoNZXhwaXJ5X2hlaWdodBgOIAEoBBIfChFzZXJ2aWNlX3NpZ25hdHVyZRgPIAEoDEIEyPMYARIhChN2ZXJpZmllcl92YWx1ZV9yb290GBAgASgMQgTI8xgCEhkKEW1ldHJpY19sZWFmX2NvdW50GBEgASgNEi4KIHZlcmlmaWVyX2V2aWRlbmNlX2tleV9jb21taXRtZW50GBIgASgMQgTI8xgCSgQIExAUIroFChJSZXN1bHRSZWNlaXB0U3RhdGUSGAoKY29tbWl0X2tleRgBIAEoDEIEyPMYAhIVCgd0YXNrX2lkGAIgASgMQgTI8xgCEhQKDHZlcmlmeV9yb3VuZBgDIAEoDRI7Chl2ZXJpZmllcl9vcGVyYXRvcl9hZGRyZXNzGAQgASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmcSHwoXc2VsZWN0ZWRfdmVyaWZpZXJfaW5kZXgYBSABKA0SGQoLbWV0cmljX3Jvb3QYBiABKAxCBMjzGAISNgoObWV0cmljX3N1bW1hcnkYByABKAsyGC50YXNrLnYxLk1ldHJpY1N1bW1hcnlWMUIEyN4fABIhChNtZXRyaWNfc3VtbWFyeV9oYXNoGAggASgMQgTI8xgCEiIKFGFnZ3JlZ2F0ZV9wcm9vZl9oYXNoGAkgASgMQgTI8xgCEisKHXZlcmlmaWVyX2V2aWRlbmNlX2J1bmRsZV9oYXNoGAogASgMQgTI8xgCEi0KJXZlcmlmaWVyX2V2aWRlbmNlX21hbmlmZXN0X3NpemVfYnl0ZXMYCyABKAQSEgoEc2FsdBgMIAEoDEIEyPMYAhIhChNyZXN1bHRfcGF5bG9hZF9oYXNoGA0gASgMQgTI8xgCEisKHXJlc3VsdF9yZWNlaXB0X3NpZ25pbmdfZGlnZXN0GA4gASgMQgTI8xgCEh4KEHNpZ25hdHVyZV9kaWdlc3QYDyABKAxCBMjzGAISFwoPYWNjZXB0ZWRfaGVpZ2h0GBAgASgEEhkKEW1ldHJpY19sZWFmX2NvdW50GBEgASgNEi4KIHZlcmlmaWVyX2V2aWRlbmNlX2tleV9jb21taXRtZW50GBIgASgMQgTI8xgCEiEKE3ZlcmlmaWVyX3ZhbHVlX3Jvb3QYEyABKAxCBMjzGAIqtAEKFU1ldHJpY1NhbXBsZVZlcmRpY3RWMRIoCiRNRVRSSUNfU0FNUExFX1ZFUkRJQ1RfVjFfVU5TUEVDSUZJRUQQABIhCh1NRVRSSUNfU0FNUExFX1ZFUkRJQ1RfVjFfUEFTUxABEiMKH01FVFJJQ19TQU1QTEVfVkVSRElDVF9WMV9SRUpFQ1QQAhIpCiVNRVRSSUNfU0FNUExFX1ZFUkRJQ1RfVjFfSU5DT05DTFVTSVZFEANCJ1olZ2l0aHViLmNvbS9UcnVlT3Blbi9ub2RlL3gvdGFzay90eXBlc2IGcHJvdG8z", [file_cosmos_proto_cosmos, file_gogoproto_gogo, file_shared_v1_rest_encoding]);
+  fileDesc("ChR0YXNrL3YxL3Jlc3VsdC5wcm90bxIHdGFzay52MSKXAwoPTWV0cmljU3VtbWFyeVYxEhQKDGZpbml0ZV9jb3VudBgBIAEoDRIeChZtaXNzaW5nX2NvbXBhcmVkX2NvdW50GAIgASgNEiQKHG1lYW5fYWJzX2xvZ3Byb2JfZGlmZl9mcF8xZTYYAyABKA0SIwobYWJzX2xvZ3Byb2JfZGlmZl9wOTVfZnBfMWU2GAQgASgNEiMKG2Fic19sb2dwcm9iX2RpZmZfcDk5X2ZwXzFlNhgFIAEoDRImCh5yYW5rX2RlbHRhX25vbnplcm9fcmF0ZV9mcF8xZTYYBiABKA0SJQoYdG9wa19qYWNjYXJkX21lYW5fZnBfMWU2GAcgASgNSACIAQESIAoTdW5pb25fanNfcDk5X2ZwXzFlNhgIIAEoDUgBiAEBEhsKE2NvbXBhcmVkX3RvcGtfY291bnQYCSABKA0SGwoTY29tcGFyZWRfcmFua19jb3VudBgKIAEoDUIbChlfdG9wa19qYWNjYXJkX21lYW5fZnBfMWU2QhYKFF91bmlvbl9qc19wOTlfZnBfMWU2IrsFCg9SZXN1bHRSZWNlaXB0VjMSFgoOc2NoZW1hX3ZlcnNpb24YASABKA0SEAoIY2hhaW5faWQYAiABKAkSFQoHdGFza19pZBgDIAEoDEIEyPMYAhIUCgx2ZXJpZnlfcm91bmQYBCABKA0SOwoZdmVyaWZpZXJfb3BlcmF0b3JfYWRkcmVzcxgFIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEiMKG3NlcnZpY2VfYXV0aG9yaXphdGlvbl9ub25jZRgGIAEoBBImChhnZW5lcmF0aW9uX3BhcmFtc19kaWdlc3QYByABKAxCBMjzGAISGQoLbWV0cmljX3Jvb3QYCCABKAxCBMjzGAISNgoObWV0cmljX3N1bW1hcnkYCSABKAsyGC50YXNrLnYxLk1ldHJpY1N1bW1hcnlWMUIEyN4fABIiChRhZ2dyZWdhdGVfcHJvb2ZfaGFzaBgKIAEoDEIEyPMYAhIrCh12ZXJpZmllcl9ldmlkZW5jZV9idW5kbGVfaGFzaBgLIAEoDEIEyPMYAhItCiV2ZXJpZmllcl9ldmlkZW5jZV9tYW5pZmVzdF9zaXplX2J5dGVzGAwgASgEEhIKBHNhbHQYDSABKAxCBMjzGAISFQoNZXhwaXJ5X2hlaWdodBgOIAEoBBIfChFzZXJ2aWNlX3NpZ25hdHVyZRgPIAEoDEIEyPMYARIhChN2ZXJpZmllcl92YWx1ZV9yb290GBAgASgMQgTI8xgCEhkKEW1ldHJpY19sZWFmX2NvdW50GBEgASgNEi4KIHZlcmlmaWVyX2V2aWRlbmNlX2tleV9jb21taXRtZW50GBIgASgMQgTI8xgCEjQKDXByb29mX3ZlcmRpY3QYFCABKAsyHS50YXNrLnYxLlByb29mVmVyZGljdFJlc3VsdFYxSgQIExAUIrEBChRQcm9vZlZlcmRpY3RSZXN1bHRWMRIaCgxvcGVuaW5nX2hhc2gYASABKAxCBMjzGAISGAoKcHJvb2ZfaGFzaBgCIAEoDEIEyPMYAhIpCgd2ZXJkaWN0GAMgASgOMhgudGFzay52MS5BbmNob3JWZXJkaWN0VjESOAoIdmVyZGljdHMYBCADKAsyIC50YXNrLnYxLkFuY2hvclBvc2l0aW9uVmVyZGljdFYxQgTI3h8AIvAFChJSZXN1bHRSZWNlaXB0U3RhdGUSGAoKY29tbWl0X2tleRgBIAEoDEIEyPMYAhIVCgd0YXNrX2lkGAIgASgMQgTI8xgCEhQKDHZlcmlmeV9yb3VuZBgDIAEoDRI7Chl2ZXJpZmllcl9vcGVyYXRvcl9hZGRyZXNzGAQgASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmcSHwoXc2VsZWN0ZWRfdmVyaWZpZXJfaW5kZXgYBSABKA0SGQoLbWV0cmljX3Jvb3QYBiABKAxCBMjzGAISNgoObWV0cmljX3N1bW1hcnkYByABKAsyGC50YXNrLnYxLk1ldHJpY1N1bW1hcnlWMUIEyN4fABIhChNtZXRyaWNfc3VtbWFyeV9oYXNoGAggASgMQgTI8xgCEiIKFGFnZ3JlZ2F0ZV9wcm9vZl9oYXNoGAkgASgMQgTI8xgCEisKHXZlcmlmaWVyX2V2aWRlbmNlX2J1bmRsZV9oYXNoGAogASgMQgTI8xgCEi0KJXZlcmlmaWVyX2V2aWRlbmNlX21hbmlmZXN0X3NpemVfYnl0ZXMYCyABKAQSEgoEc2FsdBgMIAEoDEIEyPMYAhIhChNyZXN1bHRfcGF5bG9hZF9oYXNoGA0gASgMQgTI8xgCEisKHXJlc3VsdF9yZWNlaXB0X3NpZ25pbmdfZGlnZXN0GA4gASgMQgTI8xgCEh4KEHNpZ25hdHVyZV9kaWdlc3QYDyABKAxCBMjzGAISFwoPYWNjZXB0ZWRfaGVpZ2h0GBAgASgEEhkKEW1ldHJpY19sZWFmX2NvdW50GBEgASgNEi4KIHZlcmlmaWVyX2V2aWRlbmNlX2tleV9jb21taXRtZW50GBIgASgMQgTI8xgCEiEKE3ZlcmlmaWVyX3ZhbHVlX3Jvb3QYEyABKAxCBMjzGAISNAoNcHJvb2ZfdmVyZGljdBgUIAEoCzIdLnRhc2sudjEuUHJvb2ZWZXJkaWN0UmVzdWx0VjEqtAEKFU1ldHJpY1NhbXBsZVZlcmRpY3RWMRIoCiRNRVRSSUNfU0FNUExFX1ZFUkRJQ1RfVjFfVU5TUEVDSUZJRUQQABIhCh1NRVRSSUNfU0FNUExFX1ZFUkRJQ1RfVjFfUEFTUxABEiMKH01FVFJJQ19TQU1QTEVfVkVSRElDVF9WMV9SRUpFQ1QQAhIpCiVNRVRSSUNfU0FNUExFX1ZFUkRJQ1RfVjFfSU5DT05DTFVTSVZFEANCJ1olZ2l0aHViLmNvbS9UcnVlT3Blbi9ub2RlL3gvdGFzay90eXBlc2IGcHJvdG8z", [file_cosmos_proto_cosmos, file_gogoproto_gogo, file_shared_v1_rest_encoding, file_task_v1_anchor]);
 
 /**
  * MetricSummaryV1 is the typed canonical verification summary. Field numbers and
@@ -207,6 +209,17 @@ export type ResultReceiptV3 = Message<"task.v1.ResultReceiptV3"> & {
    * @generated from field: bytes verifier_evidence_key_commitment = 18;
    */
   verifierEvidenceKeyCommitment: Uint8Array;
+
+  /**
+   * Set only on a round of the anchor-audit panel, where it replaces the
+   * logprob result: metric_root, aggregate_proof_hash and
+   * verifier_evidence_bundle_hash are then all-zero Hash32, metric_summary is
+   * empty, the size and leaf count are 0, and verifier_value_root is the
+   * digest defined on ProofVerdictResultV1. Absent on every logprob round.
+   *
+   * @generated from field: task.v1.ProofVerdictResultV1 proof_verdict = 20;
+   */
+  proofVerdict?: ProofVerdictResultV1 | undefined;
 };
 
 /**
@@ -215,6 +228,68 @@ export type ResultReceiptV3 = Message<"task.v1.ResultReceiptV3"> & {
  */
 export const ResultReceiptV3Schema: GenMessage<ResultReceiptV3> = /*@__PURE__*/
   messageDesc(file_task_v1_result, 1);
+
+/**
+ * ProofVerdictResultV1 is the result a Verifier reveals on a round of the
+ * anchor-audit panel, in place of a logprob metric summary: the verdict it
+ * reached by checking the Worker's proof.
+ *
+ * It is carried by the same commit and reveal messages as a logprob result.
+ * VerifyCommitV1 is unchanged. A ResultReceiptV3 that carries proof_verdict
+ * binds it through verifier_value_root, which must equal
+ *
+ *   H_FIELDS_V1("TRUEOPEN_PROOF_VERDICT_RESULT_V1",
+ *     chain_id, task_id, uint32_be(verify_round), verifier_operator_address_raw20,
+ *     opening_hash, proof_hash, uint32_be(verdict), position_verdicts)
+ *
+ * where verifier_operator_address_raw20 is decoded from the canonical account
+ * address, and position_verdicts is one field: uint32_be(count) followed, for
+ * each entry in the frozen sampling order, by uint64_be(position) ||
+ * uint32_be(verdict),
+ *
+ * so the existing TRUEOPEN_RESULT_COMMITMENT_V3 preimage (which contains
+ * verifier_value_root and salt) commits to the verdict. The reason strings are
+ * informational and are not part of the preimage.
+ *
+ * @generated from message task.v1.ProofVerdictResultV1
+ */
+export type ProofVerdictResultV1 = Message<"task.v1.ProofVerdictResultV1"> & {
+  /**
+   * Must equal the opening hash recorded for the audit.
+   *
+   * @generated from field: bytes opening_hash = 1;
+   */
+  openingHash: Uint8Array;
+
+  /**
+   * Must equal the Worker proof hash recorded for the audit.
+   *
+   * @generated from field: bytes proof_hash = 2;
+   */
+  proofHash: Uint8Array;
+
+  /**
+   * PASS, REJECT or UNAVAILABLE.
+   *
+   * @generated from field: task.v1.AnchorVerdictV1 verdict = 3;
+   */
+  verdict: AnchorVerdictV1;
+
+  /**
+   * PASS lists exactly the sampled positions, all PASS. REJECT lists the same
+   * positions with at least one REJECT. UNAVAILABLE has no position verdicts.
+   *
+   * @generated from field: repeated task.v1.AnchorPositionVerdictV1 verdicts = 4;
+   */
+  verdicts: AnchorPositionVerdictV1[];
+};
+
+/**
+ * Describes the message task.v1.ProofVerdictResultV1.
+ * Use `create(ProofVerdictResultV1Schema)` to create a new message.
+ */
+export const ProofVerdictResultV1Schema: GenMessage<ProofVerdictResultV1> = /*@__PURE__*/
+  messageDesc(file_task_v1_result, 2);
 
 /**
  * ResultReceiptState is the first accepted verifier result credential keyed by
@@ -325,6 +400,14 @@ export type ResultReceiptState = Message<"task.v1.ResultReceiptState"> & {
    * @generated from field: bytes verifier_value_root = 19;
    */
   verifierValueRoot: Uint8Array;
+
+  /**
+   * The revealed proof verdict of an anchor-audit panel round; absent on a
+   * logprob round.
+   *
+   * @generated from field: task.v1.ProofVerdictResultV1 proof_verdict = 20;
+   */
+  proofVerdict?: ProofVerdictResultV1 | undefined;
 };
 
 /**
@@ -332,7 +415,7 @@ export type ResultReceiptState = Message<"task.v1.ResultReceiptState"> & {
  * Use `create(ResultReceiptStateSchema)` to create a new message.
  */
 export const ResultReceiptStateSchema: GenMessage<ResultReceiptState> = /*@__PURE__*/
-  messageDesc(file_task_v1_result, 2);
+  messageDesc(file_task_v1_result, 3);
 
 /**
  * MetricSampleVerdictV1 is the per-sample judgment produced by JudgeMetricSample

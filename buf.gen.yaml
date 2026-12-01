@@ -6,7 +6,7 @@ plugins:
       - target=ts
       - import_extension=js
 inputs:
-  # wire @ 541085f (v0.6.1 plus the Verifier-panel audit contract, wire PR #60; see README). Only the transitive closure the SDK needs is generated,
+  # wire v0.6.2 @ ac563a9 (Phase 1, the ADR-0040 anchor audit and the Verifier-panel audit contract; see README). Only the transitive closure the SDK needs is generated,
   # which deliberately excludes cortex.v1: wire withholds that package, so its fields are not frozen
   # and generating types from it now would bake in a shape wire has already said it will break.
   # not all of wire's files. The first 13 are the import closure computed from two roots (ingress /
@@ -15,6 +15,8 @@ inputs:
   #   Roots:
   #     - ingress.proto         the nexus IngressAPI (every SDK RPC)
   #     - msg_assignment.proto  TaskOrderV3 / SignedOrderV2, the only message that goes on chain
+  # Since wire v0.6.2, result.proto imports task/v1/anchor.proto (ProofVerdictResultV1), so it is
+  # in the closure too.
   - directory: third_party/wire/proto
     paths:
       - third_party/wire/proto/task/v1/msg_session.proto
@@ -28,6 +30,7 @@ inputs:
       - third_party/wire/proto/shared/v1/evidence.proto
       - third_party/wire/proto/shared/v1/model_profile.proto
       - third_party/wire/proto/shared/v1/rest_encoding.proto
+      - third_party/wire/proto/task/v1/anchor.proto
       - third_party/wire/proto/task/v1/assignment.proto
       - third_party/wire/proto/task/v1/commit.proto
       - third_party/wire/proto/task/v1/dispatch.proto

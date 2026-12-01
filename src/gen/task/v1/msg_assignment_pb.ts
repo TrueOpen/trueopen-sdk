@@ -420,9 +420,14 @@ export const SignedOrderV2Schema: GenMessage<SignedOrderV2> = /*@__PURE__*/
  * OrderInputTokensAttestationV1 is the user's signed statement of how many
  * input tokens an order has. TaskOrderV3 is a closed signed field list, so the
  * count travels beside the order instead of inside it: it is bound to the order
- * by order_digest and signed with the same key and scheme as the order
- * (domain TRUEOPEN_ORDER_INPUT_TOKENS_V1 over schema_version, chain_id,
- * order_digest and input_token_count). Absent means the user made no statement.
+ * by order_digest and signed by the same signer as the order. Absent means the
+ * user made no statement. The EIP-712 domain is name "TrueOpen Order Input
+ * Tokens", version "1", and chainId = signature_chain_id. The exact type is
+ * OrderInputTokens(string chainId,bytes32 orderDigest,uint64 inputTokenCount,bytes32 attestationDigest).
+ * The message chainId is the TrueOpen chain's string identifier. The digest
+ * field is H_FIELDS_V1("TRUEOPEN_ORDER_INPUT_TOKENS_V1", uint32_be(1), chain_id,
+ * order_digest, uint64_be(input_token_count)). The signing rules and vectors
+ * are in testdata/v1/task/order_input_tokens_eip712_v1.json.
  *
  * @generated from message task.v1.OrderInputTokensAttestationV1
  */
@@ -454,18 +459,22 @@ export type OrderInputTokensAttestationV1 = Message<"task.v1.OrderInputTokensAtt
   inputTokenCount: bigint;
 
   /**
-   * Same values as SignedOrderV2 of the order.
+   * Must be "eip712".
    *
    * @generated from field: string signature_scheme = 5;
    */
   signatureScheme: string;
 
   /**
+   * A low-S 65-byte R || S || V signature with V 27 or 28.
+   *
    * @generated from field: bytes user_signature = 6;
    */
   userSignature: Uint8Array;
 
   /**
+   * Must equal the SignedOrderV2 signature_chain_id, in 1..MaxInt64.
+   *
    * @generated from field: uint64 signature_chain_id = 7;
    */
   signatureChainId: bigint;

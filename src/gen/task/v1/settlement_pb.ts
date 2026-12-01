@@ -19,7 +19,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file task/v1/settlement.proto.
  */
 export const file_task_v1_settlement: GenFile = /*@__PURE__*/
-  fileDesc("Chh0YXNrL3YxL3NldHRsZW1lbnQucHJvdG8SB3Rhc2sudjEi0gIKGENvbnNlbnN1c0NsdXN0ZXJNZW1iZXJWMRIfChdzZWxlY3RlZF92ZXJpZmllcl9pbmRleBgBIAEoDRI7Chl2ZXJpZmllcl9vcGVyYXRvcl9hZGRyZXNzGAIgASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmcSGAoKY29tbWl0X2tleRgDIAEoDEIEyPMYAhIrCh1yZXN1bHRfcmVjZWlwdF9zaWduaW5nX2RpZ2VzdBgEIAEoDEIEyPMYAhIhChNtZXRyaWNfc3VtbWFyeV9oYXNoGAUgASgMQgTI8xgCEjYKDnNhbXBsZV92ZXJkaWN0GAYgASgOMh4udGFzay52MS5NZXRyaWNTYW1wbGVWZXJkaWN0VjESFwoPYWNjZXB0ZWRfaGVpZ2h0GAcgASgEEh0KFWdlbmVyYXRlZF90b2tlbl9jb3VudBgIIAEoBCJfCgpQYWlkUm9sZVYxEh0KBGR1dHkYASABKA4yDy5zaGFyZWQudjEuRHV0eRIyChBvcGVyYXRvcl9hZGRyZXNzGAIgASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmcigAQKEVNldHRsZW1lbnRGYWN0c1YxEhUKB3Rhc2tfaWQYASABKAxCBMjzGAISFAoMdmVyaWZ5X3JvdW5kGAIgASgNEhkKEXNldHRsZW1lbnRfaGVpZ2h0GAMgASgEEiYKHnNldHRsZW1lbnRfZmFjdHNfY3V0b2ZmX2hlaWdodBgEIAEoBBJCCiBzZXR0bGVtZW50X2R1dHlfYnVpbGRlcl9vcGVyYXRvchgFIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEiQKFmNvbnNlbnN1c19jbHVzdGVyX2hhc2gYBiABKAxCBMjzGAISJQoHdmVyZGljdBgHIAEoDjIULnRhc2sudjEuVGFza1ZlcmRpY3QSMAoNZmFpbHVyZV9jbGFzcxgIIAEoDjIZLnRhc2sudjEuVGFza0ZhaWx1cmVDbGFzcxIgChJmYXVsdF9zdW1tYXJ5X2hhc2gYCSABKAxCBMjzGAISLQoKcGFpZF9yb2xlcxgKIAMoCzITLnRhc2sudjEuUGFpZFJvbGVWMUIEyN4fABIfChFpbmZlcl9yZWNlaXB0X3JlZhgLIAEoDEIEyPMYAhImChhyZXN1bHRfcmVjZWlwdF9yZWZzX2hhc2gYDCABKAxCBMjzGAISHgoWY2hhbGxlbmdlX2Nsb3NlX2hlaWdodBgNIAEoBCK+AQoUVGFza1NldHRsZW1lbnRCaWxsVjESOQoXd29ya2VyX29wZXJhdG9yX2FkZHJlc3MYASABKAlCGNK0LRRjb3Ntb3MuQWRkcmVzc1N0cmluZxIfChFpbmZlcl9yZWNlaXB0X3JlZhgCIAEoDEIEyPMYAhIYChBmZWVfcnVsZV92ZXJzaW9uGAMgASgEEh0KFWdlbmVyYXRlZF90b2tlbl9jb3VudBgEIAEoBBIRCgl3b3JrX3VuaXQYBSABKAQi4wEKEFZlcmlmaWVyUGF5b3V0VjESMgoQb3BlcmF0b3JfYWRkcmVzcxgBIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEh8KF3NlbGVjdGVkX3ZlcmlmaWVyX2luZGV4GAIgASgNEiYKBWdyb3NzGAMgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIsCgttYWludGVuYW5jZRgEIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASJAoDbmV0GAUgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fACKjAwoWVGFza0dhc1JlaW1idXJzZW1lbnRWMRIVCgd0YXNrX2lkGAEgASgMQgTI8xgCEhUKB3R4X2hhc2gYAiABKAxCBMjzGAISEgoKaXRlbV9pbmRleBgDIAEoDRI8ChJyZWltYnVyc2VtZW50X2tpbmQYBCABKA4yIC50YXNrLnYxLlRhc2tSZWltYnVyc2VtZW50S2luZFYxEisKCWZlZV9wYXllchgFIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEhEKCWdhc19iYXNpcxgGIAEoBBIwCg9hY3R1YWxfZmVlX3BhaWQYByABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEi4KDW5lY2Vzc2FyeV9mZWUYCCABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEjIKEXJlaW1idXJzZWRfYW1vdW50GAkgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIaChJmZWVfcG9saWN5X3ZlcnNpb24YCiABKAQSFwoPYWNjZXB0ZWRfaGVpZ2h0GAsgASgEIqsGChBTZXR0bGVtZW50UGxhblYxEhUKB3Rhc2tfaWQYASABKAxCBMjzGAISGwoNc2V0dGxlbWVudF9pZBgCIAEoDEIEyPMYAhIYChBmZWVfcnVsZV92ZXJzaW9uGAMgASgEEh4KFmVmZmVjdGl2ZV92ZXJpZnlfcm91bmQYBCABKA0SHQoVZ2VuZXJhdGVkX3Rva2VuX2NvdW50GAUgASgEEhEKCXdvcmtfdW5pdBgGIAEoBBItCgx3b3JrZXJfZ3Jvc3MYByABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEjMKEndvcmtlcl9tYWludGVuYW5jZRgIIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASKwoKd29ya2VyX25ldBgJIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASNAoTdmVyaWZpZXJfc2xvdF9ncm9zcxgKIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASOQoQdmVyaWZpZXJfcGF5b3V0cxgLIAMoCzIZLnRhc2sudjEuVmVyaWZpZXJQYXlvdXRWMUIEyN4fABJBChJnYXNfcmVpbWJ1cnNlbWVudHMYDCADKAsyHy50YXNrLnYxLlRhc2tHYXNSZWltYnVyc2VtZW50VjFCBMjeHwASJQoXZ2FzX3JlaW1idXJzZW1lbnRzX2hhc2gYDSABKAxCBMjzGAISMAoPbWFpbnRlbmFuY2VfZmVlGA4gASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIuCg1yZWZ1bmRfYW1vdW50GA8gASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABI5ChhvcmlnaW5hbF9yZXNlcnZlZF9hbW91bnQYECABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEiMKFXNldHRsZW1lbnRfZmFjdHNfaGFzaBgRIAEoDEIEyPMYAhIlChd0YXNrX3JvdW5kX3N1bW1hcnlfaGFzaBgSIAEoDEIEyPMYAhIiChRzZXR0bGVtZW50X2JpbGxfaGFzaBgTIAEoDEIEyPMYAiKaAgoTVmVyaWZpZXJQYXlvdXRTdGF0ZRIVCgd0YXNrX2lkGAEgASgMQgTI8xgCEhsKDXNldHRsZW1lbnRfaWQYAiABKAxCBMjzGAISMgoQb3BlcmF0b3JfYWRkcmVzcxgDIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEh8KF3NlbGVjdGVkX3ZlcmlmaWVyX2luZGV4GAQgASgNEiYKBWdyb3NzGAUgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIsCgttYWludGVuYW5jZRgGIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASJAoDbmV0GAcgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fACKWCQoTVGFza1NldHRsZW1lbnRTdGF0ZRIVCgd0YXNrX2lkGAEgASgMQgTI8xgCEhsKDXNldHRsZW1lbnRfaWQYAiABKAxCBMjzGAISGAoQZmVlX3J1bGVfdmVyc2lvbhgDIAEoBBIeChZlZmZlY3RpdmVfdmVyaWZ5X3JvdW5kGAQgASgNEiUKB3ZlcmRpY3QYBSABKA4yFC50YXNrLnYxLlRhc2tWZXJkaWN0EjAKDWZhaWx1cmVfY2xhc3MYBiABKA4yGS50YXNrLnYxLlRhc2tGYWlsdXJlQ2xhc3MSJgoec2V0dGxlbWVudF9mYWN0c19jdXRvZmZfaGVpZ2h0GAcgASgEEhkKEXNldHRsZW1lbnRfaGVpZ2h0GAggASgEEhwKFHRhc2tfZmluYWxpdHlfaGVpZ2h0GAkgASgEEh0KFWdlbmVyYXRlZF90b2tlbl9jb3VudBgKIAEoBBIRCgl3b3JrX3VuaXQYCyABKAQSPgoXd29ya2VyX29wZXJhdG9yX2FkZHJlc3MYDCABKAlCGNK0LRRjb3Ntb3MuQWRkcmVzc1N0cmluZ0gAiAEBEikKG2luZmVyX3JlY2VpcHRfcmVmX29yX3plcm8zMhgNIAEoDEIEyPMYAhItCgx3b3JrZXJfZ3Jvc3MYDiABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEjMKEndvcmtlcl9tYWludGVuYW5jZRgPIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASKwoKd29ya2VyX25ldBgQIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASNAoTdmVyaWZpZXJfc2xvdF9ncm9zcxgRIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASHQoVdmVyaWZpZXJfcGF5b3V0X2NvdW50GBIgASgNEh8KF2dhc19yZWltYnVyc2VtZW50X2NvdW50GBMgASgNEiUKF2dhc19yZWltYnVyc2VtZW50c19oYXNoGBQgASgMQgTI8xgCEjAKD21haW50ZW5hbmNlX2ZlZRgVIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASLgoNcmVmdW5kX2Ftb3VudBgWIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASOQoYb3JpZ2luYWxfcmVzZXJ2ZWRfYW1vdW50GBcgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIjChVzZXR0bGVtZW50X2ZhY3RzX2hhc2gYGCABKAxCBMjzGAISJQoXdGFza19yb3VuZF9zdW1tYXJ5X2hhc2gYGSABKAxCBMjzGAISLAoec2V0dGxlbWVudF9iaWxsX2hhc2hfb3JfemVybzMyGBogASgMQgTI8xgCEiIKFHNldHRsZW1lbnRfcGxhbl9oYXNoGBsgASgMQgTI8xgCEjUKFGdhc19yZWltYnVyc2VkX3RvdGFsGBwgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fAEIaChhfd29ya2VyX29wZXJhdG9yX2FkZHJlc3MimQgKHFNldHRsZW1lbnRGYWN0c1JldGFpbmVkU3RhdGUSFQoHdGFza19pZBgBIAEoDEIEyPMYAhIXCgl0YXNrX2hhc2gYAiABKAxCBMjzGAISGwoNc2V0dGxlbWVudF9pZBgDIAEoDEIEyPMYAhIjChVzZXR0bGVtZW50X2ZhY3RzX2hhc2gYBCABKAxCBMjzGAISJgoec2V0dGxlbWVudF9mYWN0c19jdXRvZmZfaGVpZ2h0GAUgASgEEhkKEXNldHRsZW1lbnRfaGVpZ2h0GAYgASgEEkIKIHNldHRsZW1lbnRfZHV0eV9idWlsZGVyX29wZXJhdG9yGAcgASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmcSJAoWY29uc2Vuc3VzX2NsdXN0ZXJfaGFzaBgIIAEoDEIEyPMYAhIwChJyZWNvbXB1dGVkX3ZlcmRpY3QYCSABKA4yFC50YXNrLnYxLlRhc2tWZXJkaWN0EjAKDWZhaWx1cmVfY2xhc3MYCiABKA4yGS50YXNrLnYxLlRhc2tGYWlsdXJlQ2xhc3MSIAoSZmF1bHRfc3VtbWFyeV9oYXNoGAsgASgMQgTI8xgCEh0KD3BhaWRfcm9sZXNfaGFzaBgMIAEoDEIEyPMYAhIXCg9wYWlkX3JvbGVfY291bnQYDSABKA0SKQobaW5mZXJfcmVjZWlwdF9yZWZfb3JfemVybzMyGA4gASgMQgTI8xgCEiYKGHJlc3VsdF9yZWNlaXB0X3JlZnNfaGFzaBgPIAEoDEIEyPMYAhIeChZjaGFsbGVuZ2VfY2xvc2VfaGVpZ2h0GBAgASgEEh4KFmVmZmVjdGl2ZV92ZXJpZnlfcm91bmQYESABKA0SGAoQZmVlX3J1bGVfdmVyc2lvbhgSIAEoBBIdChVnZW5lcmF0ZWRfdG9rZW5fY291bnQYEyABKAQSEQoJd29ya191bml0GBQgASgEEiwKHnNldHRsZW1lbnRfYmlsbF9oYXNoX29yX3plcm8zMhgVIAEoDEIEyPMYAhIlChd0YXNrX3JvdW5kX3N1bW1hcnlfaGFzaBgWIAEoDEIEyPMYAhIiChRldmlkZW5jZV9zY2hlbWFfaGFzaBgXIAEoDEIEyPMYAhIhChlqdWRnbWVudF9mdW5jdGlvbl92ZXJzaW9uGBggASgJEiIKGmNhbm9uaWNhbF9lbmNvZGluZ192ZXJzaW9uGBkgASgJEi0KH3Byb2ZpbGVfZXhlY3V0aW9uX3NuYXBzaG90X2hhc2gYGiABKAxCBMjzGAISJgoYZ2VuZXJhdGlvbl9wYXJhbXNfZGlnZXN0GBsgASgMQgTI8xgCEiYKHm1ldHJpY19hZ2dyZWdhdGVfcHJvb2ZfdmVyc2lvbhgcIAEoCSLQBQoVVGFza0ZhaWx1cmVDbGFzc1N0YXRlEhUKB3Rhc2tfaWQYASABKAxCBMjzGAISFAoMdmVyaWZ5X3JvdW5kGAIgASgNEhYKCG1vZGVsX2lkGAMgASgMQgTI8xgCEhcKD3Byb2ZpbGVfdmVyc2lvbhgEIAEoDRIgCg1zZXR0bGVtZW50X2lkGAUgASgMQgTI8xgCSACIAQESMAoNZmFpbHVyZV9jbGFzcxgGIAEoDjIZLnRhc2sudjEuVGFza0ZhaWx1cmVDbGFzcxIeChZmcmVlemVfc2lnbmFsX2VsaWdpYmxlGAcgASgIEkUKFWNsYXNzaWZpY2F0aW9uX3NvdXJjZRgIIAEoDjImLnNoYXJlZC52MS5GYWlsdXJlQ2xhc3NpZmljYXRpb25Tb3VyY2USGQoRY2xhc3NpZmllZF9oZWlnaHQYCSABKAQSKgocaW5mZXJfcmVjZWlwdF9oYXNoX29yX3plcm8zMhgKIAEoDEIEyPMYAhItCh9zZXR0bGVtZW50X2ZhY3RzX2hhc2hfb3JfemVybzMyGAsgASgMQgTI8xgCEiUKF3NldHRsZW1lbnRfaWRfb3JfemVybzMyGAwgASgMQgTI8xgCEiIKGnN1cGVyc2VkZWRfYnlfdmVyaWZ5X3JvdW5kGA0gASgNEh0KFWFjY2VwdGVkX2NvbW1pdF9jb3VudBgOIAEoDRIlCh1hY2NlcHRlZF9yZXN1bHRfcmVjZWlwdF9jb3VudBgPIAEoDRIhChR0YXNrX2ZpbmFsaXR5X2hlaWdodBgQIAEoBEgBiAEBEhkKDHBydW5lX2hlaWdodBgRIAEoBEgCiAEBEh0KD2V2aWRlbmNlX2RpZ2VzdBgSIAEoDEIEyPMYAkIQCg5fc2V0dGxlbWVudF9pZEIXChVfdGFza19maW5hbGl0eV9oZWlnaHRCDwoNX3BydW5lX2hlaWdodCqkAgoLVGFza1ZlcmRpY3QSHAoYVEFTS19WRVJESUNUX1VOU1BFQ0lGSUVEEAASFQoRVEFTS19WRVJESUNUX1BBU1MQARIVChFUQVNLX1ZFUkRJQ1RfRkFJTBACEh0KGVRBU0tfVkVSRElDVF9OT19DT05TRU5TVVMQAxIfChtUQVNLX1ZFUkRJQ1RfQVNTSUdOX1RJTUVPVVQQBBIfChtUQVNLX1ZFUkRJQ1RfV09SS0VSX1RJTUVPVVQQBRIeChpUQVNLX1ZFUkRJQ1RfVkVSSUZZX0ZBSUxFRBAGEiMKH1RBU0tfVkVSRElDVF9TRVRUTEVNRU5UX1RJTUVPVVQQBxIjCh9UQVNLX1ZFUkRJQ1RfVkVSSUZZX1VOQVZBSUxBQkxFEAgqrAIKEFRhc2tGYWlsdXJlQ2xhc3MSIgoeVEFTS19GQUlMVVJFX0NMQVNTX1VOU1BFQ0lGSUVEEAASGwoXVEFTS19GQUlMVVJFX0NMQVNTX05PTkUQARIsCihUQVNLX0ZBSUxVUkVfQ0xBU1NfSU5TVUZGSUNJRU5UX1ZFUklGSUVSEAISLgoqVEFTS19GQUlMVVJFX0NMQVNTX01FVFJJQ19USFJFU0hPTERfQlJFQUNIEAMSJgoiVEFTS19GQUlMVVJFX0NMQVNTX09CSkVDVElWRV9GQVVMVBAEEiMKH1RBU0tfRkFJTFVSRV9DTEFTU19TQ0hFTUFfRkFVTFQQBRIsCihUQVNLX0ZBSUxVUkVfQ0xBU1NfV09SS0VSX0VWSURFTkNFX0ZBVUxUEAYqnQMKF1Rhc2tSZWltYnVyc2VtZW50S2luZFYxEioKJlRBU0tfUkVJTUJVUlNFTUVOVF9LSU5EX1YxX1VOU1BFQ0lGSUVEEAASLgoqVEFTS19SRUlNQlVSU0VNRU5UX0tJTkRfVjFfRElTUEFUQ0hfUkVDT1JEEAcSLAooVEFTS19SRUlNQlVSU0VNRU5UX0tJTkRfVjFfSU5GRVJfUkVDRUlQVBACEjEKLVRBU0tfUkVJTUJVUlNFTUVOVF9LSU5EX1YxX1ZFUklGSUVSX0hBTkRSQUlTRRADEjYKMlRBU0tfUkVJTUJVUlNFTUVOVF9LSU5EX1YxX0RBVEFfVU5BVkFJTEFCTEVfUkVQT1JUEAQSLAooVEFTS19SRUlNQlVSU0VNRU5UX0tJTkRfVjFfVkVSSUZZX0NPTU1JVBAFEiwKKFRBU0tfUkVJTUJVUlNFTUVOVF9LSU5EX1YxX1ZFUklGWV9SRVNVTFQQBiIECAEQASorVEFTS19SRUlNQlVSU0VNRU5UX0tJTkRfVjFfV09SS0VSX0hBTkRSQUlTRUInWiVnaXRodWIuY29tL1RydWVPcGVuL25vZGUveC90YXNrL3R5cGVzYgZwcm90bzM", [file_cosmos_proto_cosmos, file_gogoproto_gogo, file_shared_v1_amount, file_shared_v1_common, file_shared_v1_rest_encoding, file_task_v1_result]);
+  fileDesc("Chh0YXNrL3YxL3NldHRsZW1lbnQucHJvdG8SB3Rhc2sudjEi0gIKGENvbnNlbnN1c0NsdXN0ZXJNZW1iZXJWMRIfChdzZWxlY3RlZF92ZXJpZmllcl9pbmRleBgBIAEoDRI7Chl2ZXJpZmllcl9vcGVyYXRvcl9hZGRyZXNzGAIgASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmcSGAoKY29tbWl0X2tleRgDIAEoDEIEyPMYAhIrCh1yZXN1bHRfcmVjZWlwdF9zaWduaW5nX2RpZ2VzdBgEIAEoDEIEyPMYAhIhChNtZXRyaWNfc3VtbWFyeV9oYXNoGAUgASgMQgTI8xgCEjYKDnNhbXBsZV92ZXJkaWN0GAYgASgOMh4udGFzay52MS5NZXRyaWNTYW1wbGVWZXJkaWN0VjESFwoPYWNjZXB0ZWRfaGVpZ2h0GAcgASgEEh0KFWdlbmVyYXRlZF90b2tlbl9jb3VudBgIIAEoBCJfCgpQYWlkUm9sZVYxEh0KBGR1dHkYASABKA4yDy5zaGFyZWQudjEuRHV0eRIyChBvcGVyYXRvcl9hZGRyZXNzGAIgASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmcigAQKEVNldHRsZW1lbnRGYWN0c1YxEhUKB3Rhc2tfaWQYASABKAxCBMjzGAISFAoMdmVyaWZ5X3JvdW5kGAIgASgNEhkKEXNldHRsZW1lbnRfaGVpZ2h0GAMgASgEEiYKHnNldHRsZW1lbnRfZmFjdHNfY3V0b2ZmX2hlaWdodBgEIAEoBBJCCiBzZXR0bGVtZW50X2R1dHlfYnVpbGRlcl9vcGVyYXRvchgFIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEiQKFmNvbnNlbnN1c19jbHVzdGVyX2hhc2gYBiABKAxCBMjzGAISJQoHdmVyZGljdBgHIAEoDjIULnRhc2sudjEuVGFza1ZlcmRpY3QSMAoNZmFpbHVyZV9jbGFzcxgIIAEoDjIZLnRhc2sudjEuVGFza0ZhaWx1cmVDbGFzcxIgChJmYXVsdF9zdW1tYXJ5X2hhc2gYCSABKAxCBMjzGAISLQoKcGFpZF9yb2xlcxgKIAMoCzITLnRhc2sudjEuUGFpZFJvbGVWMUIEyN4fABIfChFpbmZlcl9yZWNlaXB0X3JlZhgLIAEoDEIEyPMYAhImChhyZXN1bHRfcmVjZWlwdF9yZWZzX2hhc2gYDCABKAxCBMjzGAISHgoWY2hhbGxlbmdlX2Nsb3NlX2hlaWdodBgNIAEoBCK+AQoUVGFza1NldHRsZW1lbnRCaWxsVjESOQoXd29ya2VyX29wZXJhdG9yX2FkZHJlc3MYASABKAlCGNK0LRRjb3Ntb3MuQWRkcmVzc1N0cmluZxIfChFpbmZlcl9yZWNlaXB0X3JlZhgCIAEoDEIEyPMYAhIYChBmZWVfcnVsZV92ZXJzaW9uGAMgASgEEh0KFWdlbmVyYXRlZF90b2tlbl9jb3VudBgEIAEoBBIRCgl3b3JrX3VuaXQYBSABKAQi4wEKEFZlcmlmaWVyUGF5b3V0VjESMgoQb3BlcmF0b3JfYWRkcmVzcxgBIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEh8KF3NlbGVjdGVkX3ZlcmlmaWVyX2luZGV4GAIgASgNEiYKBWdyb3NzGAMgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIsCgttYWludGVuYW5jZRgEIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASJAoDbmV0GAUgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fACKjAwoWVGFza0dhc1JlaW1idXJzZW1lbnRWMRIVCgd0YXNrX2lkGAEgASgMQgTI8xgCEhUKB3R4X2hhc2gYAiABKAxCBMjzGAISEgoKaXRlbV9pbmRleBgDIAEoDRI8ChJyZWltYnVyc2VtZW50X2tpbmQYBCABKA4yIC50YXNrLnYxLlRhc2tSZWltYnVyc2VtZW50S2luZFYxEisKCWZlZV9wYXllchgFIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEhEKCWdhc19iYXNpcxgGIAEoBBIwCg9hY3R1YWxfZmVlX3BhaWQYByABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEi4KDW5lY2Vzc2FyeV9mZWUYCCABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEjIKEXJlaW1idXJzZWRfYW1vdW50GAkgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIaChJmZWVfcG9saWN5X3ZlcnNpb24YCiABKAQSFwoPYWNjZXB0ZWRfaGVpZ2h0GAsgASgEItsJChBTZXR0bGVtZW50UGxhblYxEhUKB3Rhc2tfaWQYASABKAxCBMjzGAISGwoNc2V0dGxlbWVudF9pZBgCIAEoDEIEyPMYAhIYChBmZWVfcnVsZV92ZXJzaW9uGAMgASgEEh4KFmVmZmVjdGl2ZV92ZXJpZnlfcm91bmQYBCABKA0SHQoVZ2VuZXJhdGVkX3Rva2VuX2NvdW50GAUgASgEEhEKCXdvcmtfdW5pdBgGIAEoBBItCgx3b3JrZXJfZ3Jvc3MYByABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEjMKEndvcmtlcl9tYWludGVuYW5jZRgIIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASKwoKd29ya2VyX25ldBgJIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASNAoTdmVyaWZpZXJfc2xvdF9ncm9zcxgKIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASOQoQdmVyaWZpZXJfcGF5b3V0cxgLIAMoCzIZLnRhc2sudjEuVmVyaWZpZXJQYXlvdXRWMUIEyN4fABJBChJnYXNfcmVpbWJ1cnNlbWVudHMYDCADKAsyHy50YXNrLnYxLlRhc2tHYXNSZWltYnVyc2VtZW50VjFCBMjeHwASJQoXZ2FzX3JlaW1idXJzZW1lbnRzX2hhc2gYDSABKAxCBMjzGAISMAoPbWFpbnRlbmFuY2VfZmVlGA4gASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIuCg1yZWZ1bmRfYW1vdW50GA8gASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABI5ChhvcmlnaW5hbF9yZXNlcnZlZF9hbW91bnQYECABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEiMKFXNldHRsZW1lbnRfZmFjdHNfaGFzaBgRIAEoDEIEyPMYAhIlChd0YXNrX3JvdW5kX3N1bW1hcnlfaGFzaBgSIAEoDEIEyPMYAhIiChRzZXR0bGVtZW50X2JpbGxfaGFzaBgTIAEoDEIEyPMYAhI6Chl3b3JrZXJfdmVyaWZ5X3NoYXJlX2dyb3NzGBQgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABJACh93b3JrZXJfdmVyaWZ5X3NoYXJlX21haW50ZW5hbmNlGBUgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIyChF1bnBhaWRfc2VhdF90b3RhbBgWIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASFwoPcm91dGluZ19mZWVfYnBzGBcgASgNEjMKEXJvdXRpbmdfZmVlX3BheWVlGBggASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmcSLAoLcm91dGluZ19mZWUYGSABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEhkKEW1vZGVsX3JldmVudWVfYnBzGBogASgNEjUKE21vZGVsX3JldmVudWVfcGF5ZWUYGyABKAlCGNK0LRRjb3Ntb3MuQWRkcmVzc1N0cmluZxIuCg1tb2RlbF9yZXZlbnVlGBwgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fACKvAQoQU2V0dGxlbWVudEl0ZW1WMRIrCgRraW5kGAEgASgOMh0udGFzay52MS5TZXR0bGVtZW50SXRlbUtpbmRWMRItCgtiZW5lZmljaWFyeRgCIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEicKBmFtb3VudBgDIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASFgoOaGVsZF9mb3JfYmF0Y2gYBCABKAgimgIKE1ZlcmlmaWVyUGF5b3V0U3RhdGUSFQoHdGFza19pZBgBIAEoDEIEyPMYAhIbCg1zZXR0bGVtZW50X2lkGAIgASgMQgTI8xgCEjIKEG9wZXJhdG9yX2FkZHJlc3MYAyABKAlCGNK0LRRjb3Ntb3MuQWRkcmVzc1N0cmluZxIfChdzZWxlY3RlZF92ZXJpZmllcl9pbmRleBgEIAEoDRImCgVncm9zcxgFIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASLAoLbWFpbnRlbmFuY2UYBiABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEiQKA25ldBgHIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwAi6QwKE1Rhc2tTZXR0bGVtZW50U3RhdGUSFQoHdGFza19pZBgBIAEoDEIEyPMYAhIbCg1zZXR0bGVtZW50X2lkGAIgASgMQgTI8xgCEhgKEGZlZV9ydWxlX3ZlcnNpb24YAyABKAQSHgoWZWZmZWN0aXZlX3ZlcmlmeV9yb3VuZBgEIAEoDRIlCgd2ZXJkaWN0GAUgASgOMhQudGFzay52MS5UYXNrVmVyZGljdBIwCg1mYWlsdXJlX2NsYXNzGAYgASgOMhkudGFzay52MS5UYXNrRmFpbHVyZUNsYXNzEiYKHnNldHRsZW1lbnRfZmFjdHNfY3V0b2ZmX2hlaWdodBgHIAEoBBIZChFzZXR0bGVtZW50X2hlaWdodBgIIAEoBBIcChR0YXNrX2ZpbmFsaXR5X2hlaWdodBgJIAEoBBIdChVnZW5lcmF0ZWRfdG9rZW5fY291bnQYCiABKAQSEQoJd29ya191bml0GAsgASgEEj4KF3dvcmtlcl9vcGVyYXRvcl9hZGRyZXNzGAwgASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmdIAIgBARIpChtpbmZlcl9yZWNlaXB0X3JlZl9vcl96ZXJvMzIYDSABKAxCBMjzGAISLQoMd29ya2VyX2dyb3NzGA4gASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIzChJ3b3JrZXJfbWFpbnRlbmFuY2UYDyABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEisKCndvcmtlcl9uZXQYECABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEjQKE3ZlcmlmaWVyX3Nsb3RfZ3Jvc3MYESABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEh0KFXZlcmlmaWVyX3BheW91dF9jb3VudBgSIAEoDRIfChdnYXNfcmVpbWJ1cnNlbWVudF9jb3VudBgTIAEoDRIlChdnYXNfcmVpbWJ1cnNlbWVudHNfaGFzaBgUIAEoDEIEyPMYAhIwCg9tYWludGVuYW5jZV9mZWUYFSABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEi4KDXJlZnVuZF9hbW91bnQYFiABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEjkKGG9yaWdpbmFsX3Jlc2VydmVkX2Ftb3VudBgXIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASIwoVc2V0dGxlbWVudF9mYWN0c19oYXNoGBggASgMQgTI8xgCEiUKF3Rhc2tfcm91bmRfc3VtbWFyeV9oYXNoGBkgASgMQgTI8xgCEiwKHnNldHRsZW1lbnRfYmlsbF9oYXNoX29yX3plcm8zMhgaIAEoDEIEyPMYAhIiChRzZXR0bGVtZW50X3BsYW5faGFzaBgbIAEoDEIEyPMYAhI1ChRnYXNfcmVpbWJ1cnNlZF90b3RhbBgcIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASOgoZd29ya2VyX3ZlcmlmeV9zaGFyZV9ncm9zcxgdIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASQAofd29ya2VyX3ZlcmlmeV9zaGFyZV9tYWludGVuYW5jZRgeIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASMgoRdW5wYWlkX3NlYXRfdG90YWwYHyABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEhcKD3JvdXRpbmdfZmVlX2JwcxggIAEoDRIzChFyb3V0aW5nX2ZlZV9wYXllZRghIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEiwKC3JvdXRpbmdfZmVlGCIgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIZChFtb2RlbF9yZXZlbnVlX2JwcxgjIAEoDRI1ChNtb2RlbF9yZXZlbnVlX3BheWVlGCQgASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmcSLgoNbW9kZWxfcmV2ZW51ZRglIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASIQoZd29ya2VyX25ldF9oZWxkX2Zvcl9iYXRjaBgmIAEoCEIaChhfd29ya2VyX29wZXJhdG9yX2FkZHJlc3MimQgKHFNldHRsZW1lbnRGYWN0c1JldGFpbmVkU3RhdGUSFQoHdGFza19pZBgBIAEoDEIEyPMYAhIXCgl0YXNrX2hhc2gYAiABKAxCBMjzGAISGwoNc2V0dGxlbWVudF9pZBgDIAEoDEIEyPMYAhIjChVzZXR0bGVtZW50X2ZhY3RzX2hhc2gYBCABKAxCBMjzGAISJgoec2V0dGxlbWVudF9mYWN0c19jdXRvZmZfaGVpZ2h0GAUgASgEEhkKEXNldHRsZW1lbnRfaGVpZ2h0GAYgASgEEkIKIHNldHRsZW1lbnRfZHV0eV9idWlsZGVyX29wZXJhdG9yGAcgASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmcSJAoWY29uc2Vuc3VzX2NsdXN0ZXJfaGFzaBgIIAEoDEIEyPMYAhIwChJyZWNvbXB1dGVkX3ZlcmRpY3QYCSABKA4yFC50YXNrLnYxLlRhc2tWZXJkaWN0EjAKDWZhaWx1cmVfY2xhc3MYCiABKA4yGS50YXNrLnYxLlRhc2tGYWlsdXJlQ2xhc3MSIAoSZmF1bHRfc3VtbWFyeV9oYXNoGAsgASgMQgTI8xgCEh0KD3BhaWRfcm9sZXNfaGFzaBgMIAEoDEIEyPMYAhIXCg9wYWlkX3JvbGVfY291bnQYDSABKA0SKQobaW5mZXJfcmVjZWlwdF9yZWZfb3JfemVybzMyGA4gASgMQgTI8xgCEiYKGHJlc3VsdF9yZWNlaXB0X3JlZnNfaGFzaBgPIAEoDEIEyPMYAhIeChZjaGFsbGVuZ2VfY2xvc2VfaGVpZ2h0GBAgASgEEh4KFmVmZmVjdGl2ZV92ZXJpZnlfcm91bmQYESABKA0SGAoQZmVlX3J1bGVfdmVyc2lvbhgSIAEoBBIdChVnZW5lcmF0ZWRfdG9rZW5fY291bnQYEyABKAQSEQoJd29ya191bml0GBQgASgEEiwKHnNldHRsZW1lbnRfYmlsbF9oYXNoX29yX3plcm8zMhgVIAEoDEIEyPMYAhIlChd0YXNrX3JvdW5kX3N1bW1hcnlfaGFzaBgWIAEoDEIEyPMYAhIiChRldmlkZW5jZV9zY2hlbWFfaGFzaBgXIAEoDEIEyPMYAhIhChlqdWRnbWVudF9mdW5jdGlvbl92ZXJzaW9uGBggASgJEiIKGmNhbm9uaWNhbF9lbmNvZGluZ192ZXJzaW9uGBkgASgJEi0KH3Byb2ZpbGVfZXhlY3V0aW9uX3NuYXBzaG90X2hhc2gYGiABKAxCBMjzGAISJgoYZ2VuZXJhdGlvbl9wYXJhbXNfZGlnZXN0GBsgASgMQgTI8xgCEiYKHm1ldHJpY19hZ2dyZWdhdGVfcHJvb2ZfdmVyc2lvbhgcIAEoCSLQBQoVVGFza0ZhaWx1cmVDbGFzc1N0YXRlEhUKB3Rhc2tfaWQYASABKAxCBMjzGAISFAoMdmVyaWZ5X3JvdW5kGAIgASgNEhYKCG1vZGVsX2lkGAMgASgMQgTI8xgCEhcKD3Byb2ZpbGVfdmVyc2lvbhgEIAEoDRIgCg1zZXR0bGVtZW50X2lkGAUgASgMQgTI8xgCSACIAQESMAoNZmFpbHVyZV9jbGFzcxgGIAEoDjIZLnRhc2sudjEuVGFza0ZhaWx1cmVDbGFzcxIeChZmcmVlemVfc2lnbmFsX2VsaWdpYmxlGAcgASgIEkUKFWNsYXNzaWZpY2F0aW9uX3NvdXJjZRgIIAEoDjImLnNoYXJlZC52MS5GYWlsdXJlQ2xhc3NpZmljYXRpb25Tb3VyY2USGQoRY2xhc3NpZmllZF9oZWlnaHQYCSABKAQSKgocaW5mZXJfcmVjZWlwdF9oYXNoX29yX3plcm8zMhgKIAEoDEIEyPMYAhItCh9zZXR0bGVtZW50X2ZhY3RzX2hhc2hfb3JfemVybzMyGAsgASgMQgTI8xgCEiUKF3NldHRsZW1lbnRfaWRfb3JfemVybzMyGAwgASgMQgTI8xgCEiIKGnN1cGVyc2VkZWRfYnlfdmVyaWZ5X3JvdW5kGA0gASgNEh0KFWFjY2VwdGVkX2NvbW1pdF9jb3VudBgOIAEoDRIlCh1hY2NlcHRlZF9yZXN1bHRfcmVjZWlwdF9jb3VudBgPIAEoDRIhChR0YXNrX2ZpbmFsaXR5X2hlaWdodBgQIAEoBEgBiAEBEhkKDHBydW5lX2hlaWdodBgRIAEoBEgCiAEBEh0KD2V2aWRlbmNlX2RpZ2VzdBgSIAEoDEIEyPMYAkIQCg5fc2V0dGxlbWVudF9pZEIXChVfdGFza19maW5hbGl0eV9oZWlnaHRCDwoNX3BydW5lX2hlaWdodCqkAgoLVGFza1ZlcmRpY3QSHAoYVEFTS19WRVJESUNUX1VOU1BFQ0lGSUVEEAASFQoRVEFTS19WRVJESUNUX1BBU1MQARIVChFUQVNLX1ZFUkRJQ1RfRkFJTBACEh0KGVRBU0tfVkVSRElDVF9OT19DT05TRU5TVVMQAxIfChtUQVNLX1ZFUkRJQ1RfQVNTSUdOX1RJTUVPVVQQBBIfChtUQVNLX1ZFUkRJQ1RfV09SS0VSX1RJTUVPVVQQBRIeChpUQVNLX1ZFUkRJQ1RfVkVSSUZZX0ZBSUxFRBAGEiMKH1RBU0tfVkVSRElDVF9TRVRUTEVNRU5UX1RJTUVPVVQQBxIjCh9UQVNLX1ZFUkRJQ1RfVkVSSUZZX1VOQVZBSUxBQkxFEAgqrAIKEFRhc2tGYWlsdXJlQ2xhc3MSIgoeVEFTS19GQUlMVVJFX0NMQVNTX1VOU1BFQ0lGSUVEEAASGwoXVEFTS19GQUlMVVJFX0NMQVNTX05PTkUQARIsCihUQVNLX0ZBSUxVUkVfQ0xBU1NfSU5TVUZGSUNJRU5UX1ZFUklGSUVSEAISLgoqVEFTS19GQUlMVVJFX0NMQVNTX01FVFJJQ19USFJFU0hPTERfQlJFQUNIEAMSJgoiVEFTS19GQUlMVVJFX0NMQVNTX09CSkVDVElWRV9GQVVMVBAEEiMKH1RBU0tfRkFJTFVSRV9DTEFTU19TQ0hFTUFfRkFVTFQQBRIsCihUQVNLX0ZBSUxVUkVfQ0xBU1NfV09SS0VSX0VWSURFTkNFX0ZBVUxUEAYqnQMKF1Rhc2tSZWltYnVyc2VtZW50S2luZFYxEioKJlRBU0tfUkVJTUJVUlNFTUVOVF9LSU5EX1YxX1VOU1BFQ0lGSUVEEAASLgoqVEFTS19SRUlNQlVSU0VNRU5UX0tJTkRfVjFfRElTUEFUQ0hfUkVDT1JEEAcSLAooVEFTS19SRUlNQlVSU0VNRU5UX0tJTkRfVjFfSU5GRVJfUkVDRUlQVBACEjEKLVRBU0tfUkVJTUJVUlNFTUVOVF9LSU5EX1YxX1ZFUklGSUVSX0hBTkRSQUlTRRADEjYKMlRBU0tfUkVJTUJVUlNFTUVOVF9LSU5EX1YxX0RBVEFfVU5BVkFJTEFCTEVfUkVQT1JUEAQSLAooVEFTS19SRUlNQlVSU0VNRU5UX0tJTkRfVjFfVkVSSUZZX0NPTU1JVBAFEiwKKFRBU0tfUkVJTUJVUlNFTUVOVF9LSU5EX1YxX1ZFUklGWV9SRVNVTFQQBiIECAEQASorVEFTS19SRUlNQlVSU0VNRU5UX0tJTkRfVjFfV09SS0VSX0hBTkRSQUlTRSrBAwoUU2V0dGxlbWVudEl0ZW1LaW5kVjESJwojU0VUVExFTUVOVF9JVEVNX0tJTkRfVjFfVU5TUEVDSUZJRUQQABIsCihTRVRUTEVNRU5UX0lURU1fS0lORF9WMV9XT1JLRVJfSU5GRVJFTkNFEAESLworU0VUVExFTUVOVF9JVEVNX0tJTkRfVjFfV09SS0VSX1ZFUklGWV9TSEFSRRACEigKJFNFVFRMRU1FTlRfSVRFTV9LSU5EX1YxX1ZFUklGSUVSX0ZFRRADEicKI1NFVFRMRU1FTlRfSVRFTV9LSU5EX1YxX1JPVVRJTkdfRkVFEAQSKQolU0VUVExFTUVOVF9JVEVNX0tJTkRfVjFfTU9ERUxfUkVWRU5VRRAFEi0KKVNFVFRMRU1FTlRfSVRFTV9LSU5EX1YxX0dBU19SRUlNQlVSU0VNRU5UEAYSJwojU0VUVExFTUVOVF9JVEVNX0tJTkRfVjFfTkVUV09SS19GRUUQBxInCiNTRVRUTEVNRU5UX0lURU1fS0lORF9WMV9VTlBBSURfU0VBVBAIEiIKHlNFVFRMRU1FTlRfSVRFTV9LSU5EX1YxX1JFRlVORBAJQidaJWdpdGh1Yi5jb20vVHJ1ZU9wZW4vbm9kZS94L3Rhc2svdHlwZXNiBnByb3RvMw", [file_cosmos_proto_cosmos, file_gogoproto_gogo, file_shared_v1_amount, file_shared_v1_common, file_shared_v1_rest_encoding, file_task_v1_result]);
 
 /**
  * ConsensusClusterMemberV1 is one accepted result in the unique threshold
@@ -344,6 +344,11 @@ export const TaskGasReimbursementV1Schema: GenMessage<TaskGasReimbursementV1> = 
 /**
  * SettlementPlanV1 is the complete immutable transfer plan applied at Task
  * finality. Callers never submit it.
+ *
+ * A fee rule 2 plan commits under TRUEOPEN_SETTLEMENT_PLAN_V1 over fields 1-19,
+ * and fields 20-28 must be zero or empty. A fee rule 3 plan commits under
+ * TRUEOPEN_SETTLEMENT_PLAN_V2 over fields 1-19 followed by fields 20-28, and
+ * both payees must be present.
  * SettlementPlanV1 defines the SettlementPlanV1 wire type.
  *
  * @generated from message task.v1.SettlementPlanV1
@@ -443,6 +448,68 @@ export type SettlementPlanV1 = Message<"task.v1.SettlementPlanV1"> & {
    * @generated from field: bytes settlement_bill_hash = 19;
    */
   settlementBillHash: Uint8Array;
+
+  /**
+   * The verify share paid to the Worker of an anchor-only task, already
+   * included in worker_gross. Its maintenance is computed on its own and is
+   * already included in worker_maintenance.
+   *
+   * @generated from field: shared.v1.Amount worker_verify_share_gross = 20;
+   */
+  workerVerifyShareGross?: Amount | undefined;
+
+  /**
+   * @generated from field: shared.v1.Amount worker_verify_share_maintenance = 21;
+   */
+  workerVerifyShareMaintenance?: Amount | undefined;
+
+  /**
+   * Seats of anchor-audit panel members that did not vote, already included in
+   * maintenance_fee and sent to the treasury with it.
+   *
+   * @generated from field: shared.v1.Amount unpaid_seat_total = 22;
+   */
+  unpaidSeatTotal?: Amount | undefined;
+
+  /**
+   * The routing fee and the model revenue are floor(charge_base * bps / 10000)
+   * with charge_base = worker_gross - worker_verify_share_gross, the inference
+   * part of the Worker's payable gross. Both are charged exactly when the Worker
+   * is paid for the inference: the verdict is PASS and the Worker is not
+   * falsified. For an anchor audit the verdict it leaves the task with decides:
+   * an audit that ends without a verdict yet pays the Worker leaves the task
+   * PASS and charges both, and one that settles the task NO_CONSENSUS charges
+   * neither. Neither fee pays maintenance, and the rates and payees are the
+   * admission snapshots.
+   *
+   * @generated from field: uint32 routing_fee_bps = 23;
+   */
+  routingFeeBps: number;
+
+  /**
+   * @generated from field: string routing_fee_payee = 24;
+   */
+  routingFeePayee: string;
+
+  /**
+   * @generated from field: shared.v1.Amount routing_fee = 25;
+   */
+  routingFee?: Amount | undefined;
+
+  /**
+   * @generated from field: uint32 model_revenue_bps = 26;
+   */
+  modelRevenueBps: number;
+
+  /**
+   * @generated from field: string model_revenue_payee = 27;
+   */
+  modelRevenuePayee: string;
+
+  /**
+   * @generated from field: shared.v1.Amount model_revenue = 28;
+   */
+  modelRevenue?: Amount | undefined;
 };
 
 /**
@@ -451,6 +518,55 @@ export type SettlementPlanV1 = Message<"task.v1.SettlementPlanV1"> & {
  */
 export const SettlementPlanV1Schema: GenMessage<SettlementPlanV1> = /*@__PURE__*/
   messageDesc(file_task_v1_settlement, 6);
+
+/**
+ * SettlementItemV1 is one amount of a settled task. The list is a pure function
+ * of the SettlementPlanV1, the Worker and session owner addresses and
+ * TaskSettlementState.worker_net_held_for_batch; it is not committed by any
+ * hash. Items with a zero amount are omitted, and the amounts sum to
+ * original_reserved_amount. Under fee rule 2 only kinds 1, 3, 6, 7 and 9
+ * appear: worker_net and maintenance_fee are not split.
+ *
+ * QuerySettlement serves the list while the task's settlement row exists. Once
+ * the task is compacted, EventTaskSettled.items is the record; an indexer that
+ * kept a QuerySettlement response can still check its plan against
+ * TaskTerminalSummaryState.settlement_plan_hash.
+ *
+ * @generated from message task.v1.SettlementItemV1
+ */
+export type SettlementItemV1 = Message<"task.v1.SettlementItemV1"> & {
+  /**
+   * @generated from field: task.v1.SettlementItemKindV1 kind = 1;
+   */
+  kind: SettlementItemKindV1;
+
+  /**
+   * Empty for NETWORK_FEE and UNPAID_SEAT.
+   *
+   * @generated from field: string beneficiary = 2;
+   */
+  beneficiary: string;
+
+  /**
+   * @generated from field: shared.v1.Amount amount = 3;
+   */
+  amount?: Amount | undefined;
+
+  /**
+   * Set on the two Worker kinds when the Worker's net was held for its batch
+   * settlement rather than credited with the task. False on every other kind.
+   *
+   * @generated from field: bool held_for_batch = 4;
+   */
+  heldForBatch: boolean;
+};
+
+/**
+ * Describes the message task.v1.SettlementItemV1.
+ * Use `create(SettlementItemV1Schema)` to create a new message.
+ */
+export const SettlementItemV1Schema: GenMessage<SettlementItemV1> = /*@__PURE__*/
+  messageDesc(file_task_v1_settlement, 7);
 
 /**
  * VerifierPayoutState is the Task-owned payout receipt keyed by
@@ -501,7 +617,7 @@ export type VerifierPayoutState = Message<"task.v1.VerifierPayoutState"> & {
  * Use `create(VerifierPayoutStateSchema)` to create a new message.
  */
 export const VerifierPayoutStateSchema: GenMessage<VerifierPayoutState> = /*@__PURE__*/
-  messageDesc(file_task_v1_settlement, 7);
+  messageDesc(file_task_v1_settlement, 8);
 
 /**
  * TaskSettlementState is the single committed settlement authority.
@@ -650,6 +766,65 @@ export type TaskSettlementState = Message<"task.v1.TaskSettlementState"> & {
    * @generated from field: shared.v1.Amount gas_reimbursed_total = 28;
    */
   gasReimbursedTotal?: Amount | undefined;
+
+  /**
+   * Fields 29-37 copy SettlementPlanV1 fields 20-28 so the plan can be rebuilt
+   * byte for byte; they are zero or empty under fee rule 2.
+   *
+   * @generated from field: shared.v1.Amount worker_verify_share_gross = 29;
+   */
+  workerVerifyShareGross?: Amount | undefined;
+
+  /**
+   * @generated from field: shared.v1.Amount worker_verify_share_maintenance = 30;
+   */
+  workerVerifyShareMaintenance?: Amount | undefined;
+
+  /**
+   * @generated from field: shared.v1.Amount unpaid_seat_total = 31;
+   */
+  unpaidSeatTotal?: Amount | undefined;
+
+  /**
+   * @generated from field: uint32 routing_fee_bps = 32;
+   */
+  routingFeeBps: number;
+
+  /**
+   * @generated from field: string routing_fee_payee = 33;
+   */
+  routingFeePayee: string;
+
+  /**
+   * @generated from field: shared.v1.Amount routing_fee = 34;
+   */
+  routingFee?: Amount | undefined;
+
+  /**
+   * @generated from field: uint32 model_revenue_bps = 35;
+   */
+  modelRevenueBps: number;
+
+  /**
+   * @generated from field: string model_revenue_payee = 36;
+   */
+  modelRevenuePayee: string;
+
+  /**
+   * @generated from field: shared.v1.Amount model_revenue = 37;
+   */
+  modelRevenue?: Amount | undefined;
+
+  /**
+   * True when this task is a member of a Worker batch, so the Worker's net was
+   * held for the batch settlement instead of being credited with the task
+   * (the held amount may be zero). It is not part of the plan; it lets
+   * QuerySettlement derive the same SettlementItemV1 list as the settled
+   * event. Rows written before the field existed read false.
+   *
+   * @generated from field: bool worker_net_held_for_batch = 38;
+   */
+  workerNetHeldForBatch: boolean;
 };
 
 /**
@@ -657,7 +832,7 @@ export type TaskSettlementState = Message<"task.v1.TaskSettlementState"> & {
  * Use `create(TaskSettlementStateSchema)` to create a new message.
  */
 export const TaskSettlementStateSchema: GenMessage<TaskSettlementState> = /*@__PURE__*/
-  messageDesc(file_task_v1_settlement, 8);
+  messageDesc(file_task_v1_settlement, 9);
 
 /**
  * SettlementFactsRetainedState keeps the fixed audit inputs needed after
@@ -813,7 +988,7 @@ export type SettlementFactsRetainedState = Message<"task.v1.SettlementFactsRetai
  * Use `create(SettlementFactsRetainedStateSchema)` to create a new message.
  */
 export const SettlementFactsRetainedStateSchema: GenMessage<SettlementFactsRetainedState> = /*@__PURE__*/
-  messageDesc(file_task_v1_settlement, 9);
+  messageDesc(file_task_v1_settlement, 10);
 
 /**
  * TaskFailureClassState is retained independently of Task compaction until its
@@ -919,7 +1094,7 @@ export type TaskFailureClassState = Message<"task.v1.TaskFailureClassState"> & {
  * Use `create(TaskFailureClassStateSchema)` to create a new message.
  */
 export const TaskFailureClassStateSchema: GenMessage<TaskFailureClassState> = /*@__PURE__*/
-  messageDesc(file_task_v1_settlement, 10);
+  messageDesc(file_task_v1_settlement, 11);
 
 /**
  * TaskVerdict is the closed non-money result of a Task.
@@ -1146,4 +1321,95 @@ export enum TaskReimbursementKindV1 {
  */
 export const TaskReimbursementKindV1Schema: GenEnum<TaskReimbursementKindV1> = /*@__PURE__*/
   enumDesc(file_task_v1_settlement, 2);
+
+/**
+ * SettlementItemKindV1 names where one amount of a settled task went. Items
+ * are listed in ascending kind order.
+ *
+ * @generated from enum task.v1.SettlementItemKindV1
+ */
+export enum SettlementItemKindV1 {
+  /**
+   * Unset; rejected.
+   *
+   * @generated from enum value: SETTLEMENT_ITEM_KIND_V1_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The Worker's inference net. Under fee rule 3 it is
+   * (worker_gross - worker_verify_share_gross) -
+   * (worker_maintenance - worker_verify_share_maintenance); under fee rule 2 it
+   * is the whole worker_net.
+   *
+   * @generated from enum value: SETTLEMENT_ITEM_KIND_V1_WORKER_INFERENCE = 1;
+   */
+  WORKER_INFERENCE = 1,
+
+  /**
+   * The verify share paid to the Worker of an anchor-only task, net of its
+   * maintenance. Fee rule 3 only.
+   *
+   * @generated from enum value: SETTLEMENT_ITEM_KIND_V1_WORKER_VERIFY_SHARE = 2;
+   */
+  WORKER_VERIFY_SHARE = 2,
+
+  /**
+   * One Verifier payout net, one item per payout in plan order.
+   *
+   * @generated from enum value: SETTLEMENT_ITEM_KIND_V1_VERIFIER_FEE = 3;
+   */
+  VERIFIER_FEE = 3,
+
+  /**
+   * The routing fee, to routing_fee_payee. Fee rule 3 only.
+   *
+   * @generated from enum value: SETTLEMENT_ITEM_KIND_V1_ROUTING_FEE = 4;
+   */
+  ROUTING_FEE = 4,
+
+  /**
+   * The model revenue, to model_revenue_payee. Fee rule 3 only.
+   *
+   * @generated from enum value: SETTLEMENT_ITEM_KIND_V1_MODEL_REVENUE = 5;
+   */
+  MODEL_REVENUE = 5,
+
+  /**
+   * One gas reimbursement, to its fee_payer, one item per reimbursement in
+   * plan order.
+   *
+   * @generated from enum value: SETTLEMENT_ITEM_KIND_V1_GAS_REIMBURSEMENT = 6;
+   */
+  GAS_REIMBURSEMENT = 6,
+
+  /**
+   * Maintenance sent to the treasury, maintenance_fee - unpaid_seat_total. No
+   * beneficiary.
+   *
+   * @generated from enum value: SETTLEMENT_ITEM_KIND_V1_NETWORK_FEE = 7;
+   */
+  NETWORK_FEE = 7,
+
+  /**
+   * Seats of panel members that did not vote, sent to the treasury. No
+   * beneficiary. Fee rule 3 only.
+   *
+   * @generated from enum value: SETTLEMENT_ITEM_KIND_V1_UNPAID_SEAT = 8;
+   */
+  UNPAID_SEAT = 8,
+
+  /**
+   * The refund, which stays in the session balance of the session owner.
+   *
+   * @generated from enum value: SETTLEMENT_ITEM_KIND_V1_REFUND = 9;
+   */
+  REFUND = 9,
+}
+
+/**
+ * Describes the enum task.v1.SettlementItemKindV1.
+ */
+export const SettlementItemKindV1Schema: GenEnum<SettlementItemKindV1> = /*@__PURE__*/
+  enumDesc(file_task_v1_settlement, 3);
 

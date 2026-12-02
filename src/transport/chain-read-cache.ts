@@ -1,5 +1,5 @@
 import { TrueOpenError } from '../errors/errors';
-import type { BuilderSetSnapshot, ParameterBucketView, ProfileInfo, ServiceDescriptorRef, TaskGenerationLimits } from '../types/hub';
+import type { BuilderSetSnapshot, ParameterBucketView, ProfileInfo, ServiceDescriptorRef, TaskFeeRates, TaskGenerationLimits } from '../types/hub';
 import type { BUCKET_KIND } from '../types/hub';
 
 /** The longest a successful chain query result may be reused. */
@@ -113,6 +113,7 @@ export interface CacheableHubReads {
   getBuilderSetAtHeight(height: bigint): Promise<BuilderSetSnapshot>;
   getParameterBucket(kind: typeof BUCKET_KIND[keyof typeof BUCKET_KIND], bucketKey?: string): Promise<ParameterBucketView>;
   getTaskGenerationLimits(): Promise<TaskGenerationLimits>;
+  getTaskFeeRates?(): Promise<TaskFeeRates>;
   getServiceDescriptor(operatorAddress: string, participantType?: string): Promise<ServiceDescriptorRef>;
   getBusinessDenom?(): Promise<string>;
   getProfile?(modelId: string, profileVersion: bigint): Promise<ProfileInfo>;
@@ -143,12 +144,13 @@ interface CachedBuilderSet {
  */
 export function hubOrderReads(hub: CacheableHubReads, cache?: ChainReadCache): CacheableHubReads {
   if (cache === undefined) {
-    const { getBusinessDenom, getProfile } = hub;
+    const { getBusinessDenom, getProfile, getTaskFeeRates } = hub;
     return {
       getLatestHeight: () => hub.getLatestHeight(),
       getBuilderSetAtHeight: (height) => hub.getBuilderSetAtHeight(height),
       getParameterBucket: (kind, bucketKey) => (bucketKey === undefined ? hub.getParameterBucket(kind) : hub.getParameterBucket(kind, bucketKey)),
       getTaskGenerationLimits: () => hub.getTaskGenerationLimits(),
+      ...(getTaskFeeRates !== undefined ? { getTaskFeeRates: () => getTaskFeeRates.call(hub) } : {}),
       getServiceDescriptor: (operatorAddress, participantType) =>
         participantType === undefined ? hub.getServiceDescriptor(operatorAddress) : hub.getServiceDescriptor(operatorAddress, participantType),
       ...(getBusinessDenom !== undefined ? { getBusinessDenom: () => getBusinessDenom.call(hub) } : {}),
@@ -162,6 +164,7 @@ export function hubOrderReads(hub: CacheableHubReads, cache?: ChainReadCache): C
     };
   const getBusinessDenom = hub.getBusinessDenom;
   const getProfile = hub.getProfile;
+  const getTaskFeeRates = hub.getTaskFeeRates;
   return {
     getLatestHeight: () => hub.getLatestHeight(),
     getBuilderSetAtHeight: async (height) => {
@@ -186,6 +189,7 @@ export function hubOrderReads(hub: CacheableHubReads, cache?: ChainReadCache): C
         dropOthersOnChange<ParameterBucketView>((a, b) => a.currentVersion === b.currentVersion),
       ),
     getTaskGenerationLimits: () => cache.memo('generationLimits', () => hub.getTaskGenerationLimits()),
+    ...(getTaskFeeRates !== undefined ? { getTaskFeeRates: () => cache.memo('feeRates', () => getTaskFeeRates.call(hub)) } : {}),
     getServiceDescriptor: (operatorAddress, participantType) =>
       cache.memo(`descriptor:${participantType ?? ''}:${operatorAddress}`, () =>
         participantType === undefined ? hub.getServiceDescriptor(operatorAddress) : hub.getServiceDescriptor(operatorAddress, participantType),

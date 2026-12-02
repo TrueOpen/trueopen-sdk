@@ -28,7 +28,7 @@ export type { FetchLike, FetchResponse, RestChainReaderOptions, QueryRetryPolicy
 export { HubReader } from './transport/hub-reader';
 export type { HubReaderOptions } from './transport/hub-reader';
 export { BUILDER_DESCRIPTOR_SCHEMA_V1, SERVICE_ENDPOINT_KIND_NEXUS_GRPC, nexusGrpcUri, nexusGrpcEndpoint, nexusHttpBaseUri } from './types/hub';
-export type { ParticipantType, BuilderInfo, ServiceEndpointV1, ServiceDescriptorRef, BuilderDescriptorDoc, BuilderEndpoint, ModelState, ParserRefV1, ProfileInfo, ProfilePricing, TaskGenerationLimits, BeaconView, ParameterBucketView } from './types/hub';
+export type { ParticipantType, BuilderInfo, ServiceEndpointV1, ServiceDescriptorRef, BuilderDescriptorDoc, BuilderEndpoint, ModelState, ParserRefV1, ProfileInfo, ProfilePricing, TaskGenerationLimits, TaskFeeRates, BeaconView, ParameterBucketView } from './types/hub';
 export { BUCKET_KIND, DEFAULT_PARAMETER_BUCKET_KEY, PARTICIPANT_TYPE, BEACON_SOURCE_PROPOSER_VRF_V1 } from './types/hub';
 export type { ParticipantTypeName, ServiceKeyBinding, BuilderVrfKey, CandidatePoolSnapshotHeader, CandidatePoolSnapshotMember } from './types/hub';
 export { verifyAndParseBuilderDescriptor, resolveBuilderEndpoints } from './hub/builder-discovery';
@@ -43,6 +43,8 @@ export type { TaskBuilderSelectionInput, BuilderSetMember, SelectedBuilder } fro
 export { resolveTaskBuilderEndpoints } from './hub/stage1-routing';
 export type { TaskBuilderReader, ResolveTaskBuilderInput, TaskBuilderEndpoint, ResolveTaskBuilderResult } from './hub/stage1-routing';
 export { fanOutToEndpoints, TaskBuilderAllEndpointsFailedError } from './transport/fan-out-submit';
+export { SETTLEMENT_ITEM_KINDS, deriveSettlementItems, settlementItemsTotal, checkSettlement } from './transport/settlement-items';
+export type { SettlementItem, SettlementItemKind, SettlementPlanAmounts, TaskSettlementView, SettlementCheck } from './transport/settlement-items';
 export type { BuilderRejection } from './transport/fan-out-submit';
 export { nexusIngressTransport, nexusTransportOptions, PinnedHttpsAgent, sharedPinnedHttpsAgent, prewarmNexusConnections, DEFAULT_PREWARM_CONNECTIONS, MAX_PREWARM_CONNECTIONS, tlsPubkeyHashOfCertificate, isTLSPubkeyMismatch, tlsPubkeyHashRequiredByEnv, insecureHttpAllowedByEnv, NEXUS_TLS_PUBKEY_MISMATCH } from './transport/nexus-tls';
 export type { NexusTransportPolicy, PrewarmNexusOptions } from './transport/nexus-tls';
@@ -176,6 +178,7 @@ export type {
 export { DEFAULT_SIGNATURE_CHAIN_ID, signatureChainIdBigInt } from './signature-chain-id';
 export {
   buildTaskOrder,
+  orderAdmissionCosts,
   resolveTaskOrderContext,
   resolveTaskOrderContextWithBuilderSet,
   defaultGenerationParams,
@@ -188,6 +191,7 @@ export type {
   TaskOrderRequest,
   TaskOrderIntent,
   TaskOrderAmounts,
+  OrderAdmissionCosts,
 } from './order/task-order-input';
 export { chatInferInputBytes } from './order/chat-input';
 export type { ChatInferInput, ChatMessage, ChatTool, ChatToolCall, ChatJsonObject, ChatJsonValue } from './order/chat-input';

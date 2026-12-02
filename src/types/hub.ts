@@ -258,6 +258,19 @@ export interface TaskGenerationLimits {
   readonly stopTokenMaxItems: bigint;
 }
 
+/**
+ * The fee rule and the fee rule 3 rates of the task module params (`fee` of
+ * `/TrueOpen/task/v1/params`, wire #66 / ADR-0043): the routing fee and the model revenue, in
+ * basis points of the inference charge, which the user pays on top of the order. A chain without
+ * them (fee rule 2) reads as 0. Admission applies the rates in force at admission, so a client that
+ * wants an order to survive an announced increase reserves `max_fee` for the higher rate.
+ */
+export interface TaskFeeRates {
+  readonly feeRuleVersion: bigint;
+  readonly routingFeeBps: bigint;
+  readonly modelRevenueBps: bigint;
+}
+
 /** `source_tag` of a beacon produced by the block proposer's VRF (the only source dispatch seeds accept). */
 export const BEACON_SOURCE_PROPOSER_VRF_V1 = 'proposer_vrf_v1';
 

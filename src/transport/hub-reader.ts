@@ -11,6 +11,7 @@ import type {
   ParserRefV1,
   ProfileInfo,
   ProfilePricing,
+  TaskFeeRates,
   TaskGenerationLimits,
   ParticipantTypeName,
   ServiceKeyBinding,
@@ -223,6 +224,32 @@ export class HubReader {
       stopSequenceMaxBytesEach: num('stop_sequence_max_bytes_each'),
       stopSequenceMaxTotalBytes: num('stop_sequence_max_total_bytes'),
       stopTokenMaxItems: num('stop_token_max_items'),
+    };
+  }
+
+  /**
+   * The task module's fee rule and the fee rule 3 rates (`params.fee`). Absent fields read as 0
+   * (a chain before fee rule 3); a rate above 10000 bps is malformed. Not cached, like the
+   * generation limits: governance changes the rates.
+   */
+  async getTaskFeeRates(): Promise<TaskFeeRates> {
+    const body = await this.getJson('/TrueOpen/task/v1/params');
+    const fee = asObject(body['params'])['fee'];
+    const f = fee === undefined || fee === null ? {} : asObject(fee);
+    const num = (key: string, max?: bigint): bigint => {
+      const v = f[key];
+      if (v === undefined || v === null) return 0n;
+      let n: bigint;
+      if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) n = BigInt(v);
+      else if (typeof v === 'string' && /^(0|[1-9][0-9]*)$/.test(v)) n = BigInt(v);
+      else throw malformed(`field fee.${key}`);
+      if (max !== undefined && n > max) throw malformed(`field fee.${key} (${n} > ${max})`);
+      return n;
+    };
+    return {
+      feeRuleVersion: num('fee_rule_version'),
+      routingFeeBps: num('routing_fee_bps', 10_000n),
+      modelRevenueBps: num('model_revenue_bps', 10_000n),
     };
   }
 

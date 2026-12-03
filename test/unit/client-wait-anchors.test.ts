@@ -297,6 +297,69 @@ function gatedChain() {
   return r;
 }
 
+describe('waitForOutputTrustAnchors: an order that was not dispatched (issue #37)', () => {
+  for (const code of ['NO_CAPACITY', 'RECORD_REJECTED', 'ASSIGN_TIMEOUT', 'ORDER_EXPIRED']) {
+    it(`ends after ${code} and one more chain read without a winner, long before the timeout`, async () => {
+      const reader = chain();
+      const t = eventsTransport({ opened: 0, closed: 0 }, async (emit) => {
+        emit('ORDER_RECEIVED');
+        await tick(20);
+        emit(code);
+      });
+      const started = Date.now();
+      const err = await makeClient(t, reader)
+        .waitForOutputTrustAnchors(TASK, { sessionId: SESSION, pollIntervalMs: 10_000, timeoutMs: 60_000 })
+        .catch((x: unknown) => x);
+      expect(err).toMatchObject({ code: 'OUTPUT_TRUST_ANCHOR_NOT_DISPATCHED', details: { eventCode: code } });
+      expect(Date.now() - started).toBeLessThan(2_000);
+      // The first read (before the report) plus one started after it.
+      expect(reader.reads).toBe(2);
+    });
+  }
+
+  it('treats a NotFound event stream as ABANDONED', async () => {
+    const reader = chain();
+    const t = eventsTransport({ opened: 0, closed: 0 }, async () => {
+      await tick(20);
+      throw new ConnectError('task not found', Code.NotFound);
+    });
+    await expect(
+      makeClient(t, reader).waitForOutputTrustAnchors(TASK, { sessionId: SESSION, pollIntervalMs: 10_000, timeoutMs: 60_000 }),
+    ).rejects.toMatchObject({ code: 'OUTPUT_TRUST_ANCHOR_NOT_DISPATCHED', details: { eventCode: 'ABANDONED' } });
+  });
+
+  it('a retry (a later ORDER_RECEIVED) clears the report and the wait carries on', async () => {
+    const reader = chain();
+    const t = eventsTransport({ opened: 0, closed: 0 }, async (emit) => {
+      emit('NO_CAPACITY');
+      emit('ORDER_RECEIVED');
+      await tick(30);
+      reader.assign();
+      emit('DISPATCH_RECORDED');
+    });
+    const a = await makeClient(t, reader).waitForOutputTrustAnchors(TASK, { sessionId: SESSION, pollIntervalMs: 10_000, timeoutMs: 60_000 });
+    expect(a.winnerWorker).toBe(WINNER);
+  });
+
+  it('the chain stays the authority: a winner on chain wins over a report', async () => {
+    const reader = chain();
+    reader.assign();
+    const t = eventsTransport({ opened: 0, closed: 0 }, (emit) => emit('NO_CAPACITY'));
+    const a = await makeClient(t, reader).waitForOutputTrustAnchors(TASK, { sessionId: SESSION, pollIntervalMs: 10_000 });
+    expect(a.winnerWorker).toBe(WINNER);
+  });
+
+  it('other events (TAKEOVER_VOIDED, DISPATCH_ACCEPTED) do not end the wait', async () => {
+    const reader = chain({ assignAfter: 3 });
+    const t = eventsTransport({ opened: 0, closed: 0 }, (emit) => {
+      emit('DISPATCH_ACCEPTED');
+      emit('TAKEOVER_VOIDED');
+    });
+    const a = await makeClient(t, reader).waitForOutputTrustAnchors(TASK, { sessionId: SESSION, pollIntervalMs: 5 });
+    expect(a.winnerWorker).toBe(WINNER);
+  });
+});
+
 describe('waitForOutputTrustAnchors: the event read does not queue behind a read in flight', () => {
   it('starts the event read at once while an older read is still in flight, and returns its winner', async () => {
     const reader = gatedChain();

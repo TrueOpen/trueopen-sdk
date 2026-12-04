@@ -1,0 +1,149 @@
+import { TrueOpenError } from '../errors/errors';
+
+/**
+ * Image/video generation requests (TrueOpen/imgvid-check): the request parameters and the checks
+ * `ivc/registry.py` `check_request` makes against the model registration. A request outside the
+ * registration cannot be verified (the verifiers' layout and bit-exact recomputation follow from
+ * it), so the SDK refuses it before anything is sent.
+ */
+
+/** One registered size of a model: width, height, frames (null for an image), steps, batch cap. */
+export interface ImgvidSpec {
+  readonly width: number;
+  readonly height: number;
+  readonly frames: number | null;
+  readonly steps: number;
+  readonly batchCap: number;
+}
+
+/** A model of the registration, as far as a client needs it. */
+export interface ImgvidModel {
+  readonly kind: 'image' | 'video';
+  /** Denoiser calls per step (fixes the number of leaves of the commitment). */
+  readonly callsPerStep: number;
+  readonly specs: readonly ImgvidSpec[];
+  /** H(env_class_id, model section), when known. */
+  readonly modelId?: string;
+}
+
+/** The registration subset a client reads: the environment class and its models. */
+export interface ImgvidRegistry {
+  readonly envClassId: string;
+  readonly models: Readonly<Record<string, ImgvidModel>>;
+}
+
+/** The request parameters (snake_case on the wire: request_id, negative_prompt). */
+export interface ImgvidRequest {
+  readonly requestId: string;
+  readonly model: string;
+  readonly prompt: string;
+  /** Null when not given; the Worker passes it as an empty string. */
+  readonly negativePrompt: string | null;
+  /** An integer in [0, 2^63). A bigint, since it can exceed the JavaScript safe range. */
+  readonly seed: bigint;
+  readonly steps: number;
+  readonly width: number;
+  readonly height: number;
+  /** Null for an image. */
+  readonly frames: number | null;
+  /** In (1, 20]: at 1 or below the pipeline drops CFG and the call layout changes. */
+  readonly guidance: number;
+}
+
+const SEED_LIMIT = 1n << 63n;
+
+function malformed(why: string): TrueOpenError {
+  return new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REGISTRY_INVALID', `image/video registry: ${why}`);
+}
+
+function int(o: Record<string, unknown>, key: string, where: string): number {
+  const v = o[key];
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) throw malformed(`${where}.${key} is not a non-negative integer`);
+  return v;
+}
+
+/**
+ * Reads the registration (`registry.json` of imgvid-check, format `ivc-registry-1`, or the same
+ * fields as registered on chain): `env_class_id`, `model_ids` and per model `kind`,
+ * `calls_per_step` and `specs[]`.
+ */
+export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
+  if (typeof json !== 'object' || json === null) throw malformed('not an object');
+  const r = json as Record<string, unknown>;
+  const envClassId = r['env_class_id'];
+  if (typeof envClassId !== 'string' || !/^[0-9a-f]{64}$/.test(envClassId)) throw malformed('env_class_id is not 64 lowercase hex');
+  const modelsRaw = r['models'];
+  if (typeof modelsRaw !== 'object' || modelsRaw === null) throw malformed('models is not an object');
+  const ids = (typeof r['model_ids'] === 'object' && r['model_ids'] !== null ? r['model_ids'] : {}) as Record<string, unknown>;
+  const models: Record<string, ImgvidModel> = {};
+  for (const [name, raw] of Object.entries(modelsRaw as Record<string, unknown>)) {
+    if (typeof raw !== 'object' || raw === null) throw malformed(`models.${name} is not an object`);
+    const m = raw as Record<string, unknown>;
+    const kind = m['kind'];
+    if (kind !== 'image' && kind !== 'video') throw malformed(`models.${name}.kind is not image or video`);
+    const specsRaw = m['specs'];
+    if (!Array.isArray(specsRaw) || specsRaw.length === 0) throw malformed(`models.${name}.specs is not a non-empty list`);
+    const specs = specsRaw.map((sr, i): ImgvidSpec => {
+      if (typeof sr !== 'object' || sr === null) throw malformed(`models.${name}.specs[${i}] is not an object`);
+      const s = sr as Record<string, unknown>;
+      const where = `models.${name}.specs[${i}]`;
+      const frames = s['frames'];
+      if (frames !== null && frames !== undefined && (typeof frames !== 'number' || !Number.isSafeInteger(frames) || frames < 1)) {
+        throw malformed(`${where}.frames is not null or a positive integer`);
+      }
+      return {
+        width: int(s, 'width', where),
+        height: int(s, 'height', where),
+        frames: frames === undefined ? null : (frames as number | null),
+        steps: int(s, 'steps', where),
+        batchCap: int(s, 'batch_cap', where),
+      };
+    });
+    const modelId = ids[name];
+    models[name] = {
+      kind,
+      callsPerStep: int(m, 'calls_per_step', `models.${name}`),
+      specs,
+      ...(typeof modelId === 'string' ? { modelId } : {}),
+    };
+  }
+  return { envClassId, models };
+}
+
+/** The registered spec the request's size, frames and steps match, if any. */
+export function findImgvidSpec(reg: ImgvidRegistry, req: Pick<ImgvidRequest, 'model' | 'width' | 'height' | 'frames' | 'steps'>): ImgvidSpec | undefined {
+  const m = reg.models[req.model];
+  if (m === undefined) return undefined;
+  return m.specs.find((s) => s.width === req.width && s.height === req.height && s.frames === (req.frames ?? null) && s.steps === req.steps);
+}
+
+/**
+ * Reasons the request is outside the registration, in the reference's order and wording (an empty
+ * list: registered). request_id length counts Unicode code points, as Python's len() does.
+ */
+export function checkImgvidRequest(reg: ImgvidRegistry, req: ImgvidRequest): string[] {
+  if (reg.models[req.model] === undefined) return [`model ${req.model} not registered`];
+  const errs: string[] = [];
+  if (findImgvidSpec(reg, req) === undefined) errs.push('size/frames/steps not registered');
+  const g = req.guidance;
+  if (typeof g !== 'number' || !Number.isFinite(g) || !(g > 1 && g <= 20)) {
+    errs.push('guidance must be in (1, 20]: at <= 1 the pipeline drops CFG and the call layout changes');
+  }
+  if (typeof req.seed !== 'bigint' || req.seed < 0n || req.seed >= SEED_LIMIT) errs.push('seed must be an integer in [0, 2^63)');
+  if (typeof req.prompt !== 'string' || req.prompt === '') errs.push('prompt must be a non-empty string');
+  if (req.negativePrompt !== null && typeof req.negativePrompt !== 'string') errs.push('negative_prompt must be a string or null');
+  const ridLength = typeof req.requestId === 'string' ? [...req.requestId].length : 0;
+  if (typeof req.requestId !== 'string' || ridLength < 1 || ridLength > 128) errs.push('request_id must be a string of 1..128 characters');
+  return errs;
+}
+
+/** checkImgvidRequest, throwing SDK_LOCAL_IMGVID_REQUEST_INVALID (`details.errors`) when it finds anything. */
+export function assertImgvidRequest(reg: ImgvidRegistry, req: ImgvidRequest): void {
+  const errors = checkImgvidRequest(reg, req);
+  if (errors.length > 0) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID', `image/video request ${JSON.stringify(req.requestId)}: ${errors.join('; ')}`, {
+      details: { errors },
+    });
+  }
+}
+

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Added: image/video generation checks, client side (TrueOpen/imgvid-check)
+
+- **Added:** a port of the client-side parts of imgvid-check's Python reference
+  (`docs/图片视频模型检测方案_交付版_2026-12-04.md` §2.2, §2.4, §2.6):
+  - the request check against the model registration (`imgvidRegistryFromJson`,
+    `checkImgvidRequest`, `assertImgvidRequest` → `SDK_LOCAL_IMGVID_REQUEST_INVALID`);
+  - the typed Merkle commitment (`imgvidLeafHash`, `imgvidRoot`, `imgvidAuditPath`,
+    `imgvidRootFromPath`, `imgvidLeafCount`, `imgvidLeafPosition`);
+  - the delivered-file check against the root on chain (`checkImgvidDeliveredFile`,
+    `verifyImgvidDeliveredFile` → `DATA_IMGVID_FILE_MISMATCH` / `DATA_IMGVID_RECEIPT_MISMATCH`);
+  - the audit's sampled steps (`imgvidSampleSteps`).
+- Vectors `test/fixtures/vectors/imgvid_v1.json` are generated from the reference's own functions
+  by `scripts/gen-imgvid-vectors.py` (imgvid-check `ac55517`) and reproduce byte for byte.
+- Not wired into `openTask` or the fetch path yet: the chain and platform contract for image/video
+  orders is not in wire.
+
 ### Added: fee rule 3 admission check and settlement items (ADR-0043, wire #66)
 
 - **Changed:** with profile pricing, `buildTaskOrder` (and so `openTask`) requires `max_fee` to

@@ -1184,6 +1184,46 @@ Every choice carries `logprobs: null` (the chain keeps no logprobs). This adapte
 committed text through as `content`; for tool calls and reasoning separation use the assistant
 adapter in 8.8. Not produced by either: `usage` (`include_usage`) and `service_tier`.
 
+### 8.9 Image and video generation (imgvid-check)
+
+```ts
+imgvidRegistryFromJson(json): ImgvidRegistry          // registry.json (ivc-registry-1) or the same fields on chain
+checkImgvidRequest(reg, req: ImgvidRequest): string[] // [] when registered
+assertImgvidRequest(reg, req): void                    // SDK_LOCAL_IMGVID_REQUEST_INVALID, details.errors
+imgvidFileProofFromJson(json): ImgvidFileProof         // the Worker's `ivc proof` output
+checkImgvidDeliveredFile({ registry, request, root, file, proof }): { ok, receipt? }
+verifyImgvidDeliveredFile({ registry, request, root, file, proof, receipt? }): ImgvidFileReceipt
+imgvidSampleSteps(beacon, requestId, steps): [number, number]
+// the commitment itself:
+imgvidLeafHash, imgvidNodeHash, imgvidRoot, imgvidAuditPath, imgvidRootFromPath, imgvidLeafCount, imgvidLeafPosition, IMGVID_LEAF
+```
+
+The client side of the image/video check plan (TrueOpen/imgvid-check,
+`docs/图片视频模型检测方案_交付版_2026-12-04.md` §2.2, §2.4, §2.6), ported from its Python
+reference and checked against vectors generated from it (`test/fixtures/vectors/imgvid_v1.json`,
+`scripts/gen-imgvid-vectors.py`):
+
+- **Request check** (`registry.check_request`). The model must be registered, and (width, height,
+  frames, steps) must be one of its specs; guidance in (1, 20]; seed an integer in [0, 2^63)
+  (a `bigint`); prompt non-empty; negative_prompt a string or null; request_id 1..128 characters.
+  The errors are the reference's, in its order. request_id length counts Unicode code points, as
+  Python's `len()` does; the commitment hashes its UTF-8 bytes.
+- **Delivered file** (`gateway.check_file`). The file's SHA-256 is the FILE leaf, the last of
+  `steps × calls_per_step + steps + 2` leaves. The proof must name the request, that leaf count and
+  that position, and its RFC 6962 audit path must lead to the request's root on chain (bytes, or
+  hex with or without `0x`). `checkImgvidDeliveredFile` returns `{ ok, receipt }` as the reference
+  does. `verifyImgvidDeliveredFile` throws `DATA_IMGVID_FILE_MISMATCH` when the file is not the
+  committed one, and with the gateway's `receipt` also requires it to name this request, root, file
+  hash and size (`DATA_IMGVID_RECEIPT_MISMATCH`). An unregistered model is
+  `SDK_LOCAL_IMGVID_REQUEST_INVALID`, since the leaf count follows from the registration.
+- **Sampled steps** (`derive_sample`). `h = SHA256("IVC-SAMPLE-1" || beacon || request_id)`; first
+  `= u64be(h[0:8]) mod ⌊S/2⌋`, second `= ⌊S/2⌋ + u64be(h[8:16]) mod (S − ⌊S/2⌋)`. Fewer than 2 steps is
+  `SDK_LOCAL_IMGVID_STEPS_INVALID`.
+
+These are building blocks. The chain and platform contract (how an image/video order is placed,
+where its root and receipt are read, how the gateway serves the file) is not in wire yet; once
+it is, `openTask` and the fetch path will use them.
+
 ### 8.7 Checkpoint codec
 
 ```ts

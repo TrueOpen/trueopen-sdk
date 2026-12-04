@@ -601,3 +601,4 @@ export { resumeOutputBodyDigest, getDispatchRosterBodyDigest } from './transport
 
 export { dispatchRetryHeight, recoverDispatch } from './transport/dispatch-recovery';
 export type { DispatchRecoveryPolicy, DispatchRecoveryPort } from './transport/dispatch-recovery';
+export * from './imgvid/index';

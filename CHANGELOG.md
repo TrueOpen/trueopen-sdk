@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### Added: image/video generation checks, client side (TrueOpen/imgvid-check)
+
+- **Added:** a port of the client-side parts of imgvid-check's Python reference
+  (`docs/图片视频模型检测方案_交付版_2026-12-04.md` §2.2, §2.4, §2.6):
+  - the request check against the model registration (`imgvidRegistryFromJson`,
+    `checkImgvidRequest`, `assertImgvidRequest` → `SDK_LOCAL_IMGVID_REQUEST_INVALID`), and each
+    spec's work units W (`imgvidWorkUnits`, `SDK_LOCAL_IMGVID_SPEC_NOT_OPEN`), which ADR-0046
+    (proposed) puts in the order's `max_output_tokens`. As the reference does, width, height, steps
+    and frames must be integers and the registry `format` must be `ivc-registry-1`; a request_id
+    with a lone surrogate is refused too (its UTF-8 bytes are not defined);
+  - the typed Merkle commitment (`imgvidLeafHash`, `imgvidRoot`, `imgvidAuditPath`,
+    `imgvidRootFromPath`, `imgvidLeafCount`, `imgvidLeafPosition`);
+  - the delivered-file check against the root on chain (`checkImgvidDeliveredFile`,
+    `verifyImgvidDeliveredFile` → `DATA_IMGVID_FILE_MISMATCH` / `DATA_IMGVID_RECEIPT_MISMATCH`);
+  - the audit's sampled steps (`imgvidSampleSteps`);
+  - the order input of TrueOpen/wire#69 §4.2 (`imgvidOrderInputJson`, `parseImgvidOrderInput`
+    with the contract's rejection rules in order, `SDK_LOCAL_IMGVID_INPUT_INVALID`): prompt,
+    negative_prompt, seed as a decimal string, `guidance_milli`; the seed drawn uniformly from
+    [0, 2^63) before signing (`randomImgvidSeed`);
+  - the request assembly of ADR-0046 decision 4 and wire#69 §4.3 (`assembleImgvidRequest`): model
+    by the profile's `registration_hash` (model id recomputed from the registry entry,
+    `imgvidModelId`, `SDK_LOCAL_IMGVID_MODEL_NOT_REGISTERED`), spec by the order's W and task type,
+    request_id from the task id, guidance `guidance_milli / 1000`; `imgvidRequestJson` writes the
+    request for `ivc` with the seed as a JSON integer.
+- Vectors `test/fixtures/vectors/imgvid_v1.json` are generated from the reference's own functions
+  by `scripts/gen-imgvid-vectors.py` (imgvid-check `bdba836`) and reproduce byte for byte. wire#69's
+  `anchor_diffusion_v1.json` (`0131851`) is copied to
+  `test/fixtures/vectors/wire69_anchor_diffusion_v1.json` until a wire release carries it; all of
+  its model id, input, request, sampling and file path cases pass.
+- Not wired into `openTask` or the fetch path yet: the chain and platform contract for image/video
+  orders is not in wire.
+
 ### Added: fee rule 3 admission check and settlement items (ADR-0043, wire #66)
 
 - **Changed:** with profile pricing, `buildTaskOrder` (and so `openTask`) requires `max_fee` to

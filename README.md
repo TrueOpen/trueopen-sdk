@@ -992,6 +992,15 @@ The chain **never stores the output / input body**, only hashes / commitments. D
 body always happens off-chain, and its authenticity is verified against the on-chain
 `output_hash`.
 
+**Image and video generation** (TrueOpen/imgvid-check): `checkImgvidRequest` /
+`assertImgvidRequest` refuse a request outside the model registration before it is sent, and
+`verifyImgvidDeliveredFile` checks a delivered PNG / MP4 against the request's Merkle root on chain
+with the Worker's audit path (and the gateway's receipt). `imgvidSampleSteps` is the audit's step
+formula. `imgvidOrderInputJson` writes the order input (prompt, negative_prompt, seed, guidance_milli; seed
+drawn with `randomImgvidSeed`), and `assembleImgvidRequest` builds the full request from it and the
+chain facts (registration_hash, task type, W, task id). They follow the Python reference byte for byte (see docs/reference.md §8.9); the chain
+contract that wires them into orders is not in wire yet.
+
 ---
 
 ## 5. Architecture / dependency injection

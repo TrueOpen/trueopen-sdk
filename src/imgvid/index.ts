@@ -14,3 +14,13 @@ export type { ImgvidRegistry, ImgvidModel, ImgvidSpec, ImgvidRequest } from './r
 export { imgvidFileProofFromJson, checkImgvidDeliveredFile, verifyImgvidDeliveredFile } from './delivered-file';
 export type { ImgvidFileProof, ImgvidFileReceipt } from './delivered-file';
 export { imgvidSampleSteps } from './sample';
+export {
+  imgvidModelId,
+  imgvidModelForRegistration,
+  imgvidSpecForWorkUnits,
+  imgvidRequestId,
+  randomImgvidSeed,
+  assembleImgvidRequest,
+  imgvidRequestJson,
+} from './assemble';
+export type { ImgvidRegisteredModel, ImgvidOrderInput } from './assemble';

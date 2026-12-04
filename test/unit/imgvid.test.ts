@@ -16,6 +16,12 @@ import {
   verifyImgvidDeliveredFile,
   imgvidSampleSteps,
   imgvidWorkUnits,
+  imgvidModelId,
+  imgvidModelForRegistration,
+  imgvidRequestId,
+  randomImgvidSeed,
+  assembleImgvidRequest,
+  imgvidRequestJson,
 } from '../../src/imgvid/index';
 import type { ImgvidLeafType, ImgvidRequest } from '../../src/imgvid/index';
 import { fromHex, toHex } from '../../src/util/bytes';
@@ -189,5 +195,64 @@ describe('sampled steps (verifier.derive_sample)', () => {
 
   it('needs at least 2 steps', () => {
     expect(() => imgvidSampleSteps('00'.repeat(32), 'r', 1)).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_STEPS_INVALID' }));
+  });
+});
+
+describe('request assembly from the order and chain facts (ADR-0046 decision 4)', () => {
+  const raw = V.registry_raw;
+
+  it('recomputes every model id from the published entry, as registry.h does', () => {
+    for (const c of V.model_id) expect(imgvidModelId(raw.env_class_id, raw.models[c.name]), c.name).toBe(c.model_id);
+    const ch = V.model_id_changed;
+    expect(imgvidModelId(raw.env_class_id, ch.entry)).toBe(ch.model_id);
+    expect(ch.model_id).not.toBe(raw.model_ids[ch.name]);
+  });
+
+  it('finds the entry by registration_hash, not by the model_ids table', () => {
+    const m = imgvidModelForRegistration(raw, '0x' + raw.model_ids.sdxl.toUpperCase());
+    expect(m.name).toBe('sdxl');
+    // A table naming an id the entry does not hash to is not trusted.
+    const forged = { ...raw, models: { ...raw.models, sdxl: V.model_id_changed.entry } };
+    expect(() => imgvidModelForRegistration(forged, raw.model_ids.sdxl)).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_MODEL_NOT_REGISTERED' }));
+    expect(() => imgvidModelForRegistration(raw, 'ab'.repeat(32))).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_MODEL_NOT_REGISTERED' }));
+    expect(() => imgvidModelForRegistration({ ...raw, models: { x: { a: 1.5 } } }, raw.model_ids.sdxl)).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_REGISTRY_INVALID' }));
+  });
+
+  it('assembles the reference request for every open spec, and writes its JSON byte for byte', () => {
+    expect(V.assemble.length).toBeGreaterThanOrEqual(4);
+    for (const c of V.assemble) {
+      const { request } = assembleImgvidRequest({
+        registryJson: raw,
+        registrationHash: c.registration_hash,
+        workUnits: c.work_units,
+        taskId: c.task_id,
+        input: { prompt: c.input.prompt, negativePrompt: c.input.negative_prompt, seed: BigInt(c.input.seed), guidance: c.input.guidance },
+      });
+      expect(request).toEqual(requestOf(c.request));
+      expect(imgvidRequestJson(request)).toBe(c.request_json);
+    }
+  });
+
+  it('refuses a W no spec has, and a task id that is not 32 bytes', () => {
+    const c = V.assemble[0];
+    const base = { registryJson: raw, registrationHash: c.registration_hash, workUnits: c.work_units, taskId: c.task_id, input: { prompt: 'p', guidance: 5 } };
+    expect(() => assembleImgvidRequest({ ...base, workUnits: 1 })).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_SPEC_NOT_OPEN' }));
+    expect(() => assembleImgvidRequest({ ...base, taskId: '0x1234' })).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_REQUEST_INVALID' }));
+    expect(() => assembleImgvidRequest({ ...base, input: { prompt: 'p', guidance: 1 } })).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_REQUEST_INVALID' }));
+    expect(imgvidRequestId('0x' + 'AB'.repeat(32))).toBe('ab'.repeat(32));
+  });
+
+  it('draws a seed in [0, 2^63) when the input has none', () => {
+    const seeds = new Set<bigint>();
+    for (let i = 0; i < 64; i++) {
+      const s = randomImgvidSeed();
+      expect(s >= 0n && s < 1n << 63n).toBe(true);
+      seeds.add(s);
+    }
+    expect(seeds.size).toBe(64);
+    const c = V.assemble[0];
+    const { request } = assembleImgvidRequest({ registryJson: raw, registrationHash: c.registration_hash, workUnits: c.work_units, taskId: c.task_id, input: { prompt: 'p', guidance: 5 } });
+    expect(request.negativePrompt).toBe('');
+    expect(imgvidRequestJson(request)).toContain(`"seed":${request.seed}`);
   });
 });

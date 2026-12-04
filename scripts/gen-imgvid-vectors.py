@@ -88,6 +88,36 @@ v["registry"] = dict(format=reg["format"], env_class_id=reg["env_class_id"], mod
                      models={k: dict(kind=m["kind"], calls_per_step=m["calls_per_step"], specs=m["specs"])
                              for k, m in reg["models"].items()})
 
+# The registry as published (registry.json): the model id is recomputed from each full entry.
+raw = {k: val for k, val in reg.items() if not k.startswith("_")}
+v["registry_raw"] = raw
+v["model_id"] = [dict(name=k, model_id=registry.h([raw["env_class_id"], sec])) for k, sec in raw["models"].items()]
+assert all(c["model_id"] == raw["model_ids"][c["name"]] for c in v["model_id"])
+# An entry changed in any field hashes to another id; key order and whitespace do not matter.
+_alt = json.loads(json.dumps(raw["models"]["sdxl"]))
+_alt["calls_per_step"] += 1
+v["model_id_changed"] = dict(name="sdxl", entry=_alt, model_id=registry.h([raw["env_class_id"], _alt]))
+
+# Request assembly (ADR-0046 decision 4, docs as of this commit): model = the entry whose model id is the
+# profile's registration_hash, sizes and steps = the spec whose work_units is the order's W, request_id = the
+# task id as 64 lowercase hex, negative_prompt "" when absent. The result passes check_request.
+v["assemble"] = []
+for i, (name, sec) in enumerate(raw["models"].items()):
+    for s in sec["specs"]:
+        if not isinstance(s.get("work_units"), int):
+            continue
+        task_id = hashlib.sha256(f"task-{name}-{s['work_units']}".encode()).hexdigest()
+        inp = dict(prompt="a red fox in snow", negative_prompt=None if i % 2 else "blurry", seed=str((1 << 63) - 1 - i),
+                   guidance=5.0)
+        out = dict(request_id=task_id, model=name, prompt=inp["prompt"], negative_prompt=inp["negative_prompt"] or "",
+                   seed=int(inp["seed"]), steps=s["steps"], width=s["width"], height=s["height"],
+                   frames=s.get("frames"), guidance=inp["guidance"])
+        assert registry.check_request(reg, out) == [], (name, s)
+        v["assemble"].append(dict(registration_hash=raw["model_ids"][name], work_units=s["work_units"],
+                                  task_id="0x" + task_id.upper(), input=inp,
+                                  request=dict(out, seed=str(out["seed"])),
+                                  request_json=json.dumps(out, separators=(",", ":"), ensure_ascii=False)))
+
 
 # Request checks.
 def req(**kw):

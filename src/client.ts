@@ -64,7 +64,7 @@ import type { BuilderVrfKey, CandidatePoolSnapshotHeader, CandidatePoolSnapshotM
 import { PARTICIPANT_TYPE } from './types/hub';
 import { resolveFeeDenom } from './order/fee-denom';
 import type { TaskBuilderEndpoint } from './hub/stage1-routing';
-import type { ByteRange } from './transport/task-data-signbytes';
+import type { ByteRange, TaskDataObjectRef } from './transport/task-data-signbytes';
 import { classifyNexusError } from './errors/classify';
 import { TASK_DATA_OBJECT_KIND } from './transport/task-data-signbytes';
 import { randomBytes } from '@noble/hashes/utils';
@@ -3174,27 +3174,7 @@ export class TrueOpenClient {
       );
     }
 
-    // A size-0 object has nothing to fetch, and nexus refuses any range into it.
-    for (let offset = 0n; offset < meta.sizeBytes; ) {
-      const range: ByteRange = { offset, length: minBig(maxRange, meta.sizeBytes - offset) };
-      const got = await retryTransient(attempts, async () =>
-        ingress.fetchTaskDataRange({
-          objectRef,
-          builderAddress: p.builderAddress,
-          expiresAtHeight: await expiry(),
-          range,
-        }),
-      );
-      if (got.totalSizeBytes !== meta.sizeBytes) {
-        throw dataError(
-          'DATA_OUTPUT_SIZE_MISMATCH',
-          `FetchTaskData says the object is ${got.totalSizeBytes} bytes, metadata says ${meta.sizeBytes}`,
-        );
-      }
-      // fetchTaskDataRange already checked served_range == range and the byte count.
-      bytes.set(got.bytes, Number(offset));
-      offset += range.length;
-    }
+    await this.fetchObjectRanges(ingress, { objectRef, builderAddress: p.builderAddress, expiry, maxRange, attempts }, bytes);
 
     const got = hash32Text(outputMmrRoot(chunks));
     if (got !== outputHash) {
@@ -3227,6 +3207,97 @@ export class TrueOpenClient {
       ...(receipt !== undefined ? { receipt } : {}),
       ...(finishReason !== undefined ? { finishReason } : {}),
     };
+  }
+
+  /**
+   * Fills `into` (sized to the object) with the object's bytes, range by range. A size-0 object has
+   * nothing to fetch, and nexus refuses any range into it.
+   */
+  private async fetchObjectRanges(
+    ingress: IngressClient,
+    c: {
+      objectRef: TaskDataObjectRef;
+      builderAddress: string;
+      expiry: () => Promise<bigint>;
+      maxRange: bigint;
+      attempts: number;
+    },
+    into: Uint8Array,
+  ): Promise<void> {
+    const size = BigInt(into.length);
+    for (let offset = 0n; offset < size; ) {
+      const range: ByteRange = { offset, length: minBig(c.maxRange, size - offset) };
+      const got = await retryTransient(c.attempts, async () =>
+        ingress.fetchTaskDataRange({
+          objectRef: c.objectRef,
+          builderAddress: c.builderAddress,
+          expiresAtHeight: await c.expiry(),
+          range,
+        }),
+      );
+      if (got.totalSizeBytes !== size) {
+        throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `FetchTaskData says the object is ${got.totalSizeBytes} bytes, metadata says ${size}`);
+      }
+      // fetchTaskDataRange already checked served_range == range and the byte count.
+      into.set(got.bytes, Number(offset));
+      offset += range.length;
+    }
+  }
+
+  /**
+   * The delivered file of an image/video task (wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §4.4): the
+   * PNG or MP4 the Worker uploaded whole as OUTPUT, fetched from the Builder in ranges and checked
+   * against the accepted receipt: its SHA-256 must be the receipt's output_hash
+   * (DATA_OUTPUT_HASH_MISMATCH), and with the receipt read, its size output_size_bytes and its leaf
+   * count 1 (DATA_OUTPUT_SIZE_MISMATCH). There are no chunk_lengths and no Fin, and streamOutput
+   * streams no frames for such a task: use this instead of fetchTaskOutput / streamOutput. The
+   * Builder releases the file only after the chain accepted the receipt.
+   */
+  async fetchGeneratedFile(p: FetchTaskOutputParams): Promise<{
+    bytes: Uint8Array;
+    /** image/png or video/mp4, as the Builder stored it. */
+    mediaType: string;
+    outputHash: string;
+    taskHash: string;
+    sizeBytes: bigint;
+    /** The accepted InferReceipt the file was checked against, when it was read. */
+    receipt?: InferReceiptView;
+  }> {
+    const maxRange = BigInt(p.maxRangeBytes ?? DEFAULT_MAX_RANGE_BYTES);
+    if (maxRange <= 0n) throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_RANGE_INVALID', 'maxRangeBytes must be positive');
+    let anchors = p.anchors;
+    if (anchors === undefined && (p.taskHash === undefined || p.outputHash === undefined)) {
+      anchors = await this.resolveOutputTrustAnchors(p.taskId);
+    }
+    const taskHash = p.taskHash ?? anchors?.taskHash;
+    const outputHash = p.outputHash ?? anchors?.outputHash;
+    if (taskHash === undefined || outputHash === undefined) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TRUST_ANCHORS_MISSING', 'taskHash and outputHash are both required');
+    }
+    strictHash32('task_hash', taskHash);
+    strictHash32('output_hash', outputHash);
+    const receipt = anchors?.receipt !== undefined && anchors.receipt.outputHash === outputHash ? anchors.receipt : undefined;
+    if (receipt !== undefined && receipt.outputLeafCount !== 1n) {
+      throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `the accepted receipt has ${receipt.outputLeafCount} output leaves; a delivered file has 1`);
+    }
+
+    const expiry = async (): Promise<bigint> => p.expiresAtHeight ?? (await this.defaultTaskDataExpiry());
+    const objectRef = { taskHash, sessionId: p.sessionId, taskId: p.taskId, objectKind: TASK_DATA_OBJECT_KIND.OUTPUT, contentHash: outputHash };
+    const meta = await this.ingress.getTaskDataMetadata({ objectRef, builderAddress: p.builderAddress, expiresAtHeight: await expiry() });
+    if (!meta) throw dataError('DATA_OUTPUT_NOT_FOUND', `no OUTPUT object for task ${p.taskId}`);
+    if (receipt !== undefined && meta.sizeBytes !== receipt.outputSizeBytes) {
+      throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata says ${meta.sizeBytes} bytes, the accepted receipt says ${receipt.outputSizeBytes}`);
+    }
+    if (meta.sizeBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata size ${meta.sizeBytes} is not addressable`);
+    }
+    const bytes = new Uint8Array(Number(meta.sizeBytes));
+    await this.fetchObjectRanges(this.ingress, { objectRef, builderAddress: p.builderAddress, expiry, maxRange, attempts: p.rangeAttempts ?? 3 }, bytes);
+    const got = hash32Text(sha256(bytes));
+    if (got !== outputHash) {
+      throw dataError('DATA_OUTPUT_HASH_MISMATCH', `SHA-256 of the ${bytes.length}-byte file = ${got}, receipt output_hash = ${outputHash}`);
+    }
+    return { bytes, mediaType: meta.mediaType, outputHash: got, taskHash, sizeBytes: meta.sizeBytes, ...(receipt !== undefined ? { receipt } : {}) };
   }
 
   /**

@@ -31,6 +31,7 @@ import { createToolCallRegistry } from '../../src/toolcall/registry';
 import type { ToolCallParser } from '../../src/toolcall/types';
 import { hermesParser } from '../../src/toolcall/parsers/hermes';
 import { hash32Text } from '../../src/codec/hash32';
+import { sha256 } from '../../src/codec/hash';
 
 const CHAIN_ID = 'trueopen-localnet-1';
 const SESSION = '0xb793a05ff8441795fca46a890b906b0c81af9d8d7a4d53e82de53a1c917b9883';
@@ -762,5 +763,38 @@ describe('assistantTurn (sdk_详细设计 §5.2, §5.5)', () => {
   it('times out waiting for the receipt with a retriable error', async () => {
     await expect(run(makeClient(streamTransport(1), readerWithReceipt(1_000_000), profileHub()), { receiptTimeoutMs: 20 }))
       .rejects.toMatchObject({ code: 'OUTPUT_RECEIPT_TIMEOUT', retriable: true });
+  });
+});
+
+describe('fetchGeneratedFile (wire#69 §4.4: a delivered file checked by SHA-256)', () => {
+  // A stand-in PNG: what matters is that output_hash is the SHA-256 of the exact bytes.
+  const FILE = new Uint8Array(Array.from({ length: 37 }, (_, i) => (i * 29 + 7) & 0xff));
+  const FILE_HASH = hash32Text(sha256(FILE));
+  const fileReceipt = (over: Partial<InferReceiptView> = {}) => ({ ...receiptFor(FILE_HASH, BigInt(FILE.length), 1n), ...over });
+
+  it('fetches the whole file in ranges and checks it against the accepted receipt', async () => {
+    const log = newLog();
+    const got = await makeClient(dataTransport(FILE, [], log, { leafCount: 1n }), taskReader({ receipt: fileReceipt() })).fetchGeneratedFile({
+      sessionId: SESSION, taskId: TASK, builderAddress: BUILDER, maxRangeBytes: 16,
+    });
+    expect(got.bytes).toEqual(FILE);
+    expect(got.outputHash).toBe(FILE_HASH);
+    expect(got.sizeBytes).toBe(37n);
+    expect(got.receipt?.outputLeafCount).toBe(1n);
+    expect(log.ranges.map((r) => [Number(r.offset), Number(r.length)])).toEqual([[0, 16], [16, 16], [32, 5]]);
+  });
+
+  it('refuses a file whose SHA-256 is not output_hash, and a receipt of another shape', async () => {
+    const other = FILE.slice();
+    other[3] = other[3]! ^ 1;
+    await expect(makeClient(dataTransport(other, [], newLog(), { leafCount: 1n }), taskReader({ receipt: fileReceipt() }))
+      .fetchGeneratedFile({ sessionId: SESSION, taskId: TASK, builderAddress: BUILDER }))
+      .rejects.toMatchObject({ code: 'DATA_OUTPUT_HASH_MISMATCH' });
+    await expect(makeClient(dataTransport(FILE, [], newLog(), { leafCount: 1n }), taskReader({ receipt: fileReceipt({ outputSizeBytes: 36n }) }))
+      .fetchGeneratedFile({ sessionId: SESSION, taskId: TASK, builderAddress: BUILDER }))
+      .rejects.toMatchObject({ code: 'DATA_OUTPUT_SIZE_MISMATCH' });
+    await expect(makeClient(dataTransport(FILE, [], newLog(), { leafCount: 1n }), taskReader({ receipt: fileReceipt({ outputLeafCount: 3n }) }))
+      .fetchGeneratedFile({ sessionId: SESSION, taskId: TASK, builderAddress: BUILDER }))
+      .rejects.toMatchObject({ code: 'DATA_OUTPUT_SIZE_MISMATCH' });
   });
 });

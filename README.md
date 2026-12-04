@@ -998,8 +998,11 @@ body always happens off-chain, and its authenticity is verified against the on-c
 with the Worker's audit path (and the gateway's receipt). `imgvidSampleSteps` is the audit's step
 formula. `imgvidOrderInputJson` writes the order input (prompt, negative_prompt, seed, guidance_milli; seed
 drawn with `randomImgvidSeed`), and `assembleImgvidRequest` builds the full request from it and the
-chain facts (registration_hash, task type, W, task id). They follow the Python reference byte for byte (see docs/reference.md §8.9); the chain
-contract that wires them into orders is not in wire yet.
+chain facts (registration_hash, task type, W, task id). They follow the Python reference byte for byte (see docs/reference.md §8.9). To order:
+`client.prepareImgvidOrder` reads the profile's diffusion manifest and step checker registry and
+returns the order fields for a spec's work units W (task type, input bytes, generation params with
+max_output_tokens = W), which go into `openTask`; `client.fetchGeneratedFile` fetches the delivered
+PNG / MP4 and checks its SHA-256 against the accepted receipt (docs/reference.md §8.10).
 
 ---
 

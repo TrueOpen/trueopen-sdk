@@ -1190,6 +1190,7 @@ adapter in 8.8. Not produced by either: `usage` (`include_usage`) and `service_t
 imgvidRegistryFromJson(json): ImgvidRegistry          // registry.json (ivc-registry-1) or the same fields on chain
 checkImgvidRequest(reg, req: ImgvidRequest): string[] // [] when registered
 assertImgvidRequest(reg, req): void                    // SDK_LOCAL_IMGVID_REQUEST_INVALID, details.errors
+imgvidWorkUnits(reg, req): number                      // the spec's W; SDK_LOCAL_IMGVID_SPEC_NOT_OPEN without one
 imgvidFileProofFromJson(json): ImgvidFileProof         // the Worker's `ivc proof` output
 checkImgvidDeliveredFile({ registry, request, root, file, proof }): { ok, receipt? }
 verifyImgvidDeliveredFile({ registry, request, root, file, proof, receipt? }): ImgvidFileReceipt
@@ -1208,6 +1209,11 @@ reference and checked against vectors generated from it (`test/fixtures/vectors/
   (a `bigint`); prompt non-empty; negative_prompt a string or null; request_id 1..128 characters.
   The errors are the reference's, in its order. request_id length counts Unicode code points, as
   Python's `len()` does; the commitment hashes its UTF-8 bytes.
+- **Work units W.** Each open spec carries `work_units` (batch-1 time on the registered GPU from
+  generation to the encoded file, 1 W = 10 ms). Under ADR-0046 (proposed) the order's
+  `max_output_tokens` is W and the receipt's output count must equal it. `imgvidWorkUnits` returns it
+  for a registered request; a spec without W (registered but not open) is
+  `SDK_LOCAL_IMGVID_SPEC_NOT_OPEN`.
 - **Delivered file** (`gateway.check_file`). The file's SHA-256 is the FILE leaf, the last of
   `steps × calls_per_step + steps + 2` leaves. The proof must name the request, that leaf count and
   that position, and its RFC 6962 audit path must lead to the request's root on chain (bytes, or

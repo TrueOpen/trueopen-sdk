@@ -15,6 +15,7 @@ import {
   checkImgvidDeliveredFile,
   verifyImgvidDeliveredFile,
   imgvidSampleSteps,
+  imgvidWorkUnits,
 } from '../../src/imgvid/index';
 import type { ImgvidLeafType, ImgvidRequest } from '../../src/imgvid/index';
 import { fromHex, toHex } from '../../src/util/bytes';
@@ -85,7 +86,7 @@ describe('image/video request checks (registry.check_request)', () => {
     expect(reg.envClassId).toBe(V.registry.env_class_id);
     expect(Object.keys(reg.models).sort()).toEqual(Object.keys(V.registry.models).sort());
     expect(reg.models['wan1.3b']).toMatchObject({ kind: 'video', callsPerStep: 2, modelId: V.registry.model_ids['wan1.3b'] });
-    expect(reg.models['sdxl']!.specs[0]).toEqual({ width: 1024, height: 1024, frames: null, steps: 30, batchCap: 4 });
+    expect(reg.models['sdxl']!.specs[0]).toEqual({ width: 1024, height: 1024, frames: null, steps: 30, batchCap: 4, workUnits: 420 });
     expect(() => imgvidRegistryFromJson({ ...V.registry, env_class_id: 'xyz' })).toThrow(/env_class_id/);
   });
 
@@ -103,6 +104,24 @@ describe('image/video request checks (registry.check_request)', () => {
     }));
     const ok = V.check_request.find((c: { name: string }) => c.name === 'valid_sdxl');
     expect(() => assertImgvidRequest(reg, requestOf(ok.request))).not.toThrow();
+  });
+});
+
+describe('work units W (ADR-0046: the order\'s max_output_tokens)', () => {
+  const base = requestOf(V.check_request.find((c: { name: string }) => c.name === 'valid_sdxl').request);
+  it('reads W from the registry for every open spec', () => {
+    for (const [name, m] of Object.entries(V.registry.models as Record<string, { specs: { width: number; height: number; frames: number | null; steps: number; work_units?: number | null }[] }>)) {
+      for (const s of m.specs) {
+        const req = { ...base, model: name, width: s.width, height: s.height, frames: s.frames, steps: s.steps };
+        if (typeof s.work_units === 'number') expect(imgvidWorkUnits(reg, req), `${name} ${s.width}x${s.height}`).toBe(s.work_units);
+        else expect(() => imgvidWorkUnits(reg, req)).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_SPEC_NOT_OPEN' }));
+      }
+    }
+    expect(imgvidWorkUnits(reg, base)).toBe(420);
+  });
+
+  it('refuses a request outside the registration', () => {
+    expect(() => imgvidWorkUnits(reg, { ...base, steps: 25 })).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_REQUEST_INVALID' }));
   });
 });
 

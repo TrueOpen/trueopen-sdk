@@ -14,6 +14,12 @@ export interface ImgvidSpec {
   readonly frames: number | null;
   readonly steps: number;
   readonly batchCap: number;
+  /**
+   * The spec's work units W (`work_units`): batch-1 time on the registered GPU from generation to
+   * the encoded file, 1 W = 10 ms. ADR-0046: the order's max_output_tokens is W. Absent on a spec
+   * that is registered but not open.
+   */
+  readonly workUnits?: number;
 }
 
 /** A model of the registration, as far as a client needs it. */
@@ -91,12 +97,17 @@ export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
       if (frames !== null && frames !== undefined && (typeof frames !== 'number' || !Number.isSafeInteger(frames) || frames < 1)) {
         throw malformed(`${where}.frames is not null or a positive integer`);
       }
+      const w = s['work_units'];
+      if (w !== undefined && w !== null && (typeof w !== 'number' || !Number.isSafeInteger(w) || w < 1)) {
+        throw malformed(`${where}.work_units is not null or a positive integer`);
+      }
       return {
         width: int(s, 'width', where),
         height: int(s, 'height', where),
         frames: frames === undefined ? null : (frames as number | null),
         steps: int(s, 'steps', where),
         batchCap: int(s, 'batch_cap', where),
+        ...(typeof w === 'number' ? { workUnits: w } : {}),
       };
     });
     const modelId = ids[name];
@@ -147,3 +158,17 @@ export function assertImgvidRequest(reg: ImgvidRegistry, req: ImgvidRequest): vo
   }
 }
 
+/**
+ * The work units W of the request's spec (ADR-0046: what the order's max_output_tokens must be).
+ * Throws SDK_LOCAL_IMGVID_REQUEST_INVALID when the request is outside the registration, and
+ * SDK_LOCAL_IMGVID_SPEC_NOT_OPEN when its spec has no W (registered but not open).
+ */
+export function imgvidWorkUnits(reg: ImgvidRegistry, req: ImgvidRequest): number {
+  assertImgvidRequest(reg, req);
+  const spec = findImgvidSpec(reg, req)!;
+  if (spec.workUnits === undefined) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_SPEC_NOT_OPEN',
+      `image/video spec ${req.model} ${req.width}x${req.height}${req.frames === null ? '' : `x${req.frames}`} ${req.steps} steps has no work units: it is not open`);
+  }
+  return spec.workUnits;
+}

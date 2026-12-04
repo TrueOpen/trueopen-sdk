@@ -138,6 +138,23 @@ export function defaultGenerationParams(maxOutputTokens: bigint, maxOutputDurati
 }
 
 /**
+ * The generation params of an image/video order (wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §4.1):
+ * max_output_tokens is the spec's work units W, max_output_duration W x 10 ms (it only satisfies
+ * the positive-value rule; generation is bounded by the inference timeout), and the decoding params
+ * take the fixed neutral values: sampling off, temperature 0, top_p 1.0, top_k 0, seed 0, no
+ * penalties, repetition 1.0, no stops. The seed of the generation is in the order input, not here.
+ */
+export function diffusionGenerationParams(workUnits: bigint): GenerationParamsV1 {
+  const p = defaultGenerationParams(workUnits, workUnits * 10n);
+  return { ...p, decodingParams: { ...p.decodingParams, temperatureMilli: 0 } };
+}
+
+/** What max_output_tokens counts: work units for image/video orders (wire#69), tokens otherwise. */
+function outputUnits(taskType: number): string {
+  return taskType === 5 || taskType === 7 ? 'work units' : 'tokens';
+}
+
+/**
  * Read the currently effective BuilderSet and parameters. Phase 1 anchors the order at the
  * latest height: selection beacons and the anchor block hash are retired.
  */
@@ -293,7 +310,7 @@ export function buildTaskOrder(
     throw invalid(
       'SDK_LOCAL_ORDER_VALUE_ZERO',
       `order_value would be 0: floor(max_output_tokens ${req.generationParams.maxOutputTokens} x ` +
-        `price_bid ${req.amounts.priceBid.atomicUnits} / 1e6) = 0. price_bid is the unit price per million tokens, ` +
+        `price_bid ${req.amounts.priceBid.atomicUnits} / 1e6) = 0. price_bid is the unit price per million ${outputUnits(req.taskType)}, ` +
         `the current value needs to be >= ${minPriceBidFor(1n, req.generationParams.maxOutputTokens)}`,
     );
   }

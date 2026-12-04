@@ -40,6 +40,8 @@ export const TASK_TYPE = {
   CLASSIFICATION: 4,
   IMAGE_GENERATION: 5,
   MULTIMODAL: 6,
+  /** wire#69: image and video generation are served by diffusion profiles only. */
+  VIDEO_GENERATION: 7,
 } as const;
 
 /** task.v1.DeadlineLatencyClass. */

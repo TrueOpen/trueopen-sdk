@@ -182,6 +182,7 @@ export {
   resolveTaskOrderContext,
   resolveTaskOrderContextWithBuilderSet,
   defaultGenerationParams,
+  diffusionGenerationParams,
   payloadRefFor,
 } from './order/task-order-input';
 export type {

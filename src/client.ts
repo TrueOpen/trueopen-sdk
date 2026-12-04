@@ -31,7 +31,10 @@ import type { TaskBuilderReader } from './hub/stage1-routing';
 import { fanOutToEndpoints, TaskBuilderAllEndpointsFailedError } from './transport/fan-out-submit';
 import { nexusGrpcEndpoint } from './types/hub';
 import type { ManifestSource } from './manifest/manifest-source';
-import { toolCallIdFormatOf, type ToolCallIdFormat } from './manifest/model-manifest';
+import { toolCallIdFormatOf, isDiffusionManifest, RUNTIME_CLASS_DIFFUSION, type ToolCallIdFormat } from './manifest/model-manifest';
+import { imgvidOrderParts, imgvidTaskTypeOf } from './imgvid/order';
+import type { ImgvidOrderParts, ImgvidRegistration } from './imgvid/order';
+import { randomImgvidSeed } from './imgvid/assemble';
 import { isTLSPubkeyMismatch } from './transport/nexus-tls';
 import type { DescriptorDocFetch } from './hub/builder-discovery';
 import { buildTaskOrder, resolveTaskOrderContextWithBuilderSet } from './order/task-order-input';
@@ -42,7 +45,7 @@ import type { InputTokenCounter } from './order/input-tokens';
 import type { BuildOpenTaskResult } from './order/build-open-task';
 import { memoryOpenTaskStore, checkSentOrderRecord, contextToRecord, contextFromRecord, SENT_ORDER_RECORD_VERSION } from './order/open-task-store';
 import type { OpenTaskStore, SentOrderRecord } from './order/open-task-store';
-import { taskOrderHashHex } from './order/task-order';
+import { taskOrderHashHex, TASK_TYPE } from './order/task-order';
 import type { TaskOrderV3 } from './order/task-order';
 import { deriveTaskId } from './order/order-signing';
 import { TrueOpenError, dataError } from './errors/errors';
@@ -2087,9 +2090,10 @@ export class TrueOpenClient {
     // Handled here so a signing failure below does not leave it unobserved; awaited after signing.
     routing.then((r) => this.prewarmTaskBuilders(r.endpoints), () => undefined);
 
-    // The application's tokenizer, when configured: its count is signed beside the order.
+    // The application's tokenizer, when configured: its count is signed beside the order. An
+    // image/video input is not text for a tokenizer, so none is counted for it.
     const inputTokenCount =
-      this.cfg.inputTokenCounter === undefined
+      this.cfg.inputTokenCounter === undefined || order.taskType === TASK_TYPE.IMAGE_GENERATION || order.taskType === TASK_TYPE.VIDEO_GENERATION
         ? undefined
         : inputTokenCountValue(
             await this.cfg.inputTokenCounter({
@@ -4380,6 +4384,78 @@ export class TrueOpenClient {
       );
     }
     return toolCallIdFormatOf((await source.fetchManifest(modelId, profileVersion)).manifest);
+  }
+
+  /**
+   * An image/video (diffusion) profile's step checker registration: the verified manifest, the
+   * registry it names (SHA-256 checked) and the entry the profile pins, with its open specs (those
+   * with work units W). Needs config.manifestSource. A profile of another runtime class is
+   * SDK_LOCAL_IMGVID_PROFILE_NOT_DIFFUSION.
+   */
+  async imgvidRegistration(modelId: string, profileVersion: bigint): Promise<ImgvidRegistration> {
+    const source = this.cfg.manifestSource;
+    if (source === undefined) {
+      throw new TrueOpenError(
+        'SDK_LOCAL',
+        'SDK_LOCAL_MANIFEST_SOURCE_UNCONFIGURED',
+        'an image/video profile\'s registry needs config.manifestSource (Node: createNodeManifestSource from "trueopen-sdk/node")',
+      );
+    }
+    const fetched = await source.fetchManifest(modelId, profileVersion);
+    const manifest = fetched.manifest;
+    if (!isDiffusionManifest(manifest)) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_PROFILE_NOT_DIFFUSION',
+        `profile ${modelId}/${profileVersion} has runtime class ${fetched.state.runtimeClass}, not ${RUNTIME_CLASS_DIFFUSION}`);
+    }
+    const registry = await source.fetchIvcRegistry(manifest);
+    return {
+      manifest,
+      taskTypes: fetched.state.taskTypes,
+      registered: registry.model,
+      registryJson: registry.registryJson,
+      openSpecs: registry.model.model.specs.filter((s) => s.workUnits !== undefined),
+    };
+  }
+
+  /**
+   * The image/video fields of an order (wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §4.1–4.3) for the
+   * spec whose work units are `workUnits`: task type (IMAGE_GENERATION for an image spec,
+   * VIDEO_GENERATION for a video one, which the profile must declare), the input bytes, the
+   * generation params (max_output_tokens = W) and the input media type. Without `seed` one is
+   * drawn (randomImgvidSeed); the result's `input` carries it, so re-signing the same order can
+   * reuse it. Spread the result into `order` and `inputMediaType` of openTask, with your own
+   * amounts (price_bid is per million work units), buckets and window.
+   */
+  async prepareImgvidOrder(p: {
+    readonly modelId: string;
+    readonly profileVersion: bigint;
+    readonly workUnits: number | bigint;
+    readonly prompt: string;
+    readonly negativePrompt?: string;
+    readonly seed?: bigint;
+    /** guidance x 1000, an integer in (1000, 20000]. */
+    readonly guidanceMilli: number;
+  }): Promise<ImgvidOrderParts & { readonly registration: ImgvidRegistration }> {
+    const registration = await this.imgvidRegistration(p.modelId, p.profileVersion);
+    const w = BigInt(p.workUnits);
+    const spec = registration.openSpecs.find((s) => BigInt(s.workUnits!) === w);
+    if (spec === undefined) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_SPEC_NOT_OPEN',
+        `no open spec of ${registration.registered.name} has work units ${w} (open: ${registration.openSpecs.map((s) => s.workUnits).join(', ') || 'none'})`);
+    }
+    const taskType = imgvidTaskTypeOf(spec);
+    const typeName = taskType === TASK_TYPE.IMAGE_GENERATION ? 'IMAGE_GENERATION' : 'VIDEO_GENERATION';
+    if (!registration.taskTypes.includes(typeName)) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_SPEC_NOT_OPEN',
+        `the spec with work units ${w} needs task type ${typeName}, which profile ${p.modelId}/${p.profileVersion} does not declare`);
+    }
+    const parts = imgvidOrderParts({
+      registered: registration.registered,
+      taskType,
+      workUnits: w,
+      input: { prompt: p.prompt, negativePrompt: p.negativePrompt ?? '', seed: p.seed ?? randomImgvidSeed(), guidanceMilli: p.guidanceMilli },
+    });
+    return { ...parts, registration };
   }
 
   /** Prepare challenge materials (does not submit a verdict). */

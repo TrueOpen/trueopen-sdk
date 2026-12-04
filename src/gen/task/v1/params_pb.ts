@@ -461,7 +461,11 @@ export type VerificationParamsV1 = Message<"task.v1.VerificationParamsV1"> & {
   anchorAuditMode: number;
 
   /**
-   * Target size of the initial Verifier panel.
+   * Target size of the initial Verifier panel; 1..15 when panel mode is
+   * enabled. Orders of anchor commitment schema version 3 are always audited
+   * by a panel, so they are admitted only while anchor_panel_size,
+   * anchor_panel_threshold and anchor_panel_vote_window_blocks pass the
+   * panel-mode checks, whatever anchor_audit_mode is.
    *
    * @generated from field: uint32 anchor_panel_size = 19;
    */
@@ -476,7 +480,8 @@ export type VerificationParamsV1 = Message<"task.v1.VerificationParamsV1"> & {
   anchorPanelThreshold: number;
 
   /**
-   * Combined window for the signed commit and reveal after assignment.
+   * Combined window for the signed commit and reveal after assignment; at
+   * least 2 when panel mode is enabled.
    *
    * @generated from field: uint64 anchor_panel_vote_window_blocks = 21;
    */

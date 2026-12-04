@@ -44,6 +44,15 @@ export const file_task_v1_infer_receipt: GenFile = /*@__PURE__*/
  * The locked Profile carries a typed EvidenceSchemaV1 descriptor and its
  * evidence_schema_hash. The Keeper requires this list to match the descriptor
  * exactly; callers cannot supply an empty set, subset, superset, or unknown kind.
+ *
+ * A task whose locked Profile requires anchor commitment schema version 3
+ * (image and video generation) fills the same fields differently:
+ * output_hash is the SHA-256 of the delivered file's exact bytes,
+ * output_size_bytes its length, output_leaf_count 1, generated_token_count
+ * the order's max_output_tokens (the spec's work units), and the only
+ * evidence commitment is the WORKER_ANCHOR_OPENING root. Only a Task Builder
+ * submits such a receipt, after checking the delivered file
+ * (docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 4).
  * InferReceiptV3 defines the InferReceiptV3 wire type.
  *
  * @generated from message task.v1.InferReceiptV3
@@ -113,7 +122,9 @@ export type InferReceiptV3 = Message<"task.v1.InferReceiptV3"> & {
 
   /**
    * Worker-signed generated output token count. Settlement accepts it only when
-   * the threshold result cluster independently derives the same value.
+   * the threshold result cluster independently derives the same value. For
+   * commitment schema version 3 it must equal the order's max_output_tokens
+   * when the receipt is admitted, and no Verifier recounts it.
    *
    * @generated from field: uint64 generated_token_count = 13;
    */

@@ -130,6 +130,13 @@ export interface ProfileInfo {
    * would let the order get rejected by the chain only after nexus has already accepted it.
    */
   readonly pricing: ProfilePricing;
+  /**
+   * The registration_hash of the evidence schema's WORKER_ANCHOR_OPENING requirement, Hash32 text
+   * (`0x` + 64 lowercase hex); empty when the profile sets none. For an image/video profile
+   * (runtime class DIFFUSION_STEP_SAMPLE_V1) it is the step checker's model id of the registry
+   * entry the profile pins.
+   */
+  readonly registrationHash?: string;
 }
 
 export interface ProfilePricing {

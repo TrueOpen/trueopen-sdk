@@ -279,12 +279,9 @@ describe('order input (wire#69 §4.2)', () => {
   });
 });
 
-/**
- * Anchor: TrueOpen/wire#69 (0131851) testdata/v1/task/anchor_diffusion_v1.json, copied to
- * test/fixtures/vectors/wire69_anchor_diffusion_v1.json until a wire release carries it.
- */
-describe('wire#69 diffusion vectors', () => {
-  const W = JSON.parse(readFileSync('test/fixtures/vectors/wire69_anchor_diffusion_v1.json', 'utf8'));
+/** Anchor: wire testdata/v1/task/anchor_diffusion_v1.json (docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md). */
+describe('wire diffusion vectors', () => {
+  const W = JSON.parse(readFileSync('third_party/wire/testdata/v1/task/anchor_diffusion_v1.json', 'utf8'));
   const reg69 = JSON.parse(W.registry_file_utf8);
   const inputBytes = (c: { input_hex: string }) => fromHex(c.input_hex);
 

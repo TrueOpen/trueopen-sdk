@@ -7,6 +7,13 @@ import { TrueOpenError } from '../errors/errors';
 
 /** H_V1 domain of manifest_hash. */
 export const DOMAIN_MODEL_MANIFEST_V4 = 'TRUEOPEN_MODEL_MANIFEST_V4';
+/** H_V1 domain of the manifest_hash of a diffusion profile (wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §8). */
+export const DOMAIN_DIFFUSION_MODEL_MANIFEST_V1 = 'TRUEOPEN_DIFFUSION_MODEL_MANIFEST_V1';
+
+/** runtime_class of a text profile. */
+export const RUNTIME_CLASS_TEXT = 'CAUSAL_LM_PREFILL_LOGPROBS_V1';
+/** runtime_class of an image/video (diffusion) profile; its manifest is DiffusionModelProfileManifestV1. */
+export const RUNTIME_CLASS_DIFFUSION = 'DIFFUSION_STEP_SAMPLE_V1';
 /** H_V1 domain of chain_projection_hash. */
 export const DOMAIN_MODEL_CHAIN_PROJECTION_V3 = 'TRUEOPEN_MODEL_CHAIN_PROJECTION_V3';
 /** H_V1 domain of ProfileState.registration_digest. */
@@ -16,6 +23,7 @@ export const DOMAIN_MODEL_REGISTRATION_DIGEST_V3 = 'TRUEOPEN_MODEL_REGISTRATION_
 export const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 
 export const MANIFEST_VERSION_V4 = 4;
+export const DIFFUSION_MANIFEST_VERSION_V1 = 1;
 
 type JsonObject = { readonly [key: string]: CanonicalJsonValue };
 
@@ -39,6 +47,15 @@ const MANIFEST_V4_SECTIONS = [
   'verification_thresholds',
 ] as const;
 
+/**
+ * Top-level sections of a DiffusionModelProfileManifestV1: the V4 sections without output_decoding,
+ * tool_calling and reasoning_parsing, plus ivc_registry.
+ */
+const DIFFUSION_MANIFEST_V1_SECTIONS = [
+  ...MANIFEST_V4_SECTIONS.filter((k) => k !== 'output_decoding' && k !== 'tool_calling' && k !== 'reasoning_parsing'),
+  'ivc_registry',
+].sort();
+
 /** A strictly parsed V4 manifest. `raw` is the full parsed document. */
 export interface ModelManifestV4 {
   readonly raw: JsonObject;
@@ -46,6 +63,33 @@ export interface ModelManifestV4 {
   readonly modelId: string;
   readonly profileVersion: bigint;
   readonly previousProfileVersion: bigint;
+}
+
+/** The manifest's `ivc_registry` block: where the step checker registry is and which entry the profile pins. */
+export interface IvcRegistryRefV1 {
+  /** https or ipfs, the manifest_uri syntax. */
+  readonly registryUri: string;
+  /** SHA-256 of the registry file's bytes, Hash32 text. */
+  readonly registrySha256: string;
+  /** The entry's name in the registry. */
+  readonly entry: string;
+  /** The entry's model id, Hash32 text; equals the evidence requirement's registration_hash. */
+  readonly modelId: string;
+  /** The checker's environment class id: 64 lowercase hex, no 0x. */
+  readonly envClassId: string;
+}
+
+/**
+ * A strictly parsed DiffusionModelProfileManifestV1 (wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §8).
+ * It has the V4 identity fields; `raw` has no parser blocks.
+ */
+export interface DiffusionModelManifestV1 extends ModelManifestV4 {
+  readonly ivcRegistry: IvcRegistryRefV1;
+}
+
+/** Whether a parsed manifest is a diffusion one. */
+export function isDiffusionManifest(m: ModelManifestV4): m is DiffusionModelManifestV1 {
+  return 'ivcRegistry' in m;
 }
 
 function invalid(code: string, message: string): TrueOpenError {
@@ -59,6 +103,11 @@ function schemaError(message: string): TrueOpenError {
 /** manifest_hash = H_V1("TRUEOPEN_MODEL_MANIFEST_V4", manifest bytes). Raw 32 bytes. */
 export function modelManifestHash(bytes: Uint8Array): Uint8Array {
   return framedHashV1(DOMAIN_MODEL_MANIFEST_V4, bytes);
+}
+
+/** manifest_hash of a diffusion profile = H_V1("TRUEOPEN_DIFFUSION_MODEL_MANIFEST_V1", manifest bytes). Raw 32 bytes. */
+export function diffusionModelManifestHash(bytes: Uint8Array): Uint8Array {
+  return framedHashV1(DOMAIN_DIFFUSION_MODEL_MANIFEST_V1, bytes);
 }
 
 function isObject(v: CanonicalJsonValue | undefined): v is JsonObject {
@@ -100,30 +149,28 @@ function rejectNegative(v: CanonicalJsonValue, path: string): void {
   }
 }
 
-/**
- * Strictly parses manifest bytes and validates the V4 schema fields the SDK relies on:
- * the exact top-level section set, manifest_version 4, and the type of every field
- * that enters the chain projection. Canonical form is checked separately by
- * verifyManifestBytes (re-encode and compare bytes).
- */
-export function parseModelManifestV4(bytes: Uint8Array): ModelManifestV4 {
+/** Parses the document and checks the exact top-level section set and the manifest version. */
+function parseSections(bytes: Uint8Array, sections: readonly string[], version: number, kind: string): JsonObject {
   const doc = parseStrictJson(bytes);
   if (!isObject(doc)) throw schemaError('top level must be an object');
 
   const keys = Object.keys(doc).sort();
-  const want = [...MANIFEST_V4_SECTIONS];
-  const missing = want.filter((k) => !(k in doc));
-  const unknown = keys.filter((k) => !(want as string[]).includes(k));
+  const missing = sections.filter((k) => !(k in doc));
+  const unknown = keys.filter((k) => !sections.includes(k));
   if (missing.length > 0 || unknown.length > 0) {
-    throw schemaError(`top-level sections differ from V4 (missing: [${missing.join(', ')}], unknown: [${unknown.join(', ')}])`);
+    throw schemaError(`top-level sections differ from ${kind} (missing: [${missing.join(', ')}], unknown: [${unknown.join(', ')}])`);
   }
-  if (doc['manifest_version'] !== BigInt(MANIFEST_VERSION_V4)) throw schemaError('manifest_version must be 4');
+  if (doc['manifest_version'] !== BigInt(version)) throw schemaError(`manifest_version must be ${version}`);
   rejectNegative(doc, 'manifest');
 
-  for (const name of MANIFEST_V4_SECTIONS) {
+  for (const name of sections) {
     if (name !== 'manifest_version') section(doc, name);
   }
+  return doc;
+}
 
+/** The fields of the sections V4 and diffusion manifests share that enter the chain projection. */
+function checkCommonFields(doc: JsonObject): ModelManifestV4 {
   const identity = section(doc, 'identity');
   const modelId = hash32(identity, 'identity', 'model_id');
   const profileVersion = uint(identity, 'identity', 'profile_version');
@@ -160,6 +207,51 @@ export function parseModelManifestV4(bytes: Uint8Array): ModelManifestV4 {
 }
 
 /**
+ * Strictly parses manifest bytes and validates the V4 schema fields the SDK relies on:
+ * the exact top-level section set, manifest_version 4, and the type of every field
+ * that enters the chain projection. Canonical form is checked separately by
+ * verifyManifestBytes (re-encode and compare bytes).
+ */
+export function parseModelManifestV4(bytes: Uint8Array): ModelManifestV4 {
+  return checkCommonFields(parseSections(bytes, MANIFEST_V4_SECTIONS, MANIFEST_VERSION_V4, 'V4'));
+}
+
+/**
+ * Strictly parses a DiffusionModelProfileManifestV1 (wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §8):
+ * the exact section set, manifest_version 1, the projection fields as for V4, runtime_class
+ * DIFFUSION_STEP_SAMPLE_V1, and `ivc_registry`, whose model_id must equal the registration_hash of
+ * the one WORKER_ANCHOR_OPENING requirement of version 3.
+ */
+export function parseDiffusionModelManifestV1(bytes: Uint8Array): DiffusionModelManifestV1 {
+  const doc = parseSections(bytes, DIFFUSION_MANIFEST_V1_SECTIONS, DIFFUSION_MANIFEST_VERSION_V1, 'DiffusionModelProfileManifestV1');
+  const common = checkCommonFields(doc);
+  if (section(doc, 'runtime_requirements')['runtime_class'] !== RUNTIME_CLASS_DIFFUSION) {
+    throw schemaError(`runtime_requirements.runtime_class must be ${RUNTIME_CLASS_DIFFUSION}`);
+  }
+
+  const reg = section(doc, 'ivc_registry');
+  const registryUri = text(reg, 'ivc_registry', 'registry_uri');
+  if (!/^(https|ipfs):\/\//.test(registryUri)) throw schemaError('ivc_registry.registry_uri must be an https:// or ipfs:// URI');
+  const registrySha256 = hash32(reg, 'ivc_registry', 'registry_sha256');
+  const entry = text(reg, 'ivc_registry', 'entry');
+  if (entry === '') throw schemaError('ivc_registry.entry must not be empty');
+  const modelId = hash32(reg, 'ivc_registry', 'model_id');
+  const envClassId = text(reg, 'ivc_registry', 'env_class_id');
+  if (!/^[0-9a-f]{64}$/.test(envClassId)) throw schemaError('ivc_registry.env_class_id must be 64 lowercase hex characters');
+
+  const schema = section(doc, 'verification_profile')['evidence_schema'];
+  const reqs = isObject(schema) ? schema['required_infer_evidence'] : undefined;
+  const only = Array.isArray(reqs) && reqs.length === 1 && isObject(reqs[0]) ? reqs[0] : undefined;
+  if (only === undefined || only['evidence_kind'] !== 'WORKER_ANCHOR_OPENING' || only['commitment_schema_version'] !== 3n) {
+    throw schemaError('verification_profile.evidence_schema must have exactly one WORKER_ANCHOR_OPENING requirement of version 3');
+  }
+  if (only['registration_hash'] !== modelId) {
+    throw schemaError('ivc_registry.model_id must equal the evidence requirement\'s registration_hash');
+  }
+  return { ...common, ivcRegistry: { registryUri, registrySha256, entry, modelId, envClassId } };
+}
+
+/**
  * Manifest `tool_calling.call_id_format` (§7.2, closed enum): how a Provider's tool call ids are
  * formatted. It is not projected on chain (ADR-0028), so it is read from a verified manifest.
  */
@@ -174,6 +266,7 @@ export const TOOL_CALL_ID_FORMATS: readonly ToolCallIdFormat[] = ['OPENAI_CALL_P
  * on-chain manifest_hash. A non-empty block without a closed-set format violates §7.2 rule 2.
  */
 export function toolCallIdFormatOf(manifest: ModelManifestV4): ToolCallIdFormat | undefined {
+  if (isDiffusionManifest(manifest)) return undefined; // no tool calling
   const block = section(manifest.raw, 'tool_calling');
   if (Object.keys(block).length === 0) return undefined;
   const format = block['call_id_format'];
@@ -198,6 +291,8 @@ export interface ProjectionChainInputs {
  */
 export function projectionFromManifest(m: ModelManifestV4, chain: ProjectionChainInputs): JsonObject {
   const d = m.raw;
+  // A diffusion manifest has no parser blocks; both parser references are always {}.
+  const parser = (name: string): JsonObject => (isDiffusionManifest(m) ? {} : section(d, name));
   const spec = section(d, 'profile_spec');
   const runtime = section(d, 'runtime_requirements');
   const identity = section(d, 'identity');
@@ -212,7 +307,7 @@ export function projectionFromManifest(m: ModelManifestV4, chain: ProjectionChai
     previous_profile_version: identity['previous_profile_version']!,
     pricing_profile: section(d, 'pricing_profile'),
     profile_version: identity['profile_version']!,
-    reasoning_parser: section(d, 'reasoning_parsing'),
+    reasoning_parser: parser('reasoning_parsing'),
     registration_fee: { amount: chain.registrationFee.amount, denom: chain.registrationFee.denom },
     required_top_k: runtime['required_top_k']!,
     resource_tier: spec['resource_tier']!,
@@ -222,7 +317,7 @@ export function projectionFromManifest(m: ModelManifestV4, chain: ProjectionChai
     task_types: spec['task_types']!,
     timeout_bootstrap_profile: section(d, 'timeout_bootstrap_profile'),
     tokenizer_hash: section(d, 'artifacts')['tokenizer_hash']!,
-    tool_call_parser: section(d, 'tool_calling'),
+    tool_call_parser: parser('tool_calling'),
     verification_profile: section(d, 'verification_profile'),
     verification_thresholds: section(d, 'verification_thresholds'),
   };
@@ -281,6 +376,12 @@ export interface ProfileManifestState {
   /** Hash32 text, `0x` + 64 lowercase hex; empty when the node did not return it. */
   readonly registrationDigest: string;
   readonly proposerAddress: string;
+  /**
+   * The registration_hash of the evidence schema's WORKER_ANCHOR_OPENING requirement, Hash32 text;
+   * empty when the profile sets none or the node did not return it. A diffusion manifest's
+   * `ivc_registry.model_id` must equal it when set.
+   */
+  readonly registrationHash?: string;
 }
 
 /**
@@ -312,8 +413,10 @@ export interface VerifiedManifest {
 
 /**
  * Verifies fetched manifest bytes against the chain, in the fixed order:
- *   1. H_V1("TRUEOPEN_MODEL_MANIFEST_V4", bytes) must equal manifest_hash;
- *   2. strict parse and V4 schema validation;
+ *   1. H_V1(domain, bytes) must equal manifest_hash, the domain chosen by the profile's
+ *      runtime_class on chain: TRUEOPEN_DIFFUSION_MODEL_MANIFEST_V1 for DIFFUSION_STEP_SAMPLE_V1,
+ *      TRUEOPEN_MODEL_MANIFEST_V4 otherwise;
+ *   2. strict parse and schema validation (V4, or DiffusionModelProfileManifestV1);
  *   3. canonical re-encoding must equal the fetched bytes exactly;
  *   4. the manifest's projection fields must match ProfileState (manifest_uri comes
  *      from the chain, never from the manifest).
@@ -328,12 +431,13 @@ export function verifyManifestBytes(
   if (bytes.length > MAX_MANIFEST_BYTES) {
     throw invalid('MANIFEST_TOO_LARGE', `${bytes.length} bytes exceeds ${MAX_MANIFEST_BYTES}`);
   }
-  const got = hash32Text(modelManifestHash(bytes));
+  const diffusion = state.runtimeClass === RUNTIME_CLASS_DIFFUSION;
+  const got = hash32Text(diffusion ? diffusionModelManifestHash(bytes) : modelManifestHash(bytes));
   if (got !== state.manifestHash) {
     throw invalid('MANIFEST_HASH_MISMATCH', `hash ${got} does not match on-chain manifest_hash ${state.manifestHash}`);
   }
 
-  const manifest = parseModelManifestV4(bytes);
+  const manifest = diffusion ? parseDiffusionModelManifestV1(bytes) : parseModelManifestV4(bytes);
 
   if (!bytesEqual(canonicalJsonBytes(manifest.raw), bytes)) {
     throw invalid('MANIFEST_NOT_CANONICAL', 'bytes are not the canonical JSON encoding of the manifest');
@@ -400,6 +504,7 @@ function compareProjection(m: ModelManifestV4, s: ProfileManifestState): void {
     ['pricing_profile.min_order_value', pricing['min_order_value'], s.pricing.minOrderValue],
     ['pricing_profile.verify_ratio_bps', pricing['verify_ratio_bps'], s.pricing.verifyRatioBps],
   ];
+  if (isDiffusionManifest(m) && s.registrationHash) checks.push(['ivc_registry.model_id', m.ivcRegistry.modelId, s.registrationHash]);
   for (const [name, fromManifest, onChain] of checks) {
     if (fromManifest !== onChain) {
       throw invalid(

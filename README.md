@@ -996,9 +996,9 @@ body always happens off-chain, and its authenticity is verified against the on-c
 `assertImgvidRequest` refuse a request outside the model registration before it is sent, and
 `verifyImgvidDeliveredFile` checks a delivered PNG / MP4 against the request's Merkle root on chain
 with the Worker's audit path (and the gateway's receipt). `imgvidSampleSteps` is the audit's step
-formula. `assembleImgvidRequest` builds the full request from the order's input (prompt,
-negative_prompt, seed, guidance) and the chain facts (registration_hash, W, task id), drawing the
-seed with `randomImgvidSeed` when none is given. They follow the Python reference byte for byte (see docs/reference.md §8.9); the chain
+formula. `imgvidOrderInputJson` writes the order input (prompt, negative_prompt, seed, guidance_milli; seed
+drawn with `randomImgvidSeed`), and `assembleImgvidRequest` builds the full request from it and the
+chain facts (registration_hash, task type, W, task id). They follow the Python reference byte for byte (see docs/reference.md §8.9); the chain
 contract that wires them into orders is not in wire yet.
 
 ---

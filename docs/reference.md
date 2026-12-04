@@ -1191,13 +1191,15 @@ imgvidRegistryFromJson(json): ImgvidRegistry          // registry.json (ivc-regi
 checkImgvidRequest(reg, req: ImgvidRequest): string[] // [] when registered
 assertImgvidRequest(reg, req): void                    // SDK_LOCAL_IMGVID_REQUEST_INVALID, details.errors
 imgvidWorkUnits(reg, req): number                      // the spec's W; SDK_LOCAL_IMGVID_SPEC_NOT_OPEN without one
-// request assembly (ADR-0046 decision 4):
-assembleImgvidRequest({ registryJson, registrationHash, workUnits, taskId, input }): { request, model }
+// order input and request assembly (ADR-0046 decision 4, wire#69 §4.2–4.3):
+imgvidOrderInputJson(input: ImgvidOrderInput): string  // { prompt, negativePrompt, seed, guidanceMilli } -> input bytes
+parseImgvidOrderInput(bytes): { ok: true, input } | { ok: false, reason }
 randomImgvidSeed(): bigint                             // uniform in [0, 2^63)
-imgvidRequestJson(req): string                         // the request as the reference's JSON, seed an integer
+assembleImgvidRequest({ registryJson, registrationHash, taskType, workUnits, taskId, input }): { request, model }
+imgvidRequestJson(req): string                         // the request for ivc, seed an integer
 imgvidModelId(envClassId, entry): string               // SHA256(canon([env_class_id, entry]))
 imgvidModelForRegistration(registryJson, registrationHash): ImgvidRegisteredModel
-imgvidSpecForWorkUnits(model, workUnits): ImgvidSpec
+imgvidSpecForWorkUnits(model, workUnits, taskType): ImgvidSpec
 imgvidRequestId(taskId): string                        // 64 lowercase hex, no 0x
 imgvidFileProofFromJson(json): ImgvidFileProof         // the Worker's `ivc proof` output
 checkImgvidDeliveredFile({ registry, request, root, file, proof }): { ok, receipt? }
@@ -1227,23 +1229,35 @@ reference and checked against vectors generated from it (`test/fixtures/vectors/
   `max_output_tokens` is W and the receipt's output count must equal it. `imgvidWorkUnits` returns it
   for a registered request; a spec without W (registered but not open) is
   `SDK_LOCAL_IMGVID_SPEC_NOT_OPEN`.
-- **Request assembly** (ADR-0046 decision 4, delivery doc §2.2 as of imgvid-check `561e903`). The
-  order's input carries only prompt, negative_prompt, seed and guidance; `assembleImgvidRequest`
-  completes it from the chain. The model is the entry of `registry.json` whose model id
-  `SHA256(canon([env_class_id, entry]))` equals the profile's `registration_hash` (`canon` is the
-  reference's `json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False)`); the id is
-  recomputed from the entry, not read from `model_ids`, and an entry holding a non-integer number,
-  an integer beyond 2^53 or a key outside the Basic Multilingual Plane is refused
-  (`SDK_LOCAL_IMGVID_REGISTRY_INVALID`), since JavaScript would not write the same bytes. No match is
-  `SDK_LOCAL_IMGVID_MODEL_NOT_REGISTERED`. Width, height, frames and steps come from the spec whose
-  `work_units` equals the order's W (`max_output_tokens`; unique within an entry, else
-  `SDK_LOCAL_IMGVID_SPEC_NOT_OPEN`); request_id is the task id as 64 lowercase hex without `0x`;
-  an absent negative_prompt is `""`. The result must pass the request check. Without `input.seed`
-  a seed is drawn with `randomImgvidSeed` (8 bytes from the platform's cryptographic source, top
-  bit cleared): draw it once, before signing, and reuse it when re-signing the same order. In the
-  order's input the seed is a decimal string; `imgvidRequestJson` writes the request handed to
-  `ivc` with the seed as an exact JSON integer and guidance as a float, byte for byte what the
-  reference writes.
+- **Order input** (TrueOpen/wire#69, `docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md` §4.2). One UTF-8
+  JSON object with exactly `prompt` (not empty), `negative_prompt` (a string, never omitted or
+  null), `seed` (a decimal string in [0, 2^63), no leading zero) and `guidance_milli` (an integer,
+  guidance × 1000, in (1000, 20000]); `input_hash` is the SHA-256 of the exact bytes.
+  `imgvidOrderInputJson` writes them compactly with sorted members; draw the seed once with
+  `randomImgvidSeed` (8 bytes from the platform's cryptographic source, top bit cleared) before
+  signing and keep the bytes. An input a reader would refuse is `SDK_LOCAL_IMGVID_INPUT_INVALID`
+  (`details.reason`). `parseImgvidOrderInput` reads input bytes as the Builders and panel members
+  do: it parses, never re-encodes (whitespace, member order and escapes are free), and returns the
+  first rule broken in the contract's order: `invalid_utf8`, `not_json` (a byte order mark
+  included), `not_object`, `duplicate_key`, `unknown_key`, `missing_key`, `wrong_type` (a fraction
+  or an exponent for `guidance_milli` included), `invalid_utf8` (an escaped unpaired surrogate),
+  `prompt_empty`, `seed_format`, `seed_range`, `guidance_range`.
+- **Request assembly** (ADR-0046 decision 4, wire#69 §3, §4.3, imgvid-check delivery doc §2.2 as
+  of `bdba836`). `assembleImgvidRequest` completes the order input from the chain. The model is the
+  entry of `registry.json` whose model id `SHA256(canon([env_class_id, entry]))` equals the
+  profile's `registration_hash` (`canon` is the reference's `json.dumps(sort_keys=True,
+  separators=(",", ":"), ensure_ascii=False)`); the id is recomputed from the entry, not read from
+  `model_ids`, and an entry holding a non-integer number, an integer beyond 2^53 or a key outside
+  the Basic Multilingual Plane is refused (`SDK_LOCAL_IMGVID_REGISTRY_INVALID`), since JavaScript
+  would not write the same bytes. No match is `SDK_LOCAL_IMGVID_MODEL_NOT_REGISTERED`. Width,
+  height, frames and steps come from the spec whose `work_units` equals the order's W
+  (`max_output_tokens`) and which matches the task type (`IMGVID_TASK_TYPE`: frames null for
+  IMAGE_GENERATION, not null for VIDEO_GENERATION); none is `SDK_LOCAL_IMGVID_SPEC_NOT_OPEN`, the
+  task has no request. request_id is the task id as 64 lowercase hex without `0x`; guidance is
+  `guidance_milli / 1000`. The result must pass the request check. `imgvidRequestJson` writes the
+  request for `ivc` with the seed as an exact JSON integer; the request is never hashed, so its
+  form is free, and the SDK writes checker canonical JSON (sorted keys, guidance as a float), as
+  wire's vectors do.
 - **Delivered file** (`gateway.check_file`). The file's SHA-256 is the FILE leaf, the last of
   `steps × calls_per_step + steps + 2` leaves. The proof must name the request, that leaf count and
   that position, and its RFC 6962 audit path must lead to the request's root on chain (bytes, or

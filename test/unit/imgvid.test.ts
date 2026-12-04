@@ -22,9 +22,12 @@ import {
   randomImgvidSeed,
   assembleImgvidRequest,
   imgvidRequestJson,
+  parseImgvidOrderInput,
+  imgvidOrderInputJson,
 } from '../../src/imgvid/index';
-import type { ImgvidLeafType, ImgvidRequest } from '../../src/imgvid/index';
+import type { ImgvidLeafType, ImgvidOrderInput, ImgvidRequest, ImgvidTaskType } from '../../src/imgvid/index';
 import { fromHex, toHex } from '../../src/util/bytes';
+import { sha256 } from '../../src/codec/hash';
 
 /**
  * Anchor: test/fixtures/vectors/imgvid_v1.json, generated from the Python reference of
@@ -198,8 +201,11 @@ describe('sampled steps (verifier.derive_sample)', () => {
   });
 });
 
-describe('request assembly from the order and chain facts (ADR-0046 decision 4)', () => {
+describe('request assembly from the order and chain facts (ADR-0046 decision 4, wire#69 §4.3)', () => {
   const raw = V.registry_raw;
+  const inputOf = (i: Record<string, unknown>): ImgvidOrderInput => ({
+    prompt: i['prompt'] as string, negativePrompt: i['negative_prompt'] as string, seed: BigInt(i['seed'] as string), guidanceMilli: i['guidance_milli'] as number,
+  });
 
   it('recomputes every model id from the published entry, as registry.h does', () => {
     for (const c of V.model_id) expect(imgvidModelId(raw.env_class_id, raw.models[c.name]), c.name).toBe(c.model_id);
@@ -218,31 +224,30 @@ describe('request assembly from the order and chain facts (ADR-0046 decision 4)'
     expect(() => imgvidModelForRegistration({ ...raw, models: { x: { a: 1.5 } } }, raw.model_ids.sdxl)).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_REGISTRY_INVALID' }));
   });
 
-  it('assembles the reference request for every open spec, and writes its JSON byte for byte', () => {
+  it('assembles the request for every open spec; its JSON is checker canonical JSON', () => {
     expect(V.assemble.length).toBeGreaterThanOrEqual(4);
     for (const c of V.assemble) {
       const { request } = assembleImgvidRequest({
-        registryJson: raw,
-        registrationHash: c.registration_hash,
-        workUnits: c.work_units,
-        taskId: c.task_id,
-        input: { prompt: c.input.prompt, negativePrompt: c.input.negative_prompt, seed: BigInt(c.input.seed), guidance: c.input.guidance },
+        registryJson: raw, registrationHash: c.registration_hash, taskType: c.task_type, workUnits: c.work_units, taskId: c.task_id, input: inputOf(c.input),
       });
       expect(request).toEqual(requestOf(c.request));
       expect(imgvidRequestJson(request)).toBe(c.request_json);
     }
   });
 
-  it('refuses a W no spec has, and a task id that is not 32 bytes', () => {
-    const c = V.assemble[0];
-    const base = { registryJson: raw, registrationHash: c.registration_hash, workUnits: c.work_units, taskId: c.task_id, input: { prompt: 'p', guidance: 5 } };
-    expect(() => assembleImgvidRequest({ ...base, workUnits: 1 })).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_SPEC_NOT_OPEN' }));
-    expect(() => assembleImgvidRequest({ ...base, taskId: '0x1234' })).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_REQUEST_INVALID' }));
-    expect(() => assembleImgvidRequest({ ...base, input: { prompt: 'p', guidance: 1 } })).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_REQUEST_INVALID' }));
+  it('refuses a W no spec has, a spec of the other task type, a bad task id and a bad input', () => {
+    const c = V.assemble.find((x: { task_type: number }) => x.task_type === 5);
+    const base = { registryJson: raw, registrationHash: c.registration_hash, taskType: 5 as ImgvidTaskType, workUnits: c.work_units, taskId: c.task_id, input: inputOf(c.input) };
+    const code = (k: string) => expect.objectContaining({ code: k });
+    expect(() => assembleImgvidRequest({ ...base, workUnits: 1 })).toThrow(code('SDK_LOCAL_IMGVID_SPEC_NOT_OPEN'));
+    expect(() => assembleImgvidRequest({ ...base, taskType: 7 })).toThrow(code('SDK_LOCAL_IMGVID_SPEC_NOT_OPEN'));
+    expect(() => assembleImgvidRequest({ ...base, taskId: '0x1234' })).toThrow(code('SDK_LOCAL_IMGVID_REQUEST_INVALID'));
+    expect(() => assembleImgvidRequest({ ...base, input: { ...base.input, guidanceMilli: 1000 } }))
+      .toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_INPUT_INVALID', details: { reason: 'guidance_range' } }));
     expect(imgvidRequestId('0x' + 'AB'.repeat(32))).toBe('ab'.repeat(32));
   });
 
-  it('draws a seed in [0, 2^63) when the input has none', () => {
+  it('draws a seed in [0, 2^63)', () => {
     const seeds = new Set<bigint>();
     for (let i = 0; i < 64; i++) {
       const s = randomImgvidSeed();
@@ -250,9 +255,83 @@ describe('request assembly from the order and chain facts (ADR-0046 decision 4)'
       seeds.add(s);
     }
     expect(seeds.size).toBe(64);
-    const c = V.assemble[0];
-    const { request } = assembleImgvidRequest({ registryJson: raw, registrationHash: c.registration_hash, workUnits: c.work_units, taskId: c.task_id, input: { prompt: 'p', guidance: 5 } });
-    expect(request.negativePrompt).toBe('');
-    expect(imgvidRequestJson(request)).toContain(`"seed":${request.seed}`);
+  });
+});
+
+describe('order input (wire#69 §4.2)', () => {
+  const ok = { prompt: 'a cat', negativePrompt: '', seed: 42n, guidanceMilli: 7500 };
+  it('writes compact JSON with sorted members and seed as a decimal string, and reads it back', () => {
+    const json = imgvidOrderInputJson(ok);
+    expect(json).toBe('{"guidance_milli":7500,"negative_prompt":"","prompt":"a cat","seed":"42"}');
+    expect(parseImgvidOrderInput(new TextEncoder().encode(json))).toEqual({ ok: true, input: ok });
+    const big = { ...ok, prompt: '猫 \u2028 "q"', seed: (1n << 63n) - 1n };
+    expect(parseImgvidOrderInput(new TextEncoder().encode(imgvidOrderInputJson(big)))).toEqual({ ok: true, input: big });
+  });
+
+  it('refuses an input a reader would refuse', () => {
+    const reason = (i: ImgvidOrderInput) => { try { imgvidOrderInputJson(i); return undefined; } catch (e) { return (e as { details: { reason: string } }).details.reason; } };
+    expect(reason({ ...ok, prompt: '' })).toBe('prompt_empty');
+    expect(reason({ ...ok, prompt: 'a\ud800' })).toBe('invalid_utf8');
+    expect(reason({ ...ok, seed: 1n << 63n })).toBe('seed_range');
+    expect(reason({ ...ok, seed: -1n })).toBe('seed_range');
+    expect(reason({ ...ok, guidanceMilli: 20001 })).toBe('guidance_range');
+    expect(reason({ ...ok, guidanceMilli: 7500.5 })).toBe('wrong_type');
+  });
+});
+
+/**
+ * Anchor: TrueOpen/wire#69 (0131851) testdata/v1/task/anchor_diffusion_v1.json, copied to
+ * test/fixtures/vectors/wire69_anchor_diffusion_v1.json until a wire release carries it.
+ */
+describe('wire#69 diffusion vectors', () => {
+  const W = JSON.parse(readFileSync('test/fixtures/vectors/wire69_anchor_diffusion_v1.json', 'utf8'));
+  const reg69 = JSON.parse(W.registry_file_utf8);
+  const inputBytes = (c: { input_hex: string }) => fromHex(c.input_hex);
+
+  it('reproduces the registry hash and model ids (raw U+2028 included)', () => {
+    expect(toHex(sha256(new TextEncoder().encode(W.registry_file_utf8)))).toBe(W.registry_sha256_hex);
+    for (const c of W.model_ids) expect(imgvidModelId(c.env_class_id, reg69.models[c.entry]), c.entry).toBe(c.model_id_hex);
+  });
+
+  it('applies the input rules in the contract order', () => {
+    expect(W.input_cases.length).toBe(25);
+    for (const c of W.input_cases) {
+      const r = parseImgvidOrderInput(inputBytes(c));
+      expect(r.ok ? 'valid' : r.reason, c.name).toBe(c.valid ? 'valid' : c.reason);
+      expect(toHex(sha256(inputBytes(c)))).toBe(c.input_hash_hex);
+    }
+    // The SDK's own encoding of a valid input is the compact case byte for byte.
+    const compact = W.input_cases.find((c: { name: string }) => c.name === 'valid_compact');
+    const r = parseImgvidOrderInput(inputBytes(compact));
+    expect(r.ok && imgvidOrderInputJson(r.input)).toBe(new TextDecoder().decode(inputBytes(compact)));
+  });
+
+  it('builds every full request, and refuses the cases with none', () => {
+    for (const c of W.request_cases) {
+      const ic = W.input_cases.find((x: { name: string }) => x.name === c.input_case);
+      const r = parseImgvidOrderInput(inputBytes(ic));
+      if (!r.ok) throw new Error(c.name);
+      const taskType = (c.task_type === 'VIDEO_GENERATION' ? 7 : 5) as ImgvidTaskType;
+      const build = () => assembleImgvidRequest({
+        registryJson: reg69, registrationHash: c.registration_hash_hex, taskType, workUnits: c.max_output_tokens, taskId: c.task_id_hex, input: r.input,
+      });
+      if (c.request_json === null) {
+        expect(build, c.name).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_SPEC_NOT_OPEN' }));
+      } else {
+        expect(imgvidRequestJson(build().request), c.name).toBe(c.request_json);
+      }
+    }
+  });
+
+  it('maps the sample positions to steps and recomputes the file paths', () => {
+    for (const c of W.sample_cases) expect(imgvidSampleSteps(c.sample_beacon_hex, c.task_id_hex, c.steps), c.name).toEqual(c.sampled_steps);
+    for (const c of W.file_path_cases) {
+      const leaf = imgvidLeafHash(IMGVID_LEAF.FILE, c.task_id_hex, 0, sha256(fromHex(c.file_hex)));
+      expect(toHex(leaf), c.name).toBe(c.file_leaf_hash_hex);
+      expect(imgvidLeafCount(c.steps, c.calls_per_step)).toBe(c.leaf_count);
+      expect(imgvidLeafPosition(IMGVID_LEAF.FILE, 0, c.steps, c.calls_per_step)).toBe(c.file_leaf_index);
+      const root = imgvidRootFromPath(leaf, c.file_leaf_index, c.leaf_count, (c.output_file_path_hex as string[]).map(fromHex));
+      expect(root && toHex(root), c.name).toBe(c.anchor_root_hex);
+    }
   });
 });

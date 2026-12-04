@@ -98,25 +98,28 @@ _alt = json.loads(json.dumps(raw["models"]["sdxl"]))
 _alt["calls_per_step"] += 1
 v["model_id_changed"] = dict(name="sdxl", entry=_alt, model_id=registry.h([raw["env_class_id"], _alt]))
 
-# Request assembly (ADR-0046 decision 4, docs as of this commit): model = the entry whose model id is the
-# profile's registration_hash, sizes and steps = the spec whose work_units is the order's W, request_id = the
-# task id as 64 lowercase hex, negative_prompt "" when absent. The result passes check_request.
+# Request assembly (ADR-0046 decision 4; wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §4.3; docs as of this
+# commit): model = the entry whose model id is the profile's registration_hash, sizes and steps = the spec whose
+# work_units is the order's W and whose frames match the task type (null for IMAGE_GENERATION = 5, not null for
+# VIDEO_GENERATION = 7), request_id = the task id as 64 lowercase hex, guidance = guidance_milli / 1000. The
+# result passes check_request; request_json is checker canonical JSON (the request's form is free).
 v["assemble"] = []
 for i, (name, sec) in enumerate(raw["models"].items()):
     for s in sec["specs"]:
         if not isinstance(s.get("work_units"), int):
             continue
         task_id = hashlib.sha256(f"task-{name}-{s['work_units']}".encode()).hexdigest()
-        inp = dict(prompt="a red fox in snow", negative_prompt=None if i % 2 else "blurry", seed=str((1 << 63) - 1 - i),
-                   guidance=5.0)
-        out = dict(request_id=task_id, model=name, prompt=inp["prompt"], negative_prompt=inp["negative_prompt"] or "",
+        inp = dict(prompt="a red fox in snow", negative_prompt="" if i % 2 else "blurry", seed=str((1 << 63) - 1 - i),
+                   guidance_milli=[5000, 7500, 1001, 20000][i % 4])
+        out = dict(request_id=task_id, model=name, prompt=inp["prompt"], negative_prompt=inp["negative_prompt"],
                    seed=int(inp["seed"]), steps=s["steps"], width=s["width"], height=s["height"],
-                   frames=s.get("frames"), guidance=inp["guidance"])
+                   frames=s.get("frames"), guidance=inp["guidance_milli"] / 1000)
         assert registry.check_request(reg, out) == [], (name, s)
         v["assemble"].append(dict(registration_hash=raw["model_ids"][name], work_units=s["work_units"],
+                                  task_type=5 if s.get("frames") is None else 7,
                                   task_id="0x" + task_id.upper(), input=inp,
                                   request=dict(out, seed=str(out["seed"])),
-                                  request_json=json.dumps(out, separators=(",", ":"), ensure_ascii=False)))
+                                  request_json=registry.canon(out).decode()))
 
 
 # Request checks.

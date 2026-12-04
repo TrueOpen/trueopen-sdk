@@ -22,5 +22,8 @@ export {
   randomImgvidSeed,
   assembleImgvidRequest,
   imgvidRequestJson,
+  IMGVID_TASK_TYPE,
 } from './assemble';
-export type { ImgvidRegisteredModel, ImgvidOrderInput } from './assemble';
+export type { ImgvidRegisteredModel, ImgvidTaskType } from './assemble';
+export { parseImgvidOrderInput, imgvidOrderInputJson } from './order-input';
+export type { ImgvidOrderInput, ImgvidOrderInputRejection } from './order-input';

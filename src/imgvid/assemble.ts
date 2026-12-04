@@ -2,21 +2,30 @@ import { randomBytes } from '@noble/hashes/utils';
 import { sha256 } from '../codec/hash';
 import { TrueOpenError } from '../errors/errors';
 import { toHex } from '../util/bytes';
+import { imgvidOrderInputJson } from './order-input';
+import type { ImgvidOrderInput } from './order-input';
 import { checkImgvidRequest, imgvidRegistryFromJson } from './request';
 import type { ImgvidModel, ImgvidRegistry, ImgvidRequest, ImgvidSpec } from './request';
 
 /**
- * Assembling the full image/video request from the order and chain facts (ADR-0046 decision 4,
- * imgvid-check delivery doc §2.2 as of 561e903). The order's input carries only prompt,
- * negative_prompt, seed and guidance; the rest follows from the chain:
+ * Assembling the full image/video request from the order and chain facts (ADR-0046 decision 4;
+ * TrueOpen/wire#69 docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md §3, §4.3; imgvid-check delivery doc
+ * §2.2 as of bdba836). The order's input carries only prompt, negative_prompt, seed and
+ * guidance_milli; the rest follows from the chain:
  *
  * - model: the registry entry whose model id equals the profile's `registration_hash`, where
  *   model id = SHA256(canon([env_class_id, entry])) and canon is the reference's
  *   `json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False)`;
  * - width, height, frames, steps: the spec of that entry whose `work_units` equals the order's W
- *   (its max_output_tokens); W is unique within an entry;
- * - request_id: the task id as 64 lowercase hex characters, without 0x.
+ *   (its max_output_tokens), W being unique within an entry; the spec must match the task type
+ *   (frames null for IMAGE_GENERATION, not null for VIDEO_GENERATION);
+ * - request_id: the task id as 64 lowercase hex characters, without 0x;
+ * - guidance: guidance_milli / 1000.
  */
+
+/** shared.v1.TaskType values of image and video generation (VIDEO_GENERATION is wire#69's). */
+export const IMGVID_TASK_TYPE = { IMAGE_GENERATION: 5, VIDEO_GENERATION: 7 } as const;
+export type ImgvidTaskType = (typeof IMGVID_TASK_TYPE)[keyof typeof IMGVID_TASK_TYPE];
 
 function invalid(code: string, message: string): TrueOpenError {
   return new TrueOpenError('SDK_LOCAL', code, message);
@@ -89,15 +98,25 @@ export function imgvidModelForRegistration(registryJson: unknown, registrationHa
   return { registry, name, model: registry.models[name]!, modelId: want };
 }
 
-/** The spec of a model whose work units equal the order's W. */
-export function imgvidSpecForWorkUnits(model: ImgvidModel, workUnits: number | bigint): ImgvidSpec {
+/**
+ * The spec of a model whose work units equal the order's W and which matches the task type (frames
+ * null for an image, not null for a video). None: SDK_LOCAL_IMGVID_SPEC_NOT_OPEN, the task has no
+ * request.
+ */
+export function imgvidSpecForWorkUnits(model: ImgvidModel, workUnits: number | bigint, taskType: ImgvidTaskType): ImgvidSpec {
   const w = typeof workUnits === 'bigint' ? workUnits : BigInt(workUnits);
   const hits = model.specs.filter((s) => s.workUnits !== undefined && BigInt(s.workUnits) === w);
   if (hits.length !== 1) {
     throw invalid('SDK_LOCAL_IMGVID_SPEC_NOT_OPEN',
       hits.length === 0 ? `no open spec has work units ${w}` : `several specs have work units ${w}: W must be unique within a model`);
   }
-  return hits[0]!;
+  const spec = hits[0]!;
+  const video = taskType === IMGVID_TASK_TYPE.VIDEO_GENERATION;
+  if (taskType !== IMGVID_TASK_TYPE.IMAGE_GENERATION && !video) throw invalid('SDK_LOCAL_IMGVID_SPEC_NOT_OPEN', `task type ${taskType} is not image or video generation`);
+  if ((spec.frames !== null) !== video) {
+    throw invalid('SDK_LOCAL_IMGVID_SPEC_NOT_OPEN', `the spec with work units ${w} is ${spec.frames === null ? 'an image' : 'a video'} spec, not for task type ${taskType}`);
+  }
+  return spec;
 }
 
 /** request_id from a task id: its 64 lowercase hex characters, without 0x. */
@@ -115,43 +134,36 @@ export function randomImgvidSeed(): bigint {
   return v & ((1n << SEED_BITS) - 1n);
 }
 
-/** What the order's input carries (ADR-0046 decision 4); the rest of the request follows from the chain. */
-export interface ImgvidOrderInput {
-  readonly prompt: string;
-  /** Absent or null: an empty string, which the reference treats the same. */
-  readonly negativePrompt?: string | null;
-  /** In [0, 2^63). Absent: drawn at random (randomImgvidSeed) before signing. */
-  readonly seed?: bigint;
-  readonly guidance: number;
-}
-
 /**
- * The full request handed to the Worker and the verifiers: the order input completed from the
- * profile's registration (the entry whose model id is `registrationHash`), the spec whose W is the
- * order's max_output_tokens, and the task id. Refused when the result is outside the registration
- * (SDK_LOCAL_IMGVID_REQUEST_INVALID, `details.errors`). Pass the same seed when re-signing the same
- * order: a request assembled without one draws a new seed.
+ * The full request handed to the step checker by the SDK, the Builders, the Worker and every panel
+ * member: the order's input (as parseImgvidOrderInput reads it) completed from the profile's
+ * registration (the entry whose model id is `registrationHash`), the spec whose W is the order's
+ * max_output_tokens and which matches its task type, and the task id. An input a reader would
+ * refuse is SDK_LOCAL_IMGVID_INPUT_INVALID; a result outside the registration is
+ * SDK_LOCAL_IMGVID_REQUEST_INVALID (`details.errors`).
  */
 export function assembleImgvidRequest(p: {
   readonly registryJson: unknown;
   readonly registrationHash: string;
+  readonly taskType: ImgvidTaskType;
   readonly workUnits: number | bigint;
   readonly taskId: string;
   readonly input: ImgvidOrderInput;
 }): { readonly request: ImgvidRequest; readonly model: ImgvidRegisteredModel } {
+  imgvidOrderInputJson(p.input); // the input rules
   const model = imgvidModelForRegistration(p.registryJson, p.registrationHash);
-  const spec = imgvidSpecForWorkUnits(model.model, p.workUnits);
+  const spec = imgvidSpecForWorkUnits(model.model, p.workUnits, p.taskType);
   const request: ImgvidRequest = {
     requestId: imgvidRequestId(p.taskId),
     model: model.name,
     prompt: p.input.prompt,
-    negativePrompt: p.input.negativePrompt ?? '',
-    seed: p.input.seed ?? randomImgvidSeed(),
+    negativePrompt: p.input.negativePrompt,
+    seed: p.input.seed,
     steps: spec.steps,
     width: spec.width,
     height: spec.height,
     frames: spec.frames,
-    guidance: p.input.guidance,
+    guidance: p.input.guidanceMilli / 1000,
   };
   const errors = checkImgvidRequest(model.registry, request);
   if (errors.length > 0) {
@@ -161,24 +173,25 @@ export function assembleImgvidRequest(p: {
 }
 
 /**
- * The full request as the reference's JSON (what a Worker or verifier hands to `ivc`): snake_case
- * keys, seed as a JSON integer written exactly (`check_request` refuses a string) and guidance as a
- * float, byte for byte what the reference's `json.dumps(separators=(",", ":"))` writes. The
- * order's own input encoding (seed as a decimal string) is wire's, not this.
+ * The full request as JSON for `ivc`: snake_case keys, seed as a JSON integer written exactly
+ * (`check_request` refuses a string). The request is never hashed, so its form is free; this writes
+ * checker canonical JSON (sorted keys, guidance as a float: 5 as 5.0), as the wire#69 vectors do.
+ * The order's own input (seed as a decimal string) is imgvidOrderInputJson.
  */
 export function imgvidRequestJson(req: ImgvidRequest): string {
+  const g = req.guidance;
   const fields: [string, string][] = [
-    ['request_id', JSON.stringify(req.requestId)],
+    ['frames', JSON.stringify(req.frames)],
+    // Shortest round trip, as in Python; no exponent form for guidance in (1, 20].
+    ['guidance', Number.isInteger(g) ? `${g}.0` : JSON.stringify(g)],
+    ['height', String(req.height)],
     ['model', JSON.stringify(req.model)],
-    ['prompt', JSON.stringify(req.prompt)],
     ['negative_prompt', JSON.stringify(req.negativePrompt)],
+    ['prompt', JSON.stringify(req.prompt)],
+    ['request_id', JSON.stringify(req.requestId)],
     ['seed', req.seed.toString()],
     ['steps', String(req.steps)],
     ['width', String(req.width)],
-    ['height', String(req.height)],
-    ['frames', JSON.stringify(req.frames)],
-    // A float, as the reference writes it: 5 as 5.0 (shortest round-trip otherwise, as in Python).
-    ['guidance', Number.isInteger(req.guidance) ? `${req.guidance}.0` : JSON.stringify(req.guidance)],
   ];
   return `{${fields.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join(',')}}`;
 }

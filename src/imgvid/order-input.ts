@@ -1,0 +1,260 @@
+import { TrueOpenError } from '../errors/errors';
+import { isWellFormedUtf16 } from './request';
+
+/**
+ * The order input of an image/video task (TrueOpen/wire#69, docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md
+ * §4.2): one UTF-8 JSON object with exactly four members,
+ *
+ *   prompt          string, not empty
+ *   negative_prompt string, may be empty, never omitted or null
+ *   seed            string, a decimal integer in [0, 2^63), digits only, no leading zero but "0"
+ *   guidance_milli  integer, guidance x 1000, in (1000, 20000]
+ *
+ * input_hash is the SHA-256 of the exact bytes. A reader parses them, never re-encodes them, and
+ * refuses them for the first rule they break, in the contract's order.
+ */
+
+/** What the order's input carries; the rest of the request follows from the chain. */
+export interface ImgvidOrderInput {
+  readonly prompt: string;
+  readonly negativePrompt: string;
+  /** In [0, 2^63). */
+  readonly seed: bigint;
+  /** guidance x 1000, an integer in (1000, 20000]. */
+  readonly guidanceMilli: number;
+}
+
+/** The input rules, in the order a reader applies them. */
+export type ImgvidOrderInputRejection =
+  | 'invalid_utf8'
+  | 'not_json'
+  | 'not_object'
+  | 'duplicate_key'
+  | 'unknown_key'
+  | 'missing_key'
+  | 'wrong_type'
+  | 'prompt_empty'
+  | 'seed_format'
+  | 'seed_range'
+  | 'guidance_range';
+
+const SEED_LIMIT = 1n << 63n;
+const KEYS = ['prompt', 'negative_prompt', 'seed', 'guidance_milli'] as const;
+
+class NotJson extends Error {}
+
+const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
+
+/** A JSON string with escapes decoded; `wellFormed` is false when an escape is an unpaired surrogate. */
+interface JStr {
+  readonly kind: 'string';
+  readonly text: string;
+  readonly wellFormed: boolean;
+}
+/** A JSON number, kept as its source text. */
+interface JNum {
+  readonly kind: 'number';
+  readonly text: string;
+}
+interface JObj {
+  readonly kind: 'object';
+  readonly members: readonly (readonly [string, JValue])[];
+}
+type JValue = JStr | JNum | JObj | { readonly kind: 'other' };
+
+/**
+ * RFC 8259 over a decoded string: whitespace is space, tab, LF and CR only (so a byte order mark is
+ * not), member names keep their order and duplicates, numbers keep their text.
+ */
+class Parser {
+  pos = 0;
+  constructor(private readonly s: string) {}
+
+  space(): void {
+    while (this.pos < this.s.length && ' \t\n\r'.includes(this.s[this.pos]!)) this.pos++;
+  }
+
+  value(): JValue {
+    this.space();
+    const c = this.s[this.pos];
+    if (c === '{') {
+      this.pos++;
+      const members: (readonly [string, JValue])[] = [];
+      this.space();
+      if (this.s[this.pos] === '}') {
+        this.pos++;
+        return { kind: 'object', members };
+      }
+      for (;;) {
+        this.space();
+        if (this.s[this.pos] !== '"') throw new NotJson();
+        const name = this.str();
+        this.space();
+        if (this.s[this.pos] !== ':') throw new NotJson();
+        this.pos++;
+        // A name with an unpaired surrogate is none of the four keys; the leading lone surrogate keeps
+        // it apart from every decoded well-formed name.
+        members.push([name.wellFormed ? name.text : `\ud800${name.text}`, this.value()]);
+        this.space();
+        const d = this.s[this.pos++];
+        if (d === '}') return { kind: 'object', members };
+        if (d !== ',') throw new NotJson();
+      }
+    }
+    if (c === '[') {
+      this.pos++;
+      this.space();
+      if (this.s[this.pos] === ']') {
+        this.pos++;
+        return { kind: 'other' };
+      }
+      for (;;) {
+        this.value();
+        this.space();
+        const d = this.s[this.pos++];
+        if (d === ']') return { kind: 'other' };
+        if (d !== ',') throw new NotJson();
+      }
+    }
+    if (c === '"') return this.str();
+    if (c === '-' || (c !== undefined && c >= '0' && c <= '9')) return this.number();
+    for (const lit of ['true', 'false', 'null']) {
+      if (this.s.startsWith(lit, this.pos)) {
+        this.pos += lit.length;
+        return { kind: 'other' };
+      }
+    }
+    throw new NotJson();
+  }
+
+  private hex4(at: number): number | undefined {
+    const h = this.s.slice(at, at + 4);
+    return /^[0-9a-fA-F]{4}$/.test(h) ? parseInt(h, 16) : undefined;
+  }
+
+  private str(): JStr {
+    this.pos++;
+    let out = '';
+    let wellFormed = true;
+    for (;;) {
+      if (this.pos >= this.s.length) throw new NotJson();
+      const c = this.s.charCodeAt(this.pos);
+      if (c === 0x22) {
+        this.pos++;
+        return { kind: 'string', text: out, wellFormed };
+      }
+      if (c < 0x20) throw new NotJson();
+      if (c !== 0x5c) {
+        out += this.s[this.pos++];
+        continue;
+      }
+      const e = this.s[this.pos + 1];
+      const short: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+      if (e !== undefined && short[e] !== undefined) {
+        out += short[e];
+        this.pos += 2;
+        continue;
+      }
+      if (e !== 'u') throw new NotJson();
+      const unit = this.hex4(this.pos + 2);
+      if (unit === undefined) throw new NotJson();
+      this.pos += 6;
+      if (unit >= 0xd800 && unit <= 0xdbff) {
+        const low = this.s.startsWith('\\u', this.pos) ? this.hex4(this.pos + 2) : undefined;
+        if (low !== undefined && low >= 0xdc00 && low <= 0xdfff) {
+          out += String.fromCharCode(unit, low);
+          this.pos += 6;
+        } else {
+          wellFormed = false;
+        }
+      } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+        wellFormed = false;
+      } else {
+        out += String.fromCharCode(unit);
+      }
+    }
+  }
+
+  private number(): JNum {
+    NUMBER.lastIndex = this.pos;
+    const m = NUMBER.exec(this.s);
+    if (m === null) throw new NotJson();
+    // "01" leaves a digit behind, which the caller refuses as trailing data.
+    this.pos += m[0].length;
+    return { kind: 'number', text: m[0] };
+  }
+}
+
+const utf8Strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/**
+ * Reads an order input as the contract does: the four members, or the first rule the bytes break.
+ * Whitespace, member order and string escapes are free.
+ */
+export function parseImgvidOrderInput(bytes: Uint8Array):
+  | { readonly ok: true; readonly input: ImgvidOrderInput }
+  | { readonly ok: false; readonly reason: ImgvidOrderInputRejection } {
+  const no = (reason: ImgvidOrderInputRejection) => ({ ok: false, reason }) as const;
+  let text: string;
+  try {
+    text = utf8Strict.decode(bytes);
+  } catch {
+    return no('invalid_utf8');
+  }
+  const p = new Parser(text);
+  let v: JValue;
+  try {
+    v = p.value();
+    p.space();
+    if (p.pos !== text.length) throw new NotJson();
+  } catch (e) {
+    if (e instanceof NotJson) return no('not_json');
+    throw e;
+  }
+  if (v.kind !== 'object') return no('not_object');
+  const members = new Map<string, JValue>();
+  for (const [name, value] of v.members) {
+    if (members.has(name)) return no('duplicate_key');
+    members.set(name, value);
+  }
+  for (const name of members.keys()) if (!(KEYS as readonly string[]).includes(name)) return no('unknown_key');
+  for (const k of KEYS) if (!members.has(k)) return no('missing_key');
+  const strs = KEYS.slice(0, 3).map((k) => members.get(k)!);
+  const g = members.get('guidance_milli')!;
+  if (strs.some((s) => s.kind !== 'string') || g.kind !== 'number' || /[.eE]/.test(g.text)) return no('wrong_type');
+  const [prompt, negative, seed] = strs as JStr[];
+  if (!prompt!.wellFormed || !negative!.wellFormed || !seed!.wellFormed) return no('invalid_utf8');
+  if (prompt!.text === '') return no('prompt_empty');
+  if (!/^(?:0|[1-9][0-9]*)$/.test(seed!.text)) return no('seed_format');
+  const seedValue = BigInt(seed!.text);
+  if (seedValue >= SEED_LIMIT) return no('seed_range');
+  const gm = BigInt(g.text);
+  if (gm <= 1000n || gm > 20000n) return no('guidance_range');
+  return { ok: true, input: { prompt: prompt!.text, negativePrompt: negative!.text, seed: seedValue, guidanceMilli: Number(gm) } };
+}
+
+/** The first rule a complete input breaks, or undefined. */
+function inputRejection(i: ImgvidOrderInput): ImgvidOrderInputRejection | undefined {
+  if (typeof i.prompt !== 'string' || typeof i.negativePrompt !== 'string' || typeof i.seed !== 'bigint' || !Number.isSafeInteger(i.guidanceMilli)) {
+    return 'wrong_type';
+  }
+  if (!isWellFormedUtf16(i.prompt) || !isWellFormedUtf16(i.negativePrompt)) return 'invalid_utf8';
+  if (i.prompt === '') return 'prompt_empty';
+  if (i.seed < 0n || i.seed >= SEED_LIMIT) return 'seed_range';
+  if (i.guidanceMilli <= 1000 || i.guidanceMilli > 20000) return 'guidance_range';
+  return undefined;
+}
+
+/**
+ * The order input's bytes for a complete input: compact JSON, members in sorted order, seed as a
+ * decimal string. Throws SDK_LOCAL_IMGVID_INPUT_INVALID (`details.reason`, the contract's rule
+ * name) for an input a reader would refuse. Draw the seed once, before signing (randomImgvidSeed),
+ * and keep these bytes: input_hash is their SHA-256.
+ */
+export function imgvidOrderInputJson(input: ImgvidOrderInput): string {
+  const reason = inputRejection(input);
+  if (reason !== undefined) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', `image/video order input: ${reason}`, { details: { reason } });
+  }
+  return `{"guidance_milli":${input.guidanceMilli},"negative_prompt":${JSON.stringify(input.negativePrompt)},"prompt":${JSON.stringify(input.prompt)},"seed":"${input.seed}"}`;
+}

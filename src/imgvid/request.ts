@@ -76,6 +76,7 @@ function int(o: Record<string, unknown>, key: string, where: string): number {
 export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
   if (typeof json !== 'object' || json === null) throw malformed('not an object');
   const r = json as Record<string, unknown>;
+  if (r['format'] !== 'ivc-registry-1') throw malformed(`format ${JSON.stringify(r['format'])} is not ivc-registry-1`);
   const envClassId = r['env_class_id'];
   if (typeof envClassId !== 'string' || !/^[0-9a-f]{64}$/.test(envClassId)) throw malformed('env_class_id is not 64 lowercase hex');
   const modelsRaw = r['models'];
@@ -128,14 +129,35 @@ export function findImgvidSpec(reg: ImgvidRegistry, req: Pick<ImgvidRequest, 'mo
   return m.specs.find((s) => s.width === req.width && s.height === req.height && s.frames === (req.frames ?? null) && s.steps === req.steps);
 }
 
+/** Whether a string is well-formed UTF-16 (no lone surrogate), so its UTF-8 bytes are defined. */
+export function isWellFormedUtf16(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const d = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (d < 0xdc00 || d > 0xdfff) return false;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const isInt = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x);
+
 /**
  * Reasons the request is outside the registration, in the reference's order and wording (an empty
- * list: registered). request_id length counts Unicode code points, as Python's len() does.
+ * list: registered). Width, height, steps and frames must be integers (booleans and fractions are
+ * refused, as the reference refuses them). request_id length counts Unicode code points, as
+ * Python's len() does; a request_id with a lone surrogate is refused as well, since its UTF-8 bytes
+ * (which enter every leaf) are not defined (Python cannot encode it).
  */
 export function checkImgvidRequest(reg: ImgvidRegistry, req: ImgvidRequest): string[] {
   if (reg.models[req.model] === undefined) return [`model ${req.model} not registered`];
   const errs: string[] = [];
-  if (findImgvidSpec(reg, req) === undefined) errs.push('size/frames/steps not registered');
+  const dimsOk = isInt(req.width) && isInt(req.height) && isInt(req.steps) && (req.frames === null || req.frames === undefined || isInt(req.frames));
+  if (!dimsOk || findImgvidSpec(reg, req) === undefined) errs.push('size/frames/steps not registered');
   const g = req.guidance;
   if (typeof g !== 'number' || !Number.isFinite(g) || !(g > 1 && g <= 20)) {
     errs.push('guidance must be in (1, 20]: at <= 1 the pipeline drops CFG and the call layout changes');
@@ -145,6 +167,7 @@ export function checkImgvidRequest(reg: ImgvidRegistry, req: ImgvidRequest): str
   if (req.negativePrompt !== null && typeof req.negativePrompt !== 'string') errs.push('negative_prompt must be a string or null');
   const ridLength = typeof req.requestId === 'string' ? [...req.requestId].length : 0;
   if (typeof req.requestId !== 'string' || ridLength < 1 || ridLength > 128) errs.push('request_id must be a string of 1..128 characters');
+  else if (!isWellFormedUtf16(req.requestId)) errs.push('request_id must be well-formed Unicode (no lone surrogate)');
   return errs;
 }
 

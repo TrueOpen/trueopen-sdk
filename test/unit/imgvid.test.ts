@@ -88,6 +88,8 @@ describe('image/video request checks (registry.check_request)', () => {
     expect(reg.models['wan1.3b']).toMatchObject({ kind: 'video', callsPerStep: 2, modelId: V.registry.model_ids['wan1.3b'] });
     expect(reg.models['sdxl']!.specs[0]).toEqual({ width: 1024, height: 1024, frames: null, steps: 30, batchCap: 4, workUnits: 420 });
     expect(() => imgvidRegistryFromJson({ ...V.registry, env_class_id: 'xyz' })).toThrow(/env_class_id/);
+    // A future format is refused rather than half-read, as registry.load refuses it.
+    expect(() => imgvidRegistryFromJson({ ...V.registry, format: 'ivc-registry-2' })).toThrow(/format/);
   });
 
   it('returns the reference errors for every case', () => {
@@ -104,6 +106,19 @@ describe('image/video request checks (registry.check_request)', () => {
     }));
     const ok = V.check_request.find((c: { name: string }) => c.name === 'valid_sdxl');
     expect(() => assertImgvidRequest(reg, requestOf(ok.request))).not.toThrow();
+  });
+});
+
+describe('request ids that are not well-formed Unicode', () => {
+  const base = requestOf(V.check_request.find((c: { name: string }) => c.name === 'valid_sdxl').request);
+  it('are refused: their UTF-8 bytes are not defined (TextEncoder would substitute U+FFFD)', () => {
+    for (const rid of ['a\ud800', '\udc00b', 'x\ud800\ud800']) {
+      expect(checkImgvidRequest(reg, { ...base, requestId: rid })).toEqual(['request_id must be well-formed Unicode (no lone surrogate)']);
+      expect(() => imgvidLeafHash(IMGVID_LEAF.FILE, rid, 0, new Uint8Array(32))).toThrow(RangeError);
+      expect(() => imgvidSampleSteps('00'.repeat(32), rid, 30)).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_REQUEST_INVALID' }));
+    }
+    // A proper pair (an astral character) is fine.
+    expect(checkImgvidRequest(reg, { ...base, requestId: 'img-\ud83d\ude00' })).toEqual([]);
   });
 });
 

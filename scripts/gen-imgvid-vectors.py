@@ -84,7 +84,7 @@ for name, sec in reg["models"].items():
                                 frames_position=merkle.position(merkle.FRAMES, 0, s["steps"], cps)))
 
 # The registry subset the SDK reads.
-v["registry"] = dict(env_class_id=reg["env_class_id"], model_ids=reg["model_ids"],
+v["registry"] = dict(format=reg["format"], env_class_id=reg["env_class_id"], model_ids=reg["model_ids"],
                      models={k: dict(kind=m["kind"], calls_per_step=m["calls_per_step"], specs=m["specs"])
                              for k, m in reg["models"].items()})
 
@@ -120,11 +120,16 @@ cases = [
     ("request_id_empty", req(request_id="")),
     ("request_id_129_code_points", req(request_id="a" * 129)),
     ("several_errors", req(guidance=0.5, prompt="", seed=-5)),
+    ("width_fraction", req(width=1024.5)),
+    ("steps_boolean", req(steps=True)),
+    ("frames_boolean_on_video", req(model="wan1.3b", width=832, height=480, frames=True, steps=30)),
+    ("guidance_boolean", req(guidance=True)),
+    ("seed_boolean", req(seed=True)),
 ]
 v["check_request"] = []
 for name, r in cases:
     out = dict(r)
-    if isinstance(out["seed"], int):
+    if isinstance(out["seed"], int) and not isinstance(out["seed"], bool):
         out["seed"] = str(out["seed"])
     v["check_request"].append(dict(name=name, request=out, errors=registry.check_request(reg, r)))
 

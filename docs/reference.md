@@ -1207,8 +1207,13 @@ reference and checked against vectors generated from it (`test/fixtures/vectors/
 - **Request check** (`registry.check_request`). The model must be registered, and (width, height,
   frames, steps) must be one of its specs; guidance in (1, 20]; seed an integer in [0, 2^63)
   (a `bigint`); prompt non-empty; negative_prompt a string or null; request_id 1..128 characters.
+  Width, height, steps and frames must be integers (a fraction or a boolean does not match a spec).
   The errors are the reference's, in its order. request_id length counts Unicode code points, as
-  Python's `len()` does; the commitment hashes its UTF-8 bytes.
+  Python's `len()` does; the commitment hashes its UTF-8 bytes. A request_id that is not
+  well-formed UTF-16 (a lone surrogate) is refused as well (`request_id must be well-formed
+  Unicode`), since `TextEncoder` would substitute U+FFFD where the reference cannot encode it at
+  all; the leaf hash and the sampling refuse it too. `imgvidRegistryFromJson` refuses a registry
+  whose `format` is not `ivc-registry-1`.
 - **Work units W.** Each open spec carries `work_units` (batch-1 time on the registered GPU from
   generation to the encoded file, 1 W = 10 ms). Under ADR-0046 (proposed) the order's
   `max_output_tokens` is W and the receipt's output count must equal it. `imgvidWorkUnits` returns it

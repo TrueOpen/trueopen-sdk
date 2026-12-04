@@ -9,7 +9,7 @@ export {
   imgvidLeafPosition,
 } from './merkle';
 export type { ImgvidLeafType } from './merkle';
-export { imgvidRegistryFromJson, findImgvidSpec, checkImgvidRequest, assertImgvidRequest, imgvidWorkUnits } from './request';
+export { imgvidRegistryFromJson, findImgvidSpec, checkImgvidRequest, assertImgvidRequest, imgvidWorkUnits, isWellFormedUtf16 } from './request';
 export type { ImgvidRegistry, ImgvidModel, ImgvidSpec, ImgvidRequest } from './request';
 export { imgvidFileProofFromJson, checkImgvidDeliveredFile, verifyImgvidDeliveredFile } from './delivered-file';
 export type { ImgvidFileProof, ImgvidFileReceipt } from './delivered-file';

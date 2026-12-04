@@ -9,14 +9,16 @@
   - the request check against the model registration (`imgvidRegistryFromJson`,
     `checkImgvidRequest`, `assertImgvidRequest` → `SDK_LOCAL_IMGVID_REQUEST_INVALID`), and each
     spec's work units W (`imgvidWorkUnits`, `SDK_LOCAL_IMGVID_SPEC_NOT_OPEN`), which ADR-0046
-    (proposed) puts in the order's `max_output_tokens`;
+    (proposed) puts in the order's `max_output_tokens`. As the reference does, width, height, steps
+    and frames must be integers and the registry `format` must be `ivc-registry-1`; a request_id
+    with a lone surrogate is refused too (its UTF-8 bytes are not defined);
   - the typed Merkle commitment (`imgvidLeafHash`, `imgvidRoot`, `imgvidAuditPath`,
     `imgvidRootFromPath`, `imgvidLeafCount`, `imgvidLeafPosition`);
   - the delivered-file check against the root on chain (`checkImgvidDeliveredFile`,
     `verifyImgvidDeliveredFile` → `DATA_IMGVID_FILE_MISMATCH` / `DATA_IMGVID_RECEIPT_MISMATCH`);
   - the audit's sampled steps (`imgvidSampleSteps`).
 - Vectors `test/fixtures/vectors/imgvid_v1.json` are generated from the reference's own functions
-  by `scripts/gen-imgvid-vectors.py` (imgvid-check `094b745`) and reproduce byte for byte.
+  by `scripts/gen-imgvid-vectors.py` (imgvid-check `acb0e87`) and reproduce byte for byte.
 - Not wired into `openTask` or the fetch path yet: the chain and platform contract for image/video
   orders is not in wire.
 

@@ -1,5 +1,6 @@
 import { sha256 } from '../codec/hash';
 import { concatBytes } from '../util/bytes';
+import { isWellFormedUtf16 } from './request';
 
 /**
  * The typed Merkle commitment of one image/video generation request (TrueOpen/imgvid-check
@@ -27,6 +28,8 @@ function u32be(n: number): Uint8Array {
 }
 
 export function imgvidLeafHash(type: ImgvidLeafType, requestId: string, index: number, payload: Uint8Array): Uint8Array {
+  // TextEncoder would turn a lone surrogate into U+FFFD; the reference cannot encode it at all.
+  if (!isWellFormedUtf16(requestId)) throw new RangeError('request_id is not well-formed Unicode');
   const rid = utf8.encode(requestId);
   return sha256(concatBytes(LEAF_PREFIX, new Uint8Array([type]), u32be(rid.length), rid, u32be(index), payload));
 }

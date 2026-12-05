@@ -463,9 +463,10 @@ export type VerificationParamsV1 = Message<"task.v1.VerificationParamsV1"> & {
   /**
    * Target size of the initial Verifier panel; 1..15 when panel mode is
    * enabled. Orders of anchor commitment schema version 3 are always audited
-   * by a panel, so they are admitted only while anchor_panel_size,
-   * anchor_panel_threshold and anchor_panel_vote_window_blocks pass the
-   * panel-mode checks, whatever anchor_audit_mode is.
+   * by a panel, so they are admitted only while the parameters, read in panel
+   * mode, pass every panel-mode check (these three fields, and a
+   * cleanup.task_terminal_summary_retention_blocks longer than the longest
+   * life of a panel audit), whatever anchor_audit_mode is.
    *
    * @generated from field: uint32 anchor_panel_size = 19;
    */

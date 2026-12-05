@@ -473,7 +473,8 @@ export type ModelProfileProjection = Message<"shared.v1.ModelProfileProjection">
    * video). The runtime class selects the registration rules: a diffusion
    * profile takes the fixed field values of
    * docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 2, and its manifest is
-   * hashed under TRUEOPEN_DIFFUSION_MODEL_MANIFEST_V1.
+   * hashed under TRUEOPEN_DIFFUSION_MODEL_MANIFEST_V1. A new profile version
+   * keeps the runtime class of the model's previous version.
    *
    * @generated from field: string runtime_class = 5;
    */

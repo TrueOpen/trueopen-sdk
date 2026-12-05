@@ -6,7 +6,11 @@ plugins:
       - target=ts
       - import_extension=js
 inputs:
-  # wire main @ 6edd8a6 (v0.6.3 plus isolated sessions, wire #68; see README). Only the transitive closure the SDK needs is generated,
+  # wire @ 7c56869, the head of the unmerged wire #72 (main 6edd8a6 = v0.6.3 plus isolated sessions,
+  # wire #68, plus the shielded pool; see README). nexus/v1/shield_relay.proto and its shield/v1
+  # imports (msg, params, shield) are generated for ShieldRelayClient, which needs the
+  # ShieldRelayService descriptor and the relayed Msg types; the rest of shield.v1 (query, events,
+  # genesis) is read through REST and hand-encoded, so it stays out. Only the transitive closure the SDK needs is generated,
   # which deliberately excludes cortex.v1: wire withholds that package, so its fields are not frozen
   # and generating types from it now would bake in a shape wire has already said it will break.
   # not all of wire's files. The first 13 are the import closure computed from two roots (ingress /

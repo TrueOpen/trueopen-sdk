@@ -1467,6 +1467,64 @@ exported as `hermesParser`, `qwen3CoderParser` and `qwen3ReasoningParser`.
 
 ---
 
+### 8.10 Image and video orders (wire#69)
+
+```ts
+client.imgvidRegistration(modelId, profileVersion): Promise<ImgvidRegistration>   // manifest, registry entry, open specs
+client.prepareImgvidOrder({ modelId, profileVersion, workUnits, prompt, negativePrompt?, seed?, guidanceMilli, priceBid? })
+  : Promise<ImgvidOrderParts & { registration, quote }>                            // { taskType, payload, generationParams, inputMediaType, spec, input }
+client.fetchGeneratedFile({ sessionId, taskId, builderAddress?, taskType?, ... })
+  : Promise<{ bytes, mediaType, outputHash, sizeBytes, builderAddress, receipt? }>
+imgvidOrderParts({ registered, taskType, workUnits, input }): ImgvidOrderParts    // the same without the client
+diffusionGenerationParams(workUnits: bigint): GenerationParamsV1
+ManifestSource.fetchIvcRegistry(manifest: DiffusionModelManifestV1): Promise<IvcRegistryFetchResult>
+parseDiffusionModelManifestV1(bytes), diffusionModelManifestHash(bytes), isDiffusionManifest(m)
+TASK_TYPE.IMAGE_GENERATION (5), TASK_TYPE.VIDEO_GENERATION (7), RUNTIME_CLASS_DIFFUSION
+```
+
+An image/video profile has runtime class `DIFFUSION_STEP_SAMPLE_V1`
+(`third_party/wire/docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md`).
+
+- **Manifest and registry** (§3, §8). `verifyManifestBytes` picks the manifest_hash domain from the
+  profile's runtime class on chain: `TRUEOPEN_DIFFUSION_MODEL_MANIFEST_V1` for a diffusion profile,
+  `TRUEOPEN_MODEL_MANIFEST_V4` otherwise. A diffusion manifest has the V4 sections without
+  `output_decoding`, `tool_calling` and `reasoning_parsing`, plus `ivc_registry`, whose `model_id`
+  must equal the registration_hash of the one version-3 WORKER_ANCHOR_OPENING requirement (and the
+  profile's, which `HubReader` reads as `registrationHash`). `ManifestSource.fetchIvcRegistry`
+  fetches the registry it names under the manifest's downloader obligations and 4 MiB bound
+  (`registry_uri` through the SSRF-safe fetcher or the IPFS gateway, then the mirrors with
+  `{manifest_hash}` replaced by `registry_sha256`), and accepts it only when its SHA-256 is
+  `registry_sha256` and the named entry's recomputed model id is `ivc_registry.model_id`
+  (`IVC_REGISTRY_HASH_MISMATCH`, `IVC_REGISTRY_INVALID`, `IVC_REGISTRY_UNAVAILABLE`).
+  `client.imgvidRegistration` does both (config.manifestSource) and lists the entry's open specs;
+  a text profile is `SDK_LOCAL_IMGVID_PROFILE_NOT_DIFFUSION`.
+- **Order** (§4.1–4.3). `prepareImgvidOrder` picks the spec whose W is `workUnits`; its task type
+  is IMAGE_GENERATION for an image spec and VIDEO_GENERATION for a video one, which the profile must
+  declare. It returns the order input bytes (§4.2; the seed drawn with `randomImgvidSeed` when none
+  is given, and returned in `input` for re-signing the same order), `diffusionGenerationParams(W)`
+  (max_output_tokens W, max_output_duration W × 10 ms, sampling off, temperature 0, top_p 1.0,
+  top_k 0, seed 0, no penalties, repetition 1.0, no stops) and `inputMediaType: 'application/json'`.
+  The full request that follows must pass the request check, as the dispatch Builder requires.
+  Spread the parts into `openTask`'s `order` and `inputMediaType` with your own amounts, buckets
+  and window: `price_bid`, the profile reference price and `min_order_value` are per million work
+  units, so the inference charge is `floor(W × price_bid / 1e6)` and fee rule 3 applies unchanged.
+  No input token count is signed for an image/video order (config.inputTokenCounter is skipped).
+  `quote` is the price at `priceBid` (default: the profile's reference price), in work units:
+  `inferenceFee` = floor(W × price_bid / 1e6), `verifyFee`, `orderValue` and the profile's
+  `minOrderValue`; the routing and model revenue maxima and the tx fee reserve come on top.
+- **Delivered file** (§4.4). The Worker uploads the PNG / MP4 whole; the receipt's output_hash is
+  its SHA-256, output_size_bytes its length, output_leaf_count 1, and generated_token_count W. The
+  Builder releases it only after the chain accepted the receipt. `fetchGeneratedFile` fetches it in
+  ranges and checks the SHA-256 (`DATA_OUTPUT_HASH_MISMATCH`) and, with the receipt read, the size
+  and leaf count (`DATA_OUTPUT_SIZE_MISMATCH`). The media type must be image/png or video/mp4
+  (matching `taskType` when given) and agree with the file's signature (the PNG signature, an MP4's
+  leading `ftyp` box), else `DATA_OUTPUT_MEDIA_TYPE_MISMATCH`. Without `builderAddress` it asks the
+  task's Task Builders one at a time in rank order; a Builder that fails part way is left and the
+  next resumes at the first missing byte, a file assembled from several Builders that does not
+  match is fetched again whole from one, and when none returns the file the error is
+  `DATA_OUTPUT_ALL_BUILDERS_FAILED` (retriable). There are no chunk_lengths, no Fin and no output
+  frames, so `fetchTaskOutput` and `streamOutput` do not apply to such a task.
+
 ## 9. Chain access
 
 ### 9.1 Types

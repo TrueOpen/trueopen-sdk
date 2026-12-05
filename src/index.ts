@@ -182,6 +182,7 @@ export {
   resolveTaskOrderContext,
   resolveTaskOrderContextWithBuilderSet,
   defaultGenerationParams,
+  diffusionGenerationParams,
   payloadRefFor,
 } from './order/task-order-input';
 export type {
@@ -565,6 +566,7 @@ export type {
   ManifestFetchResult,
   ManifestAttempt,
   ManifestSourceKind,
+  IvcRegistryFetchResult,
 } from './manifest/manifest-source';
 export {
   verifyManifestBytes,
@@ -578,9 +580,17 @@ export {
   DOMAIN_MODEL_REGISTRATION_DIGEST_V3,
   MAX_MANIFEST_BYTES,
   toolCallIdFormatOf,
+  parseDiffusionModelManifestV1,
+  diffusionModelManifestHash,
+  isDiffusionManifest,
+  DOMAIN_DIFFUSION_MODEL_MANIFEST_V1,
+  RUNTIME_CLASS_TEXT,
+  RUNTIME_CLASS_DIFFUSION,
 } from './manifest/model-manifest';
 export type {
   ModelManifestV4,
+  DiffusionModelManifestV1,
+  IvcRegistryRefV1,
   ProfileManifestState,
   ProjectionChainInputs,
   RegistrationCheck,

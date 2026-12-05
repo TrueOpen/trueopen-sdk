@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Added: image/video orders (wire#69, ANCHOR_DIFFUSION_STEP_SAMPLING_V1)
+
+- **Added:** diffusion profiles end to end on the client side:
+  - the diffusion manifest: `verifyManifestBytes` picks the manifest_hash domain by runtime class
+    (`TRUEOPEN_DIFFUSION_MODEL_MANIFEST_V1` for `DIFFUSION_STEP_SAMPLE_V1`);
+    `parseDiffusionModelManifestV1` reads `ivc_registry`, whose model_id must equal the evidence
+    requirement's registration_hash; `HubReader` reads the profile's anchor `registrationHash`;
+  - `ManifestSource.fetchIvcRegistry`: the step checker registry under the manifest's downloader
+    obligations, accepted only when its SHA-256 is `registry_sha256` and the entry hashes to the
+    model id;
+  - ordering: `TASK_TYPE.VIDEO_GENERATION` (7), `diffusionGenerationParams(W)`,
+    `imgvidOrderParts`, `client.imgvidRegistration` and `client.prepareImgvidOrder` (order input,
+    task type and generation params for a spec's W, and a `quote` in work units); no input token
+    count is signed for such an order, and the order-value message names work units;
+  - `client.fetchGeneratedFile`: the delivered PNG / MP4, checked by SHA-256 against the receipt,
+    with the media type checked against the task type and the file's signature; without a Builder
+    it tries the Task Builders one at a time, resuming at the first missing byte
+    (`DATA_OUTPUT_ALL_BUILDERS_FAILED` when none returns it).
+- wire is upgraded to v0.6.3, which publishes wire#69.
+
 ### Added: image/video generation checks, client side (TrueOpen/imgvid-check)
 
 - **Added:** a port of the client-side parts of imgvid-check's Python reference

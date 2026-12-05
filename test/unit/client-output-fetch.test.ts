@@ -31,6 +31,7 @@ import { createToolCallRegistry } from '../../src/toolcall/registry';
 import type { ToolCallParser } from '../../src/toolcall/types';
 import { hermesParser } from '../../src/toolcall/parsers/hermes';
 import { hash32Text } from '../../src/codec/hash32';
+import { sha256 } from '../../src/codec/hash';
 
 const CHAIN_ID = 'trueopen-localnet-1';
 const SESSION = '0xb793a05ff8441795fca46a890b906b0c81af9d8d7a4d53e82de53a1c917b9883';
@@ -105,7 +106,7 @@ function dataTransport(
   object: Uint8Array,
   chunkLengths: number[],
   log: ServeLog,
-  opts: { failOnce?: bigint; lieServed?: boolean; badOffset?: boolean; leafCount?: bigint; fin?: Record<string, unknown>; grantExpired?: boolean } = {},
+  opts: { failOnce?: bigint; lieServed?: boolean; badOffset?: boolean; leafCount?: bigint; fin?: Record<string, unknown>; grantExpired?: boolean; mediaType?: string; deadFrom?: bigint } = {},
 ): Transport {
   let failed = false;
   return createRouterTransport(({ service }) => {
@@ -114,7 +115,7 @@ function dataTransport(
         log.expiries.push(req.requestAuth?.expiryHeight ?? 0n);
         return {
           metadata: {
-            objectRef: req.objectRef, sizeBytes: BigInt(object.length), mediaType: 'text/plain; charset=utf-8',
+            objectRef: req.objectRef, sizeBytes: BigInt(object.length), mediaType: opts.mediaType ?? 'text/plain; charset=utf-8',
             chunkLengths, outputLeafCount: opts.leafCount ?? BigInt(chunkLengths.length),
             ...(opts.fin !== undefined ? { fin: opts.fin } : {}),
           },
@@ -129,6 +130,7 @@ function dataTransport(
         if (range.offset >= size) throw new ConnectError('range invalid', Code.InvalidArgument);
         log.ranges.push({ offset: range.offset, length: range.length });
         if (opts.grantExpired === true) throw new ConnectError('DATA_ACCESS_SESSION_GRANT_EXPIRED: key expired', Code.PermissionDenied);
+        if (opts.deadFrom !== undefined && range.offset >= opts.deadFrom) throw new ConnectError('builder went away', Code.Unavailable);
         if (opts.failOnce !== undefined && range.offset === opts.failOnce && !failed) {
           failed = true;
           throw new ConnectError('connection reset', Code.Unavailable);
@@ -762,5 +764,90 @@ describe('assistantTurn (sdk_详细设计 §5.2, §5.5)', () => {
   it('times out waiting for the receipt with a retriable error', async () => {
     await expect(run(makeClient(streamTransport(1), readerWithReceipt(1_000_000), profileHub()), { receiptTimeoutMs: 20 }))
       .rejects.toMatchObject({ code: 'OUTPUT_RECEIPT_TIMEOUT', retriable: true });
+  });
+});
+
+describe('fetchGeneratedFile (wire#69 §4.4: a delivered file checked by SHA-256)', () => {
+  // A stand-in PNG: the signature, then bytes. output_hash is the SHA-256 of the exact bytes.
+  const FILE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...Array.from({ length: 29 }, (_, i) => (i * 29 + 7) & 0xff)]);
+  const FILE_HASH = hash32Text(sha256(FILE));
+  const fileReceipt = (over: Partial<InferReceiptView> = {}) => ({ ...receiptFor(FILE_HASH, BigInt(FILE.length), 1n), ...over });
+  const png = (log = newLog(), o: Parameters<typeof dataTransport>[3] = {}, file = FILE) => dataTransport(file, [], log, { leafCount: 1n, mediaType: 'image/png', ...o });
+  const B1 = 'trueopen1builder0000000000000000000000000001';
+  const B2 = 'trueopen1builder0000000000000000000000000002';
+  const B3 = 'trueopen1builder0000000000000000000000000003';
+
+  function routed(transports: Record<string, Transport>) {
+    const asked: string[] = [];
+    const h = { ...hub(), getServiceDescriptor: async (a: string) => ({ endpoints: [{ endpointKind: 'SERVICE_ENDPOINT_KIND_NEXUS_GRPC', uri: `https://${a}`, tlsPubkeyHash: '' }] }) };
+    const client = new TrueOpenClient({
+      chainId: CHAIN_ID, userAddress: ethSecp256k1Address(secp256k1PublicKey(PRIV), 'trueopen'),
+      wallet: privateKeyTypedDataSigner(PRIV), chain: fakeChain, ingressTransport: png(),
+      signatureChainId: 424242n, nonce: () => new Uint8Array(32).fill(7),
+      taskReader: { ...taskReader({ receipt: fileReceipt() }), queryTaskBuilders: async () => Object.keys(transports) },
+      hub: h as never,
+      ingressTransportFactory: (uri: string) => { const a = uri.slice('https://'.length); asked.push(a); return transports[a]!; },
+    });
+    return { client, asked };
+  }
+
+  it('fetches the whole file in ranges and checks it against the accepted receipt', async () => {
+    const log = newLog();
+    const got = await makeClient(png(log), taskReader({ receipt: fileReceipt() })).fetchGeneratedFile({
+      sessionId: SESSION, taskId: TASK, builderAddress: BUILDER, maxRangeBytes: 16, taskType: 5,
+    });
+    expect(got.bytes).toEqual(FILE);
+    expect(got.outputHash).toBe(FILE_HASH);
+    expect(got.mediaType).toBe('image/png');
+    expect(got.sizeBytes).toBe(37n);
+    expect(got.receipt?.outputLeafCount).toBe(1n);
+    expect(log.ranges.map((r) => [Number(r.offset), Number(r.length)])).toEqual([[0, 16], [16, 16], [32, 5]]);
+  });
+
+  it('refuses a file whose SHA-256 is not output_hash, and a receipt of another shape', async () => {
+    const other = FILE.slice();
+    other[30] = other[30]! ^ 1;
+    const call = (t: Transport, r: InferReceiptView) => makeClient(t, taskReader({ receipt: r })).fetchGeneratedFile({ sessionId: SESSION, taskId: TASK, builderAddress: BUILDER });
+    await expect(call(png(newLog(), {}, other), fileReceipt())).rejects.toMatchObject({ code: 'DATA_OUTPUT_HASH_MISMATCH' });
+    await expect(call(png(), fileReceipt({ outputSizeBytes: 36n }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_SIZE_MISMATCH' });
+    await expect(call(png(), fileReceipt({ outputLeafCount: 3n }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_SIZE_MISMATCH' });
+  });
+
+  it('refuses a media type that is not the task type\'s, or that the file does not match', async () => {
+    const call = (t: Transport, taskType?: number) =>
+      makeClient(t, taskReader({ receipt: fileReceipt() })).fetchGeneratedFile({ sessionId: SESSION, taskId: TASK, builderAddress: BUILDER, ...(taskType !== undefined ? { taskType } : {}) });
+    await expect(call(png(), 7)).rejects.toMatchObject({ code: 'DATA_OUTPUT_MEDIA_TYPE_MISMATCH' });
+    await expect(call(png(newLog(), { mediaType: 'text/plain' }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_MEDIA_TYPE_MISMATCH' });
+    // Labelled video/mp4, but the bytes are a PNG.
+    await expect(call(png(newLog(), { mediaType: 'video/mp4' }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_MEDIA_TYPE_MISMATCH' });
+  });
+
+  it('without a Builder, asks the Task Builders one at a time and resumes where the last one stopped', async () => {
+    const l1 = newLog();
+    const l2 = newLog();
+    const { client, asked } = routed({ [B1]: png(l1, { deadFrom: 16n }), [B2]: png(l2), [B3]: png() });
+    const got = await client.fetchGeneratedFile({ sessionId: SESSION, taskId: TASK, maxRangeBytes: 16, rangeAttempts: 1 });
+    expect(got.bytes).toEqual(FILE);
+    expect(got.builderAddress).toBe(B2);
+    expect(asked).toEqual([B1, B2]);
+    // B2 starts at the first byte B1 did not deliver.
+    expect(l2.ranges.map((r) => Number(r.offset))).toEqual([16, 32]);
+  });
+
+  it('fetches again whole when a file assembled from several Builders does not match, and moves on from a bad one', async () => {
+    const bad = FILE.slice();
+    bad[3] = bad[3]! ^ 1; // inside the first range, which B1 serves before it stops
+    const l2 = newLog();
+    const { client } = routed({ [B1]: png(newLog(), { deadFrom: 16n }, bad), [B2]: png(l2) });
+    const got = await client.fetchGeneratedFile({ sessionId: SESSION, taskId: TASK, maxRangeBytes: 16, rangeAttempts: 1 });
+    expect(got.bytes).toEqual(FILE);
+    expect(l2.ranges.map((r) => Number(r.offset))).toEqual([16, 32, 0, 16, 32]);
+  });
+
+  it('reports every Builder when none returns the file (retriable)', async () => {
+    const { client } = routed({ [B1]: png(newLog(), { deadFrom: 0n }), [B2]: png(newLog(), { mediaType: 'text/plain' }) });
+    const e = await client.fetchGeneratedFile({ sessionId: SESSION, taskId: TASK, rangeAttempts: 1 }).catch((x: unknown) => x);
+    expect(e).toMatchObject({ code: 'DATA_OUTPUT_ALL_BUILDERS_FAILED', retriable: true });
+    expect((e as { details: { failures: { address: string }[] } }).details.failures.map((f) => f.address)).toEqual([B1, B2]);
   });
 });

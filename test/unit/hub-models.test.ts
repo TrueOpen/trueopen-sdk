@@ -126,4 +126,25 @@ describe('HubReader Models/Profiles discovery queries', () => {
       registrationDigest: '',
     });
   });
+
+  it('reads the anchor registration_hash of a diffusion profile from the evidence schema', async () => {
+    const MID = '0xcfbddb216a4a8690107ab361219c3be1731240c6648051f4d30e58471ad688fa';
+    const RH = '0x23d9c37720f6ed0da5506e728e8ccd7ae91a628d4f396e5a1ee309e1360a00c8';
+    const profile = {
+      model_id: MID, profile_version: 1, runtime_class: 'DIFFUSION_STEP_SAMPLE_V1', required_top_k: 0,
+      task_types: ['TASK_TYPE_IMAGE_GENERATION'], generation_type: 'GENERATION_TYPE_SAMPLED', resource_tier: 3,
+      verification_profile: {
+        evidence_schema: {
+          schema_version: 1,
+          required_infer_evidence: [{ evidence_kind: 'EVIDENCE_KIND_WORKER_ANCHOR_OPENING', commitment_schema_version: 3, max_encoded_size_bytes: '16777216', registration_hash: RH }],
+        },
+      },
+    };
+    const reader = readerFor({ '/hub/v1/profile/': { profile } });
+    expect((await reader.getProfile(MID, 1n)).registrationHash).toBe(RH);
+    expect((await reader.getProfileManifestState(MID, 1n)).registrationHash).toBe(RH);
+    // A text profile without an anchor requirement has none.
+    const text = { ...profile, verification_profile: { evidence_schema: { required_infer_evidence: [] } } };
+    expect((await readerFor({ '/hub/v1/profile/': { profile: text } }).getProfile(MID, 1n)).registrationHash).toBe('');
+  });
 });

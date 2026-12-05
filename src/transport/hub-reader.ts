@@ -550,6 +550,26 @@ function toParserRef(raw: unknown): ParserRefV1 {
   return { name: strOpt(o, 'name'), version: Number(u32(o, 'version')) };
 }
 
+/**
+ * The registration_hash of the evidence schema's WORKER_ANCHOR_OPENING requirement
+ * (verification_profile.evidence_schema.required_infer_evidence[]), Hash32 text; empty when the
+ * profile sets none. For a diffusion profile it is the step checker's model id of the entry it pins.
+ */
+function anchorRegistrationHash(o: Record<string, unknown>): string {
+  const vp = o['verification_profile'] ?? o['verificationProfile'];
+  if (typeof vp !== 'object' || vp === null) return '';
+  const schema = (vp as Record<string, unknown>)['evidence_schema'] ?? (vp as Record<string, unknown>)['evidenceSchema'];
+  if (typeof schema !== 'object' || schema === null) return '';
+  const reqs = (schema as Record<string, unknown>)['required_infer_evidence'] ?? (schema as Record<string, unknown>)['requiredInferEvidence'];
+  if (!Array.isArray(reqs)) return '';
+  for (const r of reqs) {
+    const req = asObject(r);
+    const kind = req['evidence_kind'] ?? req['evidenceKind'];
+    if (kind === 'EVIDENCE_KIND_WORKER_ANCHOR_OPENING' || kind === 5) return hash32HexOpt(req, 'registration_hash');
+  }
+  return '';
+}
+
 function toProfile(o: Record<string, unknown>): ProfileInfo {
   const raw = o['task_types'] ?? o['taskTypes'];
   const taskTypes = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
@@ -565,6 +585,7 @@ function toProfile(o: Record<string, unknown>): ProfileInfo {
     taskTypes,
     generationType: strOpt(o, 'generation_type'),
     pricing: toProfilePricing(o['pricing_profile'] ?? o['pricingProfile']),
+    registrationHash: anchorRegistrationHash(o),
   };
 }
 
@@ -611,6 +632,7 @@ function toProfileManifestState(o: Record<string, unknown>): ProfileManifestStat
     },
     registrationDigest: hash32HexOpt(o, 'registration_digest'),
     proposerAddress: strOpt(o, 'proposer_address'),
+    registrationHash: anchorRegistrationHash(o),
   };
 }
 

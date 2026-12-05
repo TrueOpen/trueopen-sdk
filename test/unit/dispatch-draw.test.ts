@@ -331,6 +331,7 @@ describe('verifyDispatchDraw', () => {
       ['not in the pool', (c) => c.members.delete(MEMBER_KEY), /is not in snapshot/],
       ['in_pool false', (c) => c.members.set(MEMBER_KEY, { ...member, inPool: false }), /is not in snapshot/],
       ['zero weight', (c) => c.members.set(MEMBER_KEY, { ...member, candidateWeight: 0n }), /no weight/],
+      ['in the pool without weight inputs', (c) => c.members.set(MEMBER_KEY, { ...member, weightInputsPresent: false }), /no weight inputs/],
       ['another slot', (c) => c.members.set(MEMBER_KEY, { ...member, slot: TARGET.slot + 1 }), /holds slot 5/],
       ['another slot version', (c) => c.members.set(MEMBER_KEY, { ...member, slotVersion: TARGET.slotVersion + 1n }), /version 3/],
       ['a snapshot of an earlier epoch', (c) => c.snapshots.set(SNAPSHOT, { snapshotId: SNAPSHOT, epoch: 1n, status: '' }), /is of epoch 1/],
@@ -480,12 +481,18 @@ describe('HubReader draw reads', () => {
 
     const memberRoute = (operator: string): string =>
       `/TrueOpen/trueopenhub/v1/candidate_pool/${snapshot}/member_by_operator/${operator}?model_id=${model}&profile_version=1`;
+    // The devnet shape (2026-12-05): weight_inputs is present for an in-pool member.
     routes[memberRoute(worker)] = { member: {
       binding_hash: '0x0606060606060606060606060606060606060606060606060606060606060606', candidate_weight: '1000000', in_pool: true,
       min_stake_snapshot: { atomic_units: '1000000' }, profile_support_fresh: true, slot: 0, slot_version: '1',
+      weight_inputs: {
+        active_bond: { atomic_units: '1000000000' }, available_bond: { atomic_units: '1000000000' }, candidate_jail_factor_ppm: 1000000,
+        inference_capable: true, performance_method_version: 1, performance_score_ppm: 1000000, staked: true, tombstoned: false, unbonding: false,
+        profiles: [{ model_id: model, profile_version: 1, inference_capable: true, profile_support_fresh: true, min_stake_snapshot: { atomic_units: '1000000' } }],
+      },
     } };
     const member = await hub.getCandidatePoolSnapshotMember(snapshot, worker, model, 1n);
-    expect(member).toMatchObject({ inPool: true, candidateWeight: 1000000n, slot: 0, slotVersion: 1n });
+    expect(member).toMatchObject({ inPool: true, candidateWeight: 1000000n, slot: 0, slotVersion: 1n, weightInputsPresent: true });
     // An operator outside the snapshot: no weight field at all.
     routes[memberRoute(builder)] = { member: { in_pool: false, slot: 0, slot_version: '0' } };
     const outsider = await hub.getCandidatePoolSnapshotMember(snapshot, builder, model, 1n);
@@ -525,12 +532,15 @@ describe('HubReader draw reads', () => {
     await expect(hub.getCandidatePoolSnapshot(SNAPSHOT)).resolves.toEqual({ snapshotId: SNAPSHOT, epoch: 2n, status: 'CANDIDATE_POOL_SNAPSHOT_STATUS_ACTIVE' });
     // This route is under trueopenhub, and names the order's model profile.
     const route = `/TrueOpen/trueopenhub/v1/candidate_pool/${SNAPSHOT}/member_by_operator/${WORKER}?model_id=${DRAW_MODEL_ID}&profile_version=1`;
-    routes[route] = { member: { in_pool: true, slot: 4, slot_version: '2', binding_hash: SNAPSHOT, profile_support_fresh: true, candidate_weight: '7' } };
-    await expect(hub.getCandidatePoolSnapshotMember(SNAPSHOT, WORKER, DRAW_MODEL_ID, 1n)).resolves.toEqual({ inPool: true, slot: 4, slotVersion: 2n, candidateWeight: 7n });
+    routes[route] = { member: { in_pool: true, slot: 4, slot_version: '2', binding_hash: SNAPSHOT, profile_support_fresh: true, candidate_weight: '7', weight_inputs: { inference_capable: true } } };
+    await expect(hub.getCandidatePoolSnapshotMember(SNAPSHOT, WORKER, DRAW_MODEL_ID, 1n)).resolves.toEqual({ inPool: true, slot: 4, slotVersion: 2n, candidateWeight: 7n, weightInputsPresent: true });
     expect(urls.at(-1)).toBe(`http://node${route}`);
     // An operator outside the snapshot comes back as an empty member.
     routes[route] = { member: {} };
-    await expect(hub.getCandidatePoolSnapshotMember(SNAPSHOT, WORKER, DRAW_MODEL_ID, 1n)).resolves.toEqual({ inPool: false, slot: 0, slotVersion: 0n, candidateWeight: 0n });
+    await expect(hub.getCandidatePoolSnapshotMember(SNAPSHOT, WORKER, DRAW_MODEL_ID, 1n)).resolves.toEqual({ inPool: false, slot: 0, slotVersion: 0n, candidateWeight: 0n, weightInputsPresent: false });
+    // An in-pool member whose view has no weight_inputs is reported as such.
+    routes[route] = { member: { in_pool: true, slot: 4, slot_version: '2', candidate_weight: '7' } };
+    await expect(hub.getCandidatePoolSnapshotMember(SNAPSHOT, WORKER, DRAW_MODEL_ID, 1n)).resolves.toMatchObject({ inPool: true, weightInputsPresent: false });
     routes[route] = { member: { in_pool: false, slot: 0, slot_version: '0' } };
     await expect(hub.getCandidatePoolSnapshotMember(SNAPSHOT, WORKER, DRAW_MODEL_ID, 1n)).resolves.toMatchObject({ inPool: false, candidateWeight: 0n });
     await expect(hub.getCandidatePoolSnapshotMember('09'.repeat(32), WORKER, DRAW_MODEL_ID, 1n)).rejects.toMatchObject({ code: 'SDK_LOCAL_HASH32_INVALID' });

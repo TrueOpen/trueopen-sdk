@@ -992,6 +992,18 @@ The chain **never stores the output / input body**, only hashes / commitments. D
 body always happens off-chain, and its authenticity is verified against the on-chain
 `output_hash`.
 
+**Image and video generation** (TrueOpen/imgvid-check): `checkImgvidRequest` /
+`assertImgvidRequest` refuse a request outside the model registration before it is sent, and
+`verifyImgvidDeliveredFile` checks a delivered PNG / MP4 against the request's Merkle root on chain
+with the Worker's audit path (and the gateway's receipt). `imgvidSampleSteps` is the audit's step
+formula. `imgvidOrderInputJson` writes the order input (prompt, negative_prompt, seed, guidance_milli; seed
+drawn with `randomImgvidSeed`), and `assembleImgvidRequest` builds the full request from it and the
+chain facts (registration_hash, task type, W, task id). They follow the Python reference byte for byte (see docs/reference.md §8.9). To order:
+`client.prepareImgvidOrder` reads the profile's diffusion manifest and step checker registry and
+returns the order fields for a spec's work units W (task type, input bytes, generation params with
+max_output_tokens = W), which go into `openTask`; `client.fetchGeneratedFile` fetches the delivered
+PNG / MP4 and checks its SHA-256 against the accepted receipt (docs/reference.md §8.10).
+
 ---
 
 ## 5. Architecture / dependency injection
@@ -1159,7 +1171,7 @@ Exit codes: 0 on success, 1 on error (with `--json`, errors are printed to stder
 
 ### Phase 1 migration (wire PR #49)
 
-This checkout pins wire main at `20702ee` (`v0.6.2` plus fee rule 3, wire #66; not yet a tagged release). It targets a fresh Phase 1 chain; old sessions,
+This checkout pins wire `v0.6.3` (fee rule 3, the dispatch weight contract and the diffusion step sampling contract, wire #66, #67, #69). It targets a fresh Phase 1 chain; old sessions,
 output checkpoints and signatures are incompatible. See [the migration guide](docs/phase1-migration.md)
 for funding, recovery and output trust requirements. A Builder acknowledgement or signed Fin
 is provisional; only chain admission and settlement establish the corresponding final facts.

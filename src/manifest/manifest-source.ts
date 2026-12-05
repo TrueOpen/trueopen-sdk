@@ -2,7 +2,11 @@ import { TrueOpenError } from '../errors/errors';
 import { isHash32Text } from '../codec/hash32';
 import { parseManifestUri, DEFAULT_MAX_MANIFEST_URI_BYTES } from './manifest-uri';
 import { MAX_MANIFEST_BYTES, verifyManifestBytes } from './model-manifest';
-import type { ProfileManifestState, RegistrationCheck, VerifiedManifest } from './model-manifest';
+import type { DiffusionModelManifestV1, ProfileManifestState, RegistrationCheck, VerifiedManifest } from './model-manifest';
+import { sha256 } from '../codec/hash';
+import { hash32Text } from '../codec/hash32';
+import { imgvidModelForRegistration } from '../imgvid/assemble';
+import type { ImgvidRegisteredModel } from '../imgvid/assemble';
 
 /** Bounds every fetcher must enforce. maxBytes counts decompressed bytes. */
 export interface ManifestFetchLimits {
@@ -102,7 +106,7 @@ export interface ManifestSourceOptions {
   readonly registration?: RegistrationCheck;
 }
 
-export type ManifestSourceKind = 'cache' | 'manifest_uri' | 'mirror';
+export type ManifestSourceKind = 'cache' | 'manifest_uri' | 'registry_uri' | 'mirror';
 
 /** One source that was tried and did not produce a verified manifest. */
 export interface ManifestAttempt {
@@ -117,6 +121,19 @@ export interface ManifestFetchResult extends VerifiedManifest {
   readonly source: ManifestSourceKind;
   readonly url?: string;
   /** Sources tried before the one that succeeded. */
+  readonly attempts: readonly ManifestAttempt[];
+}
+
+/** A step checker registry fetched for a diffusion manifest and checked against it. */
+export interface IvcRegistryFetchResult {
+  /** The registry file's exact bytes; their SHA-256 is the manifest's registry_sha256. */
+  readonly bytes: Uint8Array;
+  /** The parsed registry, as imgvidModelForRegistration / assembleImgvidRequest take it. */
+  readonly registryJson: unknown;
+  /** The entry the profile pins: its recomputed model id is the manifest's ivc_registry.model_id. */
+  readonly model: ImgvidRegisteredModel;
+  readonly source: ManifestSourceKind;
+  readonly url?: string;
   readonly attempts: readonly ManifestAttempt[];
 }
 
@@ -201,7 +218,7 @@ export class ManifestSource {
     }
 
     // 2. manifest_uri, then 3. mirrors.
-    for (const candidate of this.networkCandidates(state, attempts)) {
+    for (const candidate of this.networkCandidates(state.manifestUri, 'manifest_uri', state.manifestHash, attempts)) {
       try {
         const bytes = await candidate.fetch(candidate.url, this.limits);
         const verified = verify(bytes);
@@ -221,28 +238,89 @@ export class ManifestSource {
     );
   }
 
+  /**
+   * Fetches the step checker registry a verified diffusion manifest names (`ivc_registry`), with
+   * the same downloader obligations and the same 4 MiB bound as the manifest
+   * (docs/MANIFEST_RETRIEVAL_V1.md): cache, then `registry_uri` (https through the SSRF-safe
+   * fetcher, ipfs through the gateway), then the mirrors with `{manifest_hash}` replaced by
+   * `registry_sha256`. A body is accepted only when its SHA-256 equals `registry_sha256` and the
+   * named entry's recomputed model id equals `ivc_registry.model_id` (and so the profile's
+   * registration_hash).
+   */
+  async fetchIvcRegistry(manifest: DiffusionModelManifestV1): Promise<IvcRegistryFetchResult> {
+    const ref = manifest.ivcRegistry;
+    const attempts: ManifestAttempt[] = [];
+    const verify = (bytes: Uint8Array): { registryJson: unknown; model: ImgvidRegisteredModel } => {
+      const got = hash32Text(sha256(bytes));
+      if (got !== ref.registrySha256) {
+        throw new TrueOpenError('DATA', 'IVC_REGISTRY_HASH_MISMATCH', `step checker registry: hash ${got} does not match registry_sha256 ${ref.registrySha256}`);
+      }
+      let registryJson: unknown;
+      try {
+        registryJson = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      } catch {
+        throw new TrueOpenError('DATA', 'IVC_REGISTRY_INVALID', 'step checker registry: not UTF-8 JSON');
+      }
+      const model = imgvidModelForRegistration(registryJson, ref.modelId);
+      if (model.name !== ref.entry || model.registry.envClassId !== ref.envClassId) {
+        throw new TrueOpenError('DATA', 'IVC_REGISTRY_INVALID',
+          `step checker registry: model id ${ref.modelId} is entry ${model.name} of class ${model.registry.envClassId}, the manifest names ${ref.entry} of ${ref.envClassId}`);
+      }
+      return { registryJson, model };
+    };
+
+    const cached = await this.cache.get(ref.registrySha256);
+    if (cached !== undefined) {
+      try {
+        return { bytes: cached, ...verify(cached), source: 'cache', attempts };
+      } catch (e) {
+        attempts.push(attempt('cache', undefined, e));
+      }
+    }
+    for (const candidate of this.networkCandidates(ref.registryUri, 'registry_uri', ref.registrySha256, attempts)) {
+      try {
+        const bytes = await candidate.fetch(candidate.url, this.limits);
+        const verified = verify(bytes);
+        await this.cache.set(ref.registrySha256, bytes);
+        return { bytes, ...verified, source: candidate.source, url: candidate.url, attempts };
+      } catch (e) {
+        attempts.push(attempt(candidate.source, candidate.url, e));
+      }
+    }
+    throw new TrueOpenError(
+      'DATA',
+      'IVC_REGISTRY_UNAVAILABLE',
+      `no source produced a step checker registry matching ${ref.registrySha256}: ` +
+        attempts.map((a) => `${a.source}${a.url !== undefined ? ` ${a.url}` : ''}: ${a.code}`).join('; '),
+      { retriable: true, cause: attempts },
+    );
+  }
+
+  /** The network sources of one file: its URI (https or ipfs), then the mirrors by `hash`. */
   private networkCandidates(
-    state: ProfileManifestState,
+    uriText: string,
+    kind: ManifestSourceKind,
+    hash: string,
     attempts: ManifestAttempt[],
   ): { source: ManifestSourceKind; url: string; fetch: ManifestFetcher }[] {
     const out: { source: ManifestSourceKind; url: string; fetch: ManifestFetcher }[] = [];
-    if (state.manifestUri !== '') {
+    if (uriText !== '') {
       try {
-        const uri = parseManifestUri(state.manifestUri, this.opts.maxManifestUriBytes ?? DEFAULT_MAX_MANIFEST_URI_BYTES);
+        const uri = parseManifestUri(uriText, this.opts.maxManifestUriBytes ?? DEFAULT_MAX_MANIFEST_URI_BYTES);
         if (uri.scheme === 'https') {
-          if (this.opts.fetcher !== undefined) out.push({ source: 'manifest_uri', url: uri.uri, fetch: this.opts.fetcher });
-          else attempts.push(skipped(uri.uri, 'no SSRF-safe fetcher configured for manifest_uri'));
+          if (this.opts.fetcher !== undefined) out.push({ source: kind, url: uri.uri, fetch: this.opts.fetcher });
+          else attempts.push(skipped(kind, uri.uri, `no SSRF-safe fetcher configured for ${kind}`));
         } else if (this.opts.ipfsGateway !== undefined) {
-          out.push({ source: 'manifest_uri', url: gatewayUrl(this.opts.ipfsGateway, uri.cid, uri.path), fetch: this.trustedFetcher });
+          out.push({ source: kind, url: gatewayUrl(this.opts.ipfsGateway, uri.cid, uri.path), fetch: this.trustedFetcher });
         } else {
-          attempts.push(skipped(uri.uri, 'ipfs:// manifest_uri needs a configured IPFS gateway'));
+          attempts.push(skipped(kind, uri.uri, `ipfs:// ${kind} needs a configured IPFS gateway`));
         }
       } catch (e) {
-        attempts.push(attempt('manifest_uri', state.manifestUri, e));
+        attempts.push(attempt(kind, uriText, e));
       }
     }
     for (const m of this.opts.mirrors ?? []) {
-      out.push({ source: 'mirror', url: fillHash(m, state.manifestHash), fetch: this.trustedFetcher });
+      out.push({ source: 'mirror', url: fillHash(m, hash), fetch: this.trustedFetcher });
     }
     return out;
   }
@@ -273,8 +351,8 @@ function attempt(source: ManifestSourceKind, url: string | undefined, e: unknown
   return url !== undefined ? { source, url, code, message } : { source, code, message };
 }
 
-function skipped(url: string, message: string): ManifestAttempt {
-  return { source: 'manifest_uri', url, code: 'MANIFEST_URI_SKIPPED', message };
+function skipped(source: ManifestSourceKind, url: string, message: string): ManifestAttempt {
+  return { source, url, code: 'MANIFEST_URI_SKIPPED', message };
 }
 
 function fetchError(code: string, message: string, retriable = true): TrueOpenError {

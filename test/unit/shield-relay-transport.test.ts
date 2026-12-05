@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createSecureServer, createServer } from 'node:http2';
-import type { Http2SecureServer, Http2Server, IncomingHttpHeaders } from 'node:http2';
+import type { Http2SecureServer, Http2Server, Http2Session, IncomingHttpHeaders } from 'node:http2';
 import type { AddressInfo } from 'node:net';
 import { create } from '@bufbuild/protobuf';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
@@ -48,19 +48,32 @@ let tlsServer: Http2SecureServer;
 let tlsPort: number;
 let h2cServer: Http2Server;
 let h2cPort: number;
+// The client transports keep their HTTP/2 sessions alive, and server.close() waits for every
+// session to end; the servers' sessions are destroyed before closing so afterAll cannot hang.
+const sessions = new Set<Http2Session>();
+const track = (session: Http2Session): void => {
+  sessions.add(session);
+  session.on('close', () => sessions.delete(session));
+};
 
 beforeAll(async () => {
   tlsServer = createSecureServer({ cert: CERT, key: KEY }, recordingHandler(true));
+  tlsServer.on('session', track);
   await new Promise<void>((resolve) => tlsServer.listen(0, '127.0.0.1', resolve));
   tlsPort = (tlsServer.address() as AddressInfo).port;
   h2cServer = createServer(recordingHandler(false));
+  h2cServer.on('session', track);
   await new Promise<void>((resolve) => h2cServer.listen(0, '127.0.0.1', resolve));
   h2cPort = (h2cServer.address() as AddressInfo).port;
 });
 
 afterAll(async () => {
-  await new Promise<void>((resolve) => tlsServer.close(() => resolve()));
-  await new Promise<void>((resolve) => h2cServer.close(() => resolve()));
+  const closed = Promise.all([
+    new Promise<void>((resolve) => tlsServer.close(() => resolve())),
+    new Promise<void>((resolve) => h2cServer.close(() => resolve())),
+  ]);
+  for (const session of sessions) session.destroy();
+  await closed;
 });
 
 describe('shieldRelayTransport: native gRPC over HTTP/2 with the on-chain TLS pin', () => {

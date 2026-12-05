@@ -97,7 +97,7 @@ function invalid(why: string): TrueOpenError {
   return new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_ISOLATED_SESSION_INVALID', `isolated session: ${why}`);
 }
 
-function parseU64Decimal(field: string, value: string): bigint {
+export function parseU64Decimal(field: string, value: string): bigint {
   if (typeof value !== 'string' || !DECIMAL.test(value)) {
     throw invalid(`${field} must be a canonical unsigned decimal integer, got ${JSON.stringify(value)}`);
   }
@@ -196,6 +196,8 @@ export function isolatedSessionOwnerProofPreimage(input: IsolatedSessionOwnerPro
   const { kindNum: funderKind, accountBytes: funderAccountBytes } = validateSessionFunder(input.funder);
   const { kindNum: refundKind, destinationBytes: refundTargetBytes } = validateSessionRefundTarget(input.refundTarget);
   const initialBuilderBytes = canonicalOperatorAddressBytes('initial_builder', input.initialBuilder);
+  // domains.json: initial_builder is a 20-byte canonical address (the node refuses any other length).
+  if (initialBuilderBytes.length !== 20) throw invalid(`initial_builder must be a 20-byte address, got ${initialBuilderBytes.length} bytes`);
   const initialDeposit = parseU64Decimal('initial_deposit', input.initialDeposit);
   const adminReserve = parseU64Decimal('admin_reserve', input.adminReserve);
 
@@ -274,5 +276,6 @@ export function verifyIsolatedSessionOwnerProof(
     return false;
   }
   if (parsed.r <= 0n || parsed.s <= 0n || parsed.s > HALF_CURVE_ORDER) return false;
-  return secp256k1.verify(signature, digest, input.ownerPubkey, { lowS: true, prehash: false });
+  // Read as compact, the same reading as the low-S check above and the chain's strict check.
+  return secp256k1.verify(signature, digest, input.ownerPubkey, { lowS: true, prehash: false, format: 'compact' });
 }

@@ -224,8 +224,8 @@ export function encodeMsgCreateIsolatedSession(m: MsgCreateIsolatedSession): Uin
 
 /**
  * MsgCreateIsolatedSessionResponse (msg_session.proto):
- *   bytes session_id = 1; string owner_user_address = 2;
- *   uint64 session_nonce = 3; hub.v1.MutationStatusV1 status = 4;
+ *   bytes session_id = 1; string owner_address = 2;
+ *   uint64 session_nonce = 3; shared.v1.MutationStatusV1 status = 4;
  */
 export interface MsgCreateIsolatedSessionResponse {
   /** Hash32 text, `0x` + 64 lowercase hex. */

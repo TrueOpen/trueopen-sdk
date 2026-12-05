@@ -169,6 +169,10 @@ export class CosmjsChainWriter {
   }
 
   async createIsolatedSession(input: CreateIsolatedSessionInput): Promise<CreateIsolatedSessionResult> {
+    if (input.funderAddress !== this.opts.signerAddress) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_ISOLATED_SESSION_INVALID',
+        `the owner proof binds funder ${input.funderAddress}, but this writer signs as ${this.opts.signerAddress}`);
+    }
     const msg: MsgCreateIsolatedSession = {
       funderAddress: this.opts.signerAddress,
       ownerPubkey: input.ownerPubkey,

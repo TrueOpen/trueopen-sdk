@@ -270,9 +270,11 @@ export class HubReader {
    */
   async getIsolatedSessionParams(): Promise<IsolatedSessionParamsView> {
     const body = await this.getJson('/TrueOpen/task/v1/params');
-    const rawIso = asObject(body['params'])['isolated_session'];
+    const params = asObject(body['params']);
+    const sessionMinPrefund = amountUnits(params['session'], 'session_min_prefund', 'session.session_min_prefund');
+    const rawIso = params['isolated_session'];
     if (rawIso === undefined || rawIso === null) {
-      return { enabled: false, funderTypes: [], adminReserve: '0' };
+      return { enabled: false, funderTypes: [], adminReserve: '0', sessionMinPrefund };
     }
     const iso = asObject(rawIso);
     const enabledRaw = iso['isolated_session_enabled'];
@@ -285,27 +287,18 @@ export class HubReader {
     if (rawTypes !== undefined && rawTypes !== null) {
       if (!Array.isArray(rawTypes)) throw malformed('field isolated_session.isolated_session_funder_types');
       for (const entry of rawTypes) {
-        if (entry === 'SESSION_FUNDER_KIND_V1_ACCOUNT' || entry === 'ACCOUNT' || entry === 1) {
-          funderTypes.push('ACCOUNT');
-        } else if (entry === 'SESSION_FUNDER_KIND_V1_SHIELD_POOL' || entry === 'SHIELD_POOL' || entry === 2) {
-          funderTypes.push('SHIELD_POOL');
-        } else {
+        const kind = entry === 'SESSION_FUNDER_KIND_V1_ACCOUNT' || entry === 'ACCOUNT' || entry === 1 ? 'ACCOUNT'
+          : entry === 'SESSION_FUNDER_KIND_V1_SHIELD_POOL' || entry === 'SHIELD_POOL' || entry === 2 ? 'SHIELD_POOL'
+          : undefined;
+        // params.proto: entries must be distinct and nonzero.
+        if (kind === undefined || funderTypes.includes(kind)) {
           throw malformed(`field isolated_session.isolated_session_funder_types entry=${String(entry)}`);
         }
+        funderTypes.push(kind);
       }
     }
-    const reserveObj = iso['isolated_session_admin_reserve'];
-    let adminReserve = '0';
-    if (reserveObj !== undefined && reserveObj !== null) {
-      const units = asObject(reserveObj)['atomic_units'];
-      if (units !== undefined && units !== null && units !== '') {
-        if (typeof units !== 'string' || !/^(0|[1-9][0-9]*)$/.test(units)) {
-          throw malformed('field isolated_session.isolated_session_admin_reserve.atomic_units');
-        }
-        adminReserve = units;
-      }
-    }
-    return { enabled, funderTypes, adminReserve };
+    const adminReserve = amountUnits(iso, 'isolated_session_admin_reserve', 'isolated_session.isolated_session_admin_reserve');
+    return { enabled, funderTypes, adminReserve, sessionMinPrefund };
   }
 
   /** Latest block height (for choosing a session anchor and computing the order height window). */
@@ -593,6 +586,20 @@ function toParserRef(raw: unknown): ParserRefV1 {
   if (raw === undefined || raw === null) return { name: '', version: 0 };
   const o = asObject(raw);
   return { name: strOpt(o, 'name'), version: Number(u32(o, 'version')) };
+}
+
+/**
+ * The atomic_units of the shared.v1.Amount at `container[key]`, canonical decimal; '0' when the
+ * container, the amount or its units are absent (protojson omits zero values).
+ */
+function amountUnits(container: unknown, key: string, field: string): string {
+  if (container === undefined || container === null) return '0';
+  const amount = asObject(container)[key];
+  if (amount === undefined || amount === null) return '0';
+  const units = asObject(amount)['atomic_units'];
+  if (units === undefined || units === null || units === '') return '0';
+  if (typeof units !== 'string' || !/^(0|[1-9][0-9]*)$/.test(units)) throw malformed(`field ${field}.atomic_units`);
+  return units;
 }
 
 /**

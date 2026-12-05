@@ -4,6 +4,7 @@ import { create } from '@bufbuild/protobuf';
 import { createRouterTransport } from '@connectrpc/connect';
 import { describe, expect, it } from 'vitest';
 import { fromHex, toHex } from '../../src/util/bytes';
+import { sha256 } from '../../src/codec/hash';
 import { cosmosWeb3TypedData } from '../../src/codec/cosmos-web3';
 import { ProtoWriter } from '../../src/codec/protobuf';
 import { canonicalAminoSignDoc } from '../../src/transport/amino-json';
@@ -66,6 +67,8 @@ interface ShieldVector {
   digest_hex: string;
   fr_253_hex?: string;
   fr_253_decimal?: string;
+  replay: { name: string; field: number; value: string | number; digest_hex: string }[];
+  tamper: { name: string; field: number; byte: number; bit: number; digest_hex: string }[];
 }
 
 interface ShieldFixture {
@@ -119,6 +122,160 @@ function field(fields: readonly ShieldField[], name: string): ShieldField {
 
 function bech32Addr(hex20: string): string {
   return bech32.encode('trueopen', bech32.toWords(fromHex(hex20)));
+}
+
+interface VectorResult {
+  preimageHex: string;
+  digestHex: string;
+  fr253Hex?: string;
+  fr253Dec?: string;
+}
+
+/** Recomputes one fixture vector through the SDK producer, optionally with a replayed chain_id / circuit_version. */
+function computeVector(vec: ShieldVector, o: { chainId?: string; circuitVersion?: number } = {}): VectorResult {
+  let digestHex = '';
+  let preimageHex = '';
+  let fr253Hex: string | undefined;
+  let fr253Dec: string | undefined;
+
+  switch (vec.producer) {
+    case 'ShieldCreateSessionBindingV1': {
+      const hasSk = field(vec.fields, 'has_session_key').bool!;
+      const res = shieldCreateSessionBindingV1({
+        chainId: (o.chainId ?? field(vec.fields, 'chain_id').utf8!),
+        circuitVersion: o.circuitVersion ?? field(vec.fields, 'circuit_version').value!,
+        relayerAddress: fromHex(field(vec.fields, 'relayer_address').hex!),
+        ownerPubkey: fromHex(field(vec.fields, 'owner_pubkey').hex!),
+        initialBuilder: fromHex(field(vec.fields, 'initial_builder').hex!),
+        ...(hasSk
+          ? {
+              sessionKey: {
+                sessionKey: fromHex(field(vec.fields, 'session_key_address').hex!),
+                expiryHeight: BigInt(field(vec.fields, 'session_key_expiry_height').value!),
+                spendCap: String(field(vec.fields, 'session_key_spend_cap').value!),
+              },
+            }
+          : {}),
+        refundOwnerBinding: fromHex(field(vec.fields, 'refund_owner_binding').hex!),
+        initialDeposit: BigInt(field(vec.fields, 'initial_deposit').value!),
+        adminReserve: BigInt(field(vec.fields, 'admin_reserve').value!),
+        relayFee: BigInt(field(vec.fields, 'relay_fee').value!),
+        changeCommitment: fromHex(field(vec.fields, 'change_commitment').hex!),
+        changeEncryptedMemo: fromHex(field(vec.fields, 'change_encrypted_memo').hex!),
+        refundEncryptedMemo: fromHex(field(vec.fields, 'refund_encrypted_memo').hex!),
+      });
+      preimageHex = toHex(res.preimage);
+      digestHex = toHex(res.digest);
+      fr253Hex = toHex(res.fr253);
+      fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
+      break;
+    }
+    case 'ShieldDepositSessionBindingV1': {
+      const res = shieldDepositSessionBindingV1({
+        chainId: (o.chainId ?? field(vec.fields, 'chain_id').utf8!),
+        circuitVersion: o.circuitVersion ?? field(vec.fields, 'circuit_version').value!,
+        relayerAddress: fromHex(field(vec.fields, 'relayer_address').hex!),
+        sessionId: fromHex(field(vec.fields, 'session_id').hex!),
+        refundOwnerBinding: fromHex(field(vec.fields, 'refund_owner_binding').hex!),
+        depositAmount: BigInt(field(vec.fields, 'deposit_amount').value!),
+        relayFee: BigInt(field(vec.fields, 'relay_fee').value!),
+        changeCommitment: fromHex(field(vec.fields, 'change_commitment').hex!),
+        changeEncryptedMemo: fromHex(field(vec.fields, 'change_encrypted_memo').hex!),
+      });
+      preimageHex = toHex(res.preimage);
+      digestHex = toHex(res.digest);
+      fr253Hex = toHex(res.fr253);
+      fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
+      break;
+    }
+    case 'ShieldMergeSplitBindingV1': {
+      const cmFrame = field(vec.fields, 'output_commitments').fields!.slice(1);
+      const memoFrame = field(vec.fields, 'encrypted_memos').fields!.slice(1);
+      const res = shieldMergeSplitBindingV1({
+        chainId: (o.chainId ?? field(vec.fields, 'chain_id').utf8!),
+        circuitVersion: o.circuitVersion ?? field(vec.fields, 'circuit_version').value!,
+        relayerAddress: fromHex(field(vec.fields, 'relayer_address').hex!),
+        outputCommitments: cmFrame.map((f) => fromHex(f.hex!)),
+        relayFee: BigInt(field(vec.fields, 'relay_fee').value!),
+        encryptedMemos: memoFrame.map((f) => fromHex(f.hex!)),
+      });
+      preimageHex = toHex(res.preimage);
+      digestHex = toHex(res.digest);
+      fr253Hex = toHex(res.fr253);
+      fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
+      break;
+    }
+    case 'ShieldWithdrawBindingV1': {
+      const res = shieldWithdrawBindingV1({
+        chainId: (o.chainId ?? field(vec.fields, 'chain_id').utf8!),
+        circuitVersion: o.circuitVersion ?? field(vec.fields, 'circuit_version').value!,
+        signerAddress: fromHex(field(vec.fields, 'signer_address').hex!),
+        recipientAddress: fromHex(field(vec.fields, 'recipient_address').hex!),
+        withdrawAmount: BigInt(field(vec.fields, 'withdraw_amount').value!),
+        relayFee: BigInt(field(vec.fields, 'relay_fee').value!),
+        changeCommitment: fromHex(field(vec.fields, 'change_commitment').hex!),
+        changeEncryptedMemo: fromHex(field(vec.fields, 'change_encrypted_memo').hex!),
+      });
+      preimageHex = toHex(res.preimage);
+      digestHex = toHex(res.digest);
+      fr253Hex = toHex(res.fr253);
+      fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
+      break;
+    }
+    case 'ShieldRefundSaltV1': {
+      const res = shieldRefundSaltV1(
+        (o.chainId ?? field(vec.fields, 'chain_id').utf8!),
+        fromHex(field(vec.fields, 'session_id').hex!),
+        BigInt(field(vec.fields, 'payout_seq').value!),
+      );
+      preimageHex = toHex(res.preimage);
+      digestHex = toHex(res.digest);
+      fr253Hex = toHex(res.fr253);
+      fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
+      break;
+    }
+    case 'IsolatedSessionOwnerProofV1': {
+      const hasSk = field(vec.fields, 'has_session_key').bool!;
+      const digest = isolatedSessionOwnerProofDigest({
+        chainId: (o.chainId ?? field(vec.fields, 'chain_id').utf8!),
+        ownerPubkey: fromHex(field(vec.fields, 'owner_pubkey').hex!),
+        funder: { kind: 'SHIELD_POOL' },
+        refundTarget: {
+          kind: 'SHIELD_NOTE',
+          noteCommitment: `0x${field(vec.fields, 'refund_target').hex!}`,
+        },
+        initialBuilder: bech32Addr(field(vec.fields, 'initial_builder').hex!),
+        initialDeposit: String(field(vec.fields, 'initial_deposit').value!),
+        adminReserve: String(field(vec.fields, 'admin_reserve').value!),
+        ...(hasSk
+          ? {
+              sessionKey: {
+                sessionKey: fromHex(field(vec.fields, 'session_key_address').hex!),
+                expiryHeight: BigInt(field(vec.fields, 'session_key_expiry_height').value!),
+                spendCap: String(field(vec.fields, 'session_key_spend_cap').value!),
+              },
+            }
+          : {}),
+      });
+      digestHex = toHex(digest);
+      break;
+    }
+    default:
+      throw new Error(`unhandled producer ${vec.producer}`);
+  }
+
+  return { preimageHex, digestHex, ...(fr253Hex !== undefined ? { fr253Hex } : {}), ...(fr253Dec !== undefined ? { fr253Dec } : {}) };
+}
+
+/** [offset, length] of frame `index` (0 = the domain) in an H_FIELDS_V1 preimage. */
+function frameField(preimage: Uint8Array, index: number): [number, number] {
+  const view = new DataView(preimage.buffer, preimage.byteOffset, preimage.byteLength);
+  let off = 0;
+  for (let i = 0; ; i++) {
+    const len = Number(view.getBigUint64(off));
+    if (i === index) return [off + 8, len];
+    off += 8 + len;
+  }
 }
 
 describe('shielded pool wire conformance vectors', () => {
@@ -191,137 +348,7 @@ describe('shielded pool wire conformance vectors', () => {
 
   it('reproduces every H_FIELDS_V1 binding, refund salt, and joint owner proof vector byte-for-byte', () => {
     for (const vec of FIXTURE.vectors) {
-      let digestHex = '';
-      let preimageHex = '';
-      let fr253Hex: string | undefined;
-      let fr253Dec: string | undefined;
-
-      switch (vec.producer) {
-        case 'ShieldCreateSessionBindingV1': {
-          const hasSk = field(vec.fields, 'has_session_key').bool!;
-          const res = shieldCreateSessionBindingV1({
-            chainId: field(vec.fields, 'chain_id').utf8!,
-            circuitVersion: field(vec.fields, 'circuit_version').value!,
-            relayerAddress: fromHex(field(vec.fields, 'relayer_address').hex!),
-            ownerPubkey: fromHex(field(vec.fields, 'owner_pubkey').hex!),
-            initialBuilder: fromHex(field(vec.fields, 'initial_builder').hex!),
-            ...(hasSk
-              ? {
-                  sessionKey: {
-                    sessionKey: fromHex(field(vec.fields, 'session_key_address').hex!),
-                    expiryHeight: BigInt(field(vec.fields, 'session_key_expiry_height').value!),
-                    spendCap: String(field(vec.fields, 'session_key_spend_cap').value!),
-                  },
-                }
-              : {}),
-            refundOwnerBinding: fromHex(field(vec.fields, 'refund_owner_binding').hex!),
-            initialDeposit: BigInt(field(vec.fields, 'initial_deposit').value!),
-            adminReserve: BigInt(field(vec.fields, 'admin_reserve').value!),
-            relayFee: BigInt(field(vec.fields, 'relay_fee').value!),
-            changeCommitment: fromHex(field(vec.fields, 'change_commitment').hex!),
-            changeEncryptedMemo: fromHex(field(vec.fields, 'change_encrypted_memo').hex!),
-            refundEncryptedMemo: fromHex(field(vec.fields, 'refund_encrypted_memo').hex!),
-          });
-          preimageHex = toHex(res.preimage);
-          digestHex = toHex(res.digest);
-          fr253Hex = toHex(res.fr253);
-          fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
-          break;
-        }
-        case 'ShieldDepositSessionBindingV1': {
-          const res = shieldDepositSessionBindingV1({
-            chainId: field(vec.fields, 'chain_id').utf8!,
-            circuitVersion: field(vec.fields, 'circuit_version').value!,
-            relayerAddress: fromHex(field(vec.fields, 'relayer_address').hex!),
-            sessionId: fromHex(field(vec.fields, 'session_id').hex!),
-            refundOwnerBinding: fromHex(field(vec.fields, 'refund_owner_binding').hex!),
-            depositAmount: BigInt(field(vec.fields, 'deposit_amount').value!),
-            relayFee: BigInt(field(vec.fields, 'relay_fee').value!),
-            changeCommitment: fromHex(field(vec.fields, 'change_commitment').hex!),
-            changeEncryptedMemo: fromHex(field(vec.fields, 'change_encrypted_memo').hex!),
-          });
-          preimageHex = toHex(res.preimage);
-          digestHex = toHex(res.digest);
-          fr253Hex = toHex(res.fr253);
-          fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
-          break;
-        }
-        case 'ShieldMergeSplitBindingV1': {
-          const cmFrame = field(vec.fields, 'output_commitments').fields!.slice(1);
-          const memoFrame = field(vec.fields, 'encrypted_memos').fields!.slice(1);
-          const res = shieldMergeSplitBindingV1({
-            chainId: field(vec.fields, 'chain_id').utf8!,
-            circuitVersion: field(vec.fields, 'circuit_version').value!,
-            relayerAddress: fromHex(field(vec.fields, 'relayer_address').hex!),
-            outputCommitments: cmFrame.map((f) => fromHex(f.hex!)),
-            relayFee: BigInt(field(vec.fields, 'relay_fee').value!),
-            encryptedMemos: memoFrame.map((f) => fromHex(f.hex!)),
-          });
-          preimageHex = toHex(res.preimage);
-          digestHex = toHex(res.digest);
-          fr253Hex = toHex(res.fr253);
-          fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
-          break;
-        }
-        case 'ShieldWithdrawBindingV1': {
-          const res = shieldWithdrawBindingV1({
-            chainId: field(vec.fields, 'chain_id').utf8!,
-            circuitVersion: field(vec.fields, 'circuit_version').value!,
-            signerAddress: fromHex(field(vec.fields, 'signer_address').hex!),
-            recipientAddress: fromHex(field(vec.fields, 'recipient_address').hex!),
-            withdrawAmount: BigInt(field(vec.fields, 'withdraw_amount').value!),
-            relayFee: BigInt(field(vec.fields, 'relay_fee').value!),
-            changeCommitment: fromHex(field(vec.fields, 'change_commitment').hex!),
-            changeEncryptedMemo: fromHex(field(vec.fields, 'change_encrypted_memo').hex!),
-          });
-          preimageHex = toHex(res.preimage);
-          digestHex = toHex(res.digest);
-          fr253Hex = toHex(res.fr253);
-          fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
-          break;
-        }
-        case 'ShieldRefundSaltV1': {
-          const res = shieldRefundSaltV1(
-            field(vec.fields, 'chain_id').utf8!,
-            fromHex(field(vec.fields, 'session_id').hex!),
-            BigInt(field(vec.fields, 'payout_seq').value!),
-          );
-          preimageHex = toHex(res.preimage);
-          digestHex = toHex(res.digest);
-          fr253Hex = toHex(res.fr253);
-          fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
-          break;
-        }
-        case 'IsolatedSessionOwnerProofV1': {
-          const hasSk = field(vec.fields, 'has_session_key').bool!;
-          const digest = isolatedSessionOwnerProofDigest({
-            chainId: field(vec.fields, 'chain_id').utf8!,
-            ownerPubkey: fromHex(field(vec.fields, 'owner_pubkey').hex!),
-            funder: { kind: 'SHIELD_POOL' },
-            refundTarget: {
-              kind: 'SHIELD_NOTE',
-              noteCommitment: `0x${field(vec.fields, 'refund_target').hex!}`,
-            },
-            initialBuilder: bech32Addr(field(vec.fields, 'initial_builder').hex!),
-            initialDeposit: String(field(vec.fields, 'initial_deposit').value!),
-            adminReserve: String(field(vec.fields, 'admin_reserve').value!),
-            ...(hasSk
-              ? {
-                  sessionKey: {
-                    sessionKey: fromHex(field(vec.fields, 'session_key_address').hex!),
-                    expiryHeight: BigInt(field(vec.fields, 'session_key_expiry_height').value!),
-                    spendCap: String(field(vec.fields, 'session_key_spend_cap').value!),
-                  },
-                }
-              : {}),
-          });
-          digestHex = toHex(digest);
-          break;
-        }
-        default:
-          throw new Error(`unhandled producer ${vec.producer}`);
-      }
-
+      const { preimageHex, digestHex, fr253Hex, fr253Dec } = computeVector(vec);
       if (preimageHex !== '') expect(preimageHex, vec.name).toBe(vec.preimage_hex);
       expect(digestHex, vec.name).toBe(vec.digest_hex);
       if (vec.fr_253_hex) {
@@ -330,6 +357,34 @@ describe('shielded pool wire conformance vectors', () => {
       }
     }
   });
+});
+
+describe('shielded pool fixture replay and tamper rows', () => {
+  for (const vec of FIXTURE.vectors) {
+    it(`${vec.name}: every replay row re-derives its digest, every tamper row changes it`, () => {
+      const base = computeVector(vec);
+      expect(vec.replay.length + vec.tamper.length).toBeGreaterThan(0);
+      for (const r of vec.replay) {
+        const name = vec.fields[r.field]!.name;
+        const o = name === 'chain_id' ? { chainId: String(r.value) } : name === 'circuit_version' ? { circuitVersion: Number(r.value) } : undefined;
+        if (o === undefined) throw new Error(`unhandled replay field ${name}`);
+        const replayed = computeVector(vec, o);
+        expect(replayed.digestHex, r.name).toBe(r.digest_hex);
+        expect(replayed.digestHex, r.name).not.toBe(base.digestHex);
+      }
+      // Tamper rows: flip `bit` of `byte` (negative counts from the end) of field `field` (0 = the
+      // first field after the domain) in the H_FIELDS_V1 preimage; the SHA-256 is the row's digest.
+      const preimage = fromHex(vec.preimage_hex);
+      for (const t of vec.tamper) {
+        const tampered = Uint8Array.from(preimage);
+        const [start, len] = frameField(tampered, t.field + 1);
+        const at = start + (t.byte < 0 ? len + t.byte : t.byte);
+        tampered[at] = tampered[at]! ^ (1 << t.bit);
+        expect(toHex(sha256(tampered)), t.name).toBe(t.digest_hex);
+        expect(t.digest_hex, t.name).not.toBe(vec.digest_hex);
+      }
+    });
+  }
 });
 
 describe('shielded pool keys, msgs, REST reader, and unauthenticated relay client', () => {
@@ -409,7 +464,7 @@ describe('shielded pool keys, msgs, REST reader, and unauthenticated relay clien
     expect(wDecoded.status).toBe('MUTATION_STATUS_V1_APPLIED');
   });
 
-  it('calls ShieldRelayService without wallet auth headers over Connect transport', async () => {
+  it('calls ShieldRelayService through an in-memory router transport (headers on the wire: see shield-relay-transport.test.ts)', async () => {
     const relayer = bech32Addr('1111111111111111111111111111111111111111');
     const seenHeaders: Record<string, string | null> = {};
 

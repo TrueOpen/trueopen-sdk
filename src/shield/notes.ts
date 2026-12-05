@@ -13,7 +13,7 @@ import {
   addressToFrBytes,
   bytes32ToFr253,
   bytesToCanonicalFr,
-  frToBytes32,
+  isCanonicalFrBytes,
   isZero32,
   poseidonHashBytes,
   uint64ToFrBytes,
@@ -22,6 +22,8 @@ import {
 
 export const SHIELD_MERKLE_DEPTH = 32;
 export const SHIELD_PROOF_BYTES = 128;
+/** Tree capacity and the exclusive upper bound of a leaf_index (contract §2, §3). */
+export const SHIELD_MAX_LEAVES = 1n << 32n;
 
 export const DOMAIN_SPEND_PK = 1n;
 export const DOMAIN_NULLIFIER_KEY = 2n;
@@ -37,6 +39,7 @@ export const SHIELD_REFUND_SALT_DOMAIN = 'TRUEOPEN_SHIELD_REFUND_SALT_V1';
 const enc = new TextEncoder();
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
 const U64_MAX = (1n << 64n) - 1n;
+const U32_MAX = 0xffff_ffff;
 const EMPTY_BYTES = new Uint8Array(0);
 const ZERO32 = new Uint8Array(SHIELD_FIELD_BYTES);
 
@@ -55,6 +58,39 @@ function parseU64(field: string, value: string | bigint): bigint {
   const v = BigInt(value);
   if (v > U64_MAX) throw invalidShield(`${field} exceeds uint64 max`);
   return v;
+}
+
+/** circuit_version is a proto uint32 and 0 never names a circuit; refuse instead of wrapping. */
+export function parseCircuitVersion(value: number): number {
+  if (!Number.isInteger(value) || value < 1 || value > U32_MAX) {
+    throw invalidShield(`circuit_version must be an integer in [1, ${U32_MAX}], got ${String(value)}`);
+  }
+  return value;
+}
+
+function parseChainId(value: string): Uint8Array {
+  if (typeof value !== 'string' || value === '') throw invalidShield('chain_id must be non-empty');
+  return enc.encode(value);
+}
+
+/** leaf_index must be in [0, 2^32): the circuit decomposes it with Num2Bits(32). */
+function parseLeafIndex(field: string, value: bigint): bigint {
+  if (typeof value !== 'bigint' || value < 0n || value >= SHIELD_MAX_LEAVES) {
+    throw invalidShield(`${field} must be a bigint in [0, 2^32), got ${String(value)}`);
+  }
+  return value;
+}
+
+/**
+ * Canonical atomic amount fitting in uint64. A field that must match one of
+ * ShieldParamsV1.shield_denominations (which params.proto requires to be positive) can never
+ * be "0", so `positive` refuses it locally.
+ */
+export function parseShieldAmount(field: string, value: string, positive = false): string {
+  if (typeof value !== 'string') throw invalidShield(`${field} must be a decimal string`);
+  const v = parseU64(field, value);
+  if (positive && v === 0n) throw invalidShield(`${field} must be positive (it must match a shield denomination)`);
+  return value;
 }
 
 function parseAddress20(field: string, value: string | Uint8Array): Uint8Array {
@@ -132,9 +168,9 @@ export function deriveNoteCommitment(
   return poseidonHashBytes(uint64ToFrBytes(amt), ownerBinding, salt);
 }
 
-/** Computes nullifier = Poseidon4(DOMAIN_NULLIFIER, nk, rho, leaf_index). */
+/** Computes nullifier = Poseidon4(DOMAIN_NULLIFIER, nk, rho, leaf_index), with 0 <= leaf_index < 2^32. */
 export function deriveNullifier(nk: Uint8Array, rho: Uint8Array, leafIndex: bigint): Uint8Array {
-  const idx = parseU64('leaf_index', leafIndex);
+  const idx = parseLeafIndex('leaf_index', leafIndex);
   return poseidonHashBytes(uint64ToFrBytes(DOMAIN_NULLIFIER), nk, rho, uint64ToFrBytes(idx));
 }
 
@@ -162,18 +198,21 @@ export interface ShieldMerkleProof {
 
 /**
  * Deterministic depth-32 incremental Poseidon Merkle tree matching x/shield on chain.
- * Can be reconstructed incrementally from Query.Notes and queried for proofs against
- * either the latest root or any historical prefix atLeafCount.
+ * Can be reconstructed incrementally from Query.Notes (see syncShieldMerkleTree) and queried
+ * for proofs against either the latest root or any historical prefix atLeafCount.
+ *
+ * Every completed subtree node is kept per level, so a proof (current or historical) costs
+ * O(depth) Poseidon hashes: only the right-edge nodes of a prefix tree are partially filled
+ * (padded with zero[d]) and they are recomputed bottom-up; every other sibling is a stored
+ * complete node or an empty-subtree hash. Memory is about two 32-byte nodes per leaf.
  */
 export class ShieldMerkleTree {
-  private readonly leaves: Uint8Array[] = [];
-  private readonly filledSubtrees: Uint8Array[];
+  /** levels[d][i] is the root of the complete subtree covering leaves [i * 2^d, (i + 1) * 2^d). */
+  private readonly levels: Uint8Array[][] = Array.from({ length: SHIELD_MERKLE_DEPTH + 1 }, () => []);
   private currentRoot: Uint8Array;
 
   constructor(initialLeaves?: readonly Uint8Array[]) {
-    const zeros = shieldZeroHashes();
-    this.filledSubtrees = zeros.slice(0, SHIELD_MERKLE_DEPTH).map((z) => new Uint8Array(z));
-    this.currentRoot = new Uint8Array(zeros[SHIELD_MERKLE_DEPTH]!);
+    this.currentRoot = new Uint8Array(shieldZeroHashes()[SHIELD_MERKLE_DEPTH]!);
     if (initialLeaves !== undefined) {
       for (const leaf of initialLeaves) {
         this.insert(leaf);
@@ -182,7 +221,7 @@ export class ShieldMerkleTree {
   }
 
   get leafCount(): bigint {
-    return BigInt(this.leaves.length);
+    return BigInt(this.levels[0]!.length);
   }
 
   get root(): Uint8Array {
@@ -194,75 +233,107 @@ export class ShieldMerkleTree {
     if (isZero32(commitment)) {
       throw invalidShield('zero commitment cannot be inserted into Merkle tree');
     }
-    const zeros = shieldZeroHashes();
-    const leafIndex = BigInt(this.leaves.length);
-    this.leaves.push(new Uint8Array(commitment));
-
-    let cur: Uint8Array = new Uint8Array(commitment);
-    let curIdx = leafIndex;
-    for (let d = 0; d < SHIELD_MERKLE_DEPTH; d++) {
-      if ((curIdx & 1n) === 0n) {
-        this.filledSubtrees[d] = new Uint8Array(cur);
-        cur = poseidonHashBytes(cur, zeros[d]!);
-      } else {
-        cur = poseidonHashBytes(this.filledSubtrees[d]!, cur);
-      }
-      curIdx >>= 1n;
+    const leaves = this.levels[0]!;
+    if (BigInt(leaves.length) >= SHIELD_MAX_LEAVES) {
+      throw invalidShield('Merkle tree is full (2^32 leaves)');
     }
-    this.currentRoot = cur;
-    return { leafIndex, root: new Uint8Array(cur) };
+    const leafIndex = leaves.length;
+    leaves.push(new Uint8Array(commitment));
+    // Complete every subtree this leaf closes (amortised O(1) hashes per insert).
+    let idx = leafIndex;
+    for (let d = 0; d < SHIELD_MERKLE_DEPTH && idx % 2 === 1; d++) {
+      const level = this.levels[d]!;
+      this.levels[d + 1]!.push(poseidonHashBytes(level[idx - 1]!, level[idx]!));
+      idx = (idx - 1) / 2;
+    }
+    this.currentRoot = this.rightEdge(leaves.length)[SHIELD_MERKLE_DEPTH]!;
+    return { leafIndex: BigInt(leafIndex), root: new Uint8Array(this.currentRoot) };
   }
 
+  /**
+   * Membership proof for leafIndex against the current tree, or against the deterministic
+   * prefix tree of the first atLeafCount leaves (leafIndex < atLeafCount <= leafCount), as
+   * Query.MerkleProof's at_leaf_count does.
+   */
   proof(leafIndex: bigint, atLeafCount?: bigint): ShieldMerkleProof {
-    const targetCount = atLeafCount ?? BigInt(this.leaves.length);
-    if (targetCount <= 0n || targetCount > BigInt(this.leaves.length)) {
-      throw invalidShield(`atLeafCount ${targetCount.toString(10)} out of range [1, ${this.leaves.length}]`);
+    const total = this.levels[0]!.length;
+    const targetCount = atLeafCount ?? BigInt(total);
+    if (typeof targetCount !== 'bigint' || targetCount <= 0n || targetCount > BigInt(total)) {
+      throw invalidShield(`atLeafCount ${String(targetCount)} out of range [1, ${total}]`);
     }
-    if (leafIndex < 0n || leafIndex >= targetCount) {
+    parseLeafIndex('leafIndex', leafIndex);
+    if (leafIndex >= targetCount) {
       throw invalidShield(`leafIndex ${leafIndex.toString(10)} out of range for leafCount ${targetCount.toString(10)}`);
     }
-    const zeros = shieldZeroHashes();
-    let level: Uint8Array[] = this.leaves.slice(0, Number(targetCount));
-    const commitment = new Uint8Array(level[Number(leafIndex)]!);
+    const n = Number(targetCount);
+    const edge = this.rightEdge(n);
     const pathElements: Uint8Array[] = [];
-    let curIdx = leafIndex;
-
+    let idx = Number(leafIndex);
     for (let d = 0; d < SHIELD_MERKLE_DEPTH; d++) {
-      const sibIdx = curIdx ^ 1n;
-      pathElements.push(
-        sibIdx < BigInt(level.length) ? new Uint8Array(level[Number(sibIdx)]!) : new Uint8Array(zeros[d]!),
-      );
-      const nextLen = Math.ceil(level.length / 2);
-      const nextLevel = new Array<Uint8Array>(nextLen);
-      for (let i = 0; i < nextLen; i++) {
-        const left = level[2 * i]!;
-        const right = 2 * i + 1 < level.length ? level[2 * i + 1]! : zeros[d]!;
-        nextLevel[i] = poseidonHashBytes(left, right);
-      }
-      level = nextLevel;
-      curIdx >>= 1n;
+      pathElements.push(new Uint8Array(this.nodeAt(d, idx ^ 1, n, edge)));
+      idx = Math.floor(idx / 2);
     }
     return {
       leafIndex,
       leafCount: targetCount,
-      commitment,
-      root: level[0]!,
+      commitment: new Uint8Array(this.levels[0]![Number(leafIndex)]!),
+      root: new Uint8Array(edge[SHIELD_MERKLE_DEPTH]!),
       pathElements,
     };
   }
+
+  /**
+   * Node (d, i) of the prefix tree with n leaves: a stored complete subtree, an empty subtree,
+   * or the single partially filled right-edge node of that level.
+   */
+  private nodeAt(d: number, i: number, n: number, edge: readonly (Uint8Array | undefined)[]): Uint8Array {
+    const span = 2 ** d;
+    if ((i + 1) * span <= n) return this.levels[d]![i]!;
+    if (i * span >= n) return shieldZeroHashes()[d]!;
+    return edge[d]!;
+  }
+
+  /**
+   * Right-edge nodes of the prefix tree with n >= 1 leaves, bottom-up: edge[d] is node
+   * (d, (n - 1) >> d) when that node is only partially filled, and edge[32] is always the root.
+   */
+  private rightEdge(n: number): (Uint8Array | undefined)[] {
+    const edge: (Uint8Array | undefined)[] = new Array(SHIELD_MERKLE_DEPTH + 1);
+    for (let d = 1; d <= SHIELD_MERKLE_DEPTH; d++) {
+      const i = Math.floor((n - 1) / 2 ** d);
+      if ((i + 1) * 2 ** d <= n) {
+        edge[d] = this.levels[d]![i]!;
+        continue;
+      }
+      edge[d] = poseidonHashBytes(this.nodeAt(d - 1, 2 * i, n, edge), this.nodeAt(d - 1, 2 * i + 1, n, edge));
+    }
+    return edge;
+  }
 }
 
-/** Verifies a depth-32 Poseidon Merkle proof against an expected root. */
+/**
+ * Verifies a depth-32 Poseidon Merkle proof against its root. Returns false (never throws) for
+ * a malformed proof: a leafIndex outside [0, 2^32) or not below leafCount, a wrong path length,
+ * or a commitment, root or path element that is not a canonical BN254 Fr scalar.
+ */
 export function verifyShieldMerkleProof(proof: ShieldMerkleProof): boolean {
   if (proof.pathElements.length !== SHIELD_MERKLE_DEPTH) return false;
-  let cur: Uint8Array = new Uint8Array(proof.commitment);
-  let idx = proof.leafIndex;
-  for (let d = 0; d < SHIELD_MERKLE_DEPTH; d++) {
-    const sib = proof.pathElements[d]!;
-    cur = (idx & 1n) === 0n ? poseidonHashBytes(cur, sib) : poseidonHashBytes(sib, cur);
-    idx >>= 1n;
+  const idx0 = proof.leafIndex;
+  if (typeof idx0 !== 'bigint' || idx0 < 0n || idx0 >= SHIELD_MAX_LEAVES) return false;
+  if (typeof proof.leafCount !== 'bigint' || idx0 >= proof.leafCount || proof.leafCount > SHIELD_MAX_LEAVES) return false;
+  if (!isCanonicalFrBytes(proof.root)) return false;
+  try {
+    let cur: Uint8Array = new Uint8Array(proof.commitment);
+    let idx = idx0;
+    for (let d = 0; d < SHIELD_MERKLE_DEPTH; d++) {
+      const sib = proof.pathElements[d]!;
+      cur = (idx & 1n) === 0n ? poseidonHashBytes(cur, sib) : poseidonHashBytes(sib, cur);
+      idx >>= 1n;
+    }
+    return bytesEqual(cur, proof.root);
+  } catch {
+    return false;
   }
-  return bytesEqual(cur, proof.root);
 }
 
 /** Digest and 253-bit Fr projection returned by every shield binding and refund-salt helper. */
@@ -316,8 +387,8 @@ export function shieldCreateSessionBindingV1(input: ShieldCreateSessionBindingIn
 
   return finalizeBinding(SHIELD_CREATE_SESSION_BINDING_DOMAIN, [
     uint32BE(schemaVersion),
-    enc.encode(input.chainId),
-    uint32BE(input.circuitVersion),
+    parseChainId(input.chainId),
+    uint32BE(parseCircuitVersion(input.circuitVersion)),
     parseAddress20('relayer_address', input.relayerAddress),
     input.ownerPubkey,
     parseBuilder20(input.initialBuilder),
@@ -361,8 +432,8 @@ export function shieldDepositSessionBindingV1(input: ShieldDepositSessionBinding
 
   return finalizeBinding(SHIELD_DEPOSIT_SESSION_BINDING_DOMAIN, [
     uint32BE(schemaVersion),
-    enc.encode(input.chainId),
-    uint32BE(input.circuitVersion),
+    parseChainId(input.chainId),
+    uint32BE(parseCircuitVersion(input.circuitVersion)),
     parseAddress20('relayer_address', input.relayerAddress),
     sessionIdBytes,
     input.refundOwnerBinding,
@@ -390,9 +461,16 @@ export function shieldMergeSplitBindingV1(input: ShieldMergeSplitBindingInput): 
   if (memos.length !== 0 && memos.length !== input.outputCommitments.length) {
     throw invalidShield('encrypted_memos must be empty or match output_commitments length');
   }
-  for (const cm of input.outputCommitments) {
+  let nonzeroOutputs = 0;
+  input.outputCommitments.forEach((cm, i) => {
     validateCanonicalFrBytes(cm);
-  }
+    if (!isZero32(cm)) nonzeroOutputs++;
+    else if (memos.length !== 0 && memos[i]!.length !== 0) {
+      throw invalidShield(`encrypted_memos[${i}] must be empty for an all-zero output commitment`);
+    }
+  });
+  // Contract §4.7: at least one output commitment must be nonzero.
+  if (nonzeroOutputs === 0) throw invalidShield('at least one output commitment must be nonzero');
   const cmFrame = canonicalFrameBytes(
     uint32BE(input.outputCommitments.length),
     ...input.outputCommitments,
@@ -404,8 +482,8 @@ export function shieldMergeSplitBindingV1(input: ShieldMergeSplitBindingInput): 
 
   return finalizeBinding(SHIELD_MERGE_SPLIT_BINDING_DOMAIN, [
     uint32BE(schemaVersion),
-    enc.encode(input.chainId),
-    uint32BE(input.circuitVersion),
+    parseChainId(input.chainId),
+    uint32BE(parseCircuitVersion(input.circuitVersion)),
     parseAddress20('relayer_address', input.relayerAddress),
     cmFrame,
     uint64BE(parseU64('relay_fee', input.relayFee)),
@@ -429,15 +507,22 @@ export function shieldWithdrawBindingV1(input: ShieldWithdrawBindingInput): Shie
   const schemaVersion = input.schemaVersion ?? 1;
   if (schemaVersion !== 1) throw invalidShield(`schemaVersion must be 1, got ${schemaVersion}`);
   validateCanonicalFrBytes(input.changeCommitment);
+  const signer = parseAddress20('signer_address', input.signerAddress);
+  const recipient = parseAddress20('recipient_address', input.recipientAddress);
+  const relayFee = parseU64('relay_fee', input.relayFee);
+  // Contract §4.7 / §6: a withdrawal the recipient signs directly carries no relay fee.
+  if (bytesEqual(signer, recipient) && relayFee !== 0n) {
+    throw invalidShield('relay_fee must be 0 when signer_address equals recipient_address');
+  }
 
   return finalizeBinding(SHIELD_WITHDRAW_BINDING_DOMAIN, [
     uint32BE(schemaVersion),
-    enc.encode(input.chainId),
-    uint32BE(input.circuitVersion),
-    parseAddress20('signer_address', input.signerAddress),
-    parseAddress20('recipient_address', input.recipientAddress),
+    parseChainId(input.chainId),
+    uint32BE(parseCircuitVersion(input.circuitVersion)),
+    signer,
+    recipient,
     uint64BE(parseU64('withdraw_amount', input.withdrawAmount)),
-    uint64BE(parseU64('relay_fee', input.relayFee)),
+    uint64BE(relayFee),
     input.changeCommitment,
     input.changeEncryptedMemo ?? EMPTY_BYTES,
   ]);
@@ -456,7 +541,7 @@ export function shieldRefundSaltV1(
     throw invalidShield(`payout_seq must be in [1, uint64_max], got ${payoutSeq.toString(10)}`);
   }
   return finalizeBinding(SHIELD_REFUND_SALT_DOMAIN, [
-    enc.encode(chainId),
+    parseChainId(chainId),
     sessionIdBytes,
     uint64BE(payoutSeq),
   ]);

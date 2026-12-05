@@ -4,8 +4,8 @@ import { bytesToBase64 as base64 } from '../codec/wire';
 import { ProtoReader, ProtoWriter } from '../codec/protobuf';
 import { TrueOpenError } from '../errors/errors';
 import type { AminoJsonValue, AminoMsg } from '../transport/amino-json';
-import { atomicAmount } from '../transport/session-funding';
-import { SHIELD_PROOF_BYTES } from './notes';
+import { bytesEqual, toHex } from '../util/bytes';
+import { SHIELD_PROOF_BYTES, parseCircuitVersion, parseShieldAmount } from './notes';
 import { isZero32, validateCanonicalFrBytes } from './poseidon';
 
 export const SHIELD_TYPE_URL = {
@@ -35,7 +35,7 @@ function encodeAmount(atomicUnits: string): Uint8Array {
 /** shield.v1.MsgDepositShield input. */
 export interface MsgDepositShieldInput {
   readonly depositorAddress: string;
-  /** Fixed denomination in atomic units matching ShieldParamsV1.shield_denominations. */
+  /** Fixed denomination in atomic units matching ShieldParamsV1.shield_denominations (positive, uint64). */
   readonly amount: string;
   /** 32-byte canonical BN254 Fr scalar: Poseidon3(DOMAIN_NOTE_SECRET, pk, rho). */
   readonly noteSecretCommitment: Uint8Array;
@@ -50,13 +50,21 @@ export interface MsgDepositShieldResult {
   readonly status: string;
 }
 
-export function encodeMsgDepositShield(m: MsgDepositShieldInput): Uint8Array {
+function invalidShieldMsg(why: string): TrueOpenError {
+  return new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SHIELD_INVALID', `shielded pool: ${why}`);
+}
+
+function validateDepositInput(m: MsgDepositShieldInput): string {
   canonicalAccountAddressBytes('depositor_address', m.depositorAddress);
-  const amt = atomicAmount(m.amount);
   validateCanonicalFrBytes(m.noteSecretCommitment);
+  return parseShieldAmount('amount', m.amount, true);
+}
+
+export function encodeMsgDepositShield(m: MsgDepositShieldInput): Uint8Array {
+  const amount = validateDepositInput(m);
   const w = new ProtoWriter()
     .string(1, m.depositorAddress)
-    .message(2, encodeAmount(amt.atomicUnits))
+    .message(2, encodeAmount(amount))
     .bytes(3, m.noteSecretCommitment);
   if (m.encryptedMemo !== undefined && m.encryptedMemo.length > 0) {
     w.bytes(4, m.encryptedMemo);
@@ -104,12 +112,10 @@ export function decodeMsgDepositShieldResponse(data: Uint8Array): MsgDepositShie
 }
 
 export function aminoMsgDepositShield(m: MsgDepositShieldInput): AminoMsg {
-  canonicalAccountAddressBytes('depositor_address', m.depositorAddress);
-  const amt = atomicAmount(m.amount);
-  validateCanonicalFrBytes(m.noteSecretCommitment);
+  const amount = validateDepositInput(m);
   const value: { [key: string]: AminoJsonValue } = {
     depositor_address: m.depositorAddress,
-    amount: { atomic_units: amt.atomicUnits },
+    amount: { atomic_units: amount },
     note_secret_commitment: base64(m.noteSecretCommitment),
   };
   if (m.encryptedMemo !== undefined && m.encryptedMemo.length > 0) {
@@ -122,13 +128,16 @@ export function aminoMsgDepositShield(m: MsgDepositShieldInput): AminoMsg {
 export interface MsgWithdrawShieldInput {
   readonly signerAddress: string;
   readonly recipientAddress: string;
+  /** Integer in [1, 2^32 - 1]. */
   readonly circuitVersion: number;
   /** 128-byte compressed BN254 Groth16 proof (A || B || C). */
   readonly proof: Uint8Array;
   readonly merkleRoot: Uint8Array;
   readonly nullifiers: readonly Uint8Array[];
   readonly changeCommitment: Uint8Array;
+  /** Fixed denomination in atomic units (positive, uint64). */
   readonly withdrawAmount: string;
+  /** Must be "0" when signerAddress equals recipientAddress (a direct withdrawal). */
   readonly relayFee: string;
   readonly changeEncryptedMemo?: Uint8Array;
 }
@@ -139,30 +148,56 @@ export interface MsgWithdrawShieldResult {
   readonly status: string;
 }
 
-function validateWithdrawInput(m: MsgWithdrawShieldInput): void {
-  canonicalAccountAddressBytes('signer_address', m.signerAddress);
-  canonicalAccountAddressBytes('recipient_address', m.recipientAddress);
-  if (!Number.isInteger(m.circuitVersion) || m.circuitVersion <= 0) {
-    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SHIELD_INVALID', 'circuit_version must be positive');
+/**
+ * Fields every spend message shares (contract §4): a 128-byte proof, a canonical root and
+ * pairwise-distinct canonical nullifiers, and a circuit_version in [1, 2^32 - 1].
+ */
+export function validateShieldSpendCommon(
+  circuitVersion: number,
+  proof: Uint8Array,
+  merkleRoot: Uint8Array,
+  nullifiers: readonly Uint8Array[],
+): void {
+  parseCircuitVersion(circuitVersion);
+  if (!(proof instanceof Uint8Array) || proof.length !== SHIELD_PROOF_BYTES) {
+    throw invalidShieldMsg(`proof must be ${SHIELD_PROOF_BYTES} bytes`);
   }
-  if (m.proof.length !== SHIELD_PROOF_BYTES) {
-    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SHIELD_INVALID', `proof must be ${SHIELD_PROOF_BYTES} bytes`);
-  }
-  validateCanonicalFrBytes(m.merkleRoot);
-  if (m.nullifiers.length === 0) {
-    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SHIELD_INVALID', 'at least one nullifier is required');
-  }
-  for (const nf of m.nullifiers) validateCanonicalFrBytes(nf);
-  validateCanonicalFrBytes(m.changeCommitment);
-  if (isZero32(m.changeCommitment) && m.changeEncryptedMemo !== undefined && m.changeEncryptedMemo.length > 0) {
-    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SHIELD_INVALID', 'change_encrypted_memo must be empty when change_commitment is zero');
+  validateCanonicalFrBytes(merkleRoot);
+  if (nullifiers.length === 0) throw invalidShieldMsg('at least one nullifier is required');
+  const seen = new Set<string>();
+  for (const nf of nullifiers) {
+    validateCanonicalFrBytes(nf);
+    const key = toHex(nf);
+    if (seen.has(key)) throw invalidShieldMsg('nullifiers must be pairwise distinct');
+    seen.add(key);
   }
 }
 
+/** A change commitment is canonical, and an all-zero (no change) one carries no memo. */
+export function validateShieldChange(changeCommitment: Uint8Array, changeEncryptedMemo: Uint8Array | undefined): void {
+  validateCanonicalFrBytes(changeCommitment);
+  if (isZero32(changeCommitment) && changeEncryptedMemo !== undefined && changeEncryptedMemo.length > 0) {
+    throw invalidShieldMsg('change_encrypted_memo must be empty when change_commitment is zero');
+  }
+}
+
+/** Checks a MsgWithdrawShield the way the direct and the relayed paths both need it. */
+export function validateMsgWithdrawShield(m: MsgWithdrawShieldInput): { readonly withdrawAmount: string; readonly relayFee: string } {
+  const signer = canonicalAccountAddressBytes('signer_address', m.signerAddress);
+  const recipient = canonicalAccountAddressBytes('recipient_address', m.recipientAddress);
+  validateShieldSpendCommon(m.circuitVersion, m.proof, m.merkleRoot, m.nullifiers);
+  validateShieldChange(m.changeCommitment, m.changeEncryptedMemo);
+  const withdrawAmount = parseShieldAmount('withdraw_amount', m.withdrawAmount, true);
+  const relayFee = parseShieldAmount('relay_fee', m.relayFee);
+  // Contract §4.7 / §6: the recipient signing its own withdrawal pays no relay fee.
+  if (bytesEqual(signer, recipient) && relayFee !== '0') {
+    throw invalidShieldMsg('relay_fee must be 0 when signer_address equals recipient_address');
+  }
+  return { withdrawAmount, relayFee };
+}
+
 export function encodeMsgWithdrawShield(m: MsgWithdrawShieldInput): Uint8Array {
-  validateWithdrawInput(m);
-  const wAmt = atomicAmount(m.withdrawAmount);
-  const feeAmt = atomicAmount(m.relayFee);
+  const { withdrawAmount, relayFee } = validateMsgWithdrawShield(m);
   const w = new ProtoWriter()
     .string(1, m.signerAddress)
     .string(2, m.recipientAddress)
@@ -171,8 +206,8 @@ export function encodeMsgWithdrawShield(m: MsgWithdrawShieldInput): Uint8Array {
     .bytes(5, m.merkleRoot);
   for (const nf of m.nullifiers) w.bytes(6, nf);
   w.bytes(7, m.changeCommitment)
-    .message(8, encodeAmount(wAmt.atomicUnits))
-    .message(9, encodeAmount(feeAmt.atomicUnits));
+    .message(8, encodeAmount(withdrawAmount))
+    .message(9, encodeAmount(relayFee));
   if (m.changeEncryptedMemo !== undefined && m.changeEncryptedMemo.length > 0) {
     w.bytes(10, m.changeEncryptedMemo);
   }
@@ -211,9 +246,7 @@ export function decodeMsgWithdrawShieldResponse(data: Uint8Array): MsgWithdrawSh
 }
 
 export function aminoMsgWithdrawShield(m: MsgWithdrawShieldInput): AminoMsg {
-  validateWithdrawInput(m);
-  const wAmt = atomicAmount(m.withdrawAmount);
-  const feeAmt = atomicAmount(m.relayFee);
+  const { withdrawAmount, relayFee } = validateMsgWithdrawShield(m);
   const value: { [key: string]: AminoJsonValue } = {
     signer_address: m.signerAddress,
     recipient_address: m.recipientAddress,
@@ -222,8 +255,8 @@ export function aminoMsgWithdrawShield(m: MsgWithdrawShieldInput): AminoMsg {
     merkle_root: base64(m.merkleRoot),
     nullifiers: m.nullifiers.map(base64),
     change_commitment: base64(m.changeCommitment),
-    withdraw_amount: { atomic_units: wAmt.atomicUnits },
-    relay_fee: { atomic_units: feeAmt.atomicUnits },
+    withdraw_amount: { atomic_units: withdrawAmount },
+    relay_fee: { atomic_units: relayFee },
   };
   if (m.changeEncryptedMemo !== undefined && m.changeEncryptedMemo.length > 0) {
     value.change_encrypted_memo = base64(m.changeEncryptedMemo);

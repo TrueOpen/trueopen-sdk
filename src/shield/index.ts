@@ -3,6 +3,8 @@ export {
   SHIELD_FIELD_BYTES,
   isZero32,
   bytesToCanonicalFr,
+  isCanonicalFrBytes,
+  nonzeroCanonicalFrHash32,
   validateCanonicalFrBytes,
   frToBytes32,
   uint64ToFrBytes,
@@ -14,6 +16,7 @@ export {
 export {
   SHIELD_MERKLE_DEPTH,
   SHIELD_PROOF_BYTES,
+  SHIELD_MAX_LEAVES,
   DOMAIN_SPEND_PK,
   DOMAIN_NULLIFIER_KEY,
   DOMAIN_NOTE_SECRET,
@@ -64,7 +67,26 @@ export type {
   MsgWithdrawShieldInput,
   MsgWithdrawShieldResult,
 } from './shield-msgs';
-export { ShieldRelayClient } from './relay-client';
+export {
+  ShieldRelayClient,
+  SHIELD_RELAY_REJECTED_PRECHECK,
+  SHIELD_RELAY_REJECTED_CHAIN,
+  SHIELD_RELAY_STATUS_INVALID,
+} from './relay-client';
+export type {
+  RelayCreateShieldedSessionParams,
+  RelayDepositShieldedSessionParams,
+  RelayMergeSplitShieldParams,
+  RelayWithdrawShieldParams,
+} from './relay-client';
+export type {
+  GetShieldRelayPolicyResponse,
+  RelayCreateShieldedSessionResponse,
+  RelayDepositShieldedSessionResponse,
+  RelayMergeSplitShieldResponse,
+  RelayWithdrawShieldResponse,
+} from '../gen/nexus/v1/shield_relay_pb.js';
+export type { ShieldInsertedLeafV1 } from '../gen/shield/v1/shield_pb.js';
 export { ShieldRestReader } from './rest-reader';
 export type {
   ShieldParamsView,

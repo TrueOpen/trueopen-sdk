@@ -66,6 +66,28 @@ export type {
 } from './shield-msgs';
 export { ShieldRelayClient } from './relay-client';
 export { ShieldRestReader } from './rest-reader';
+export {
+  BN254_FP_MODULUS,
+  encodeSnarkjsProofToGnark128,
+  encodeSnarkjsVkToGnarkBytes,
+  buildCreateSessionWitness,
+  buildDepositSessionWitness,
+  buildMergeSplitWitness,
+  buildWithdrawWitness,
+  proveShieldWithSnarkjs,
+} from './groth16';
+export type {
+  SnarkjsGroth16Proof,
+  SnarkjsVerifyingKey,
+  SnarkjsGroth16Prover,
+  ShieldProofResult,
+  ShieldWitnessInputNote,
+  ShieldWitnessOutputNote,
+  CreateSessionWitnessParams,
+  DepositSessionWitnessParams,
+  MergeSplitWitnessParams,
+  WithdrawWitnessParams,
+} from './groth16';
 export type {
   ShieldParamsView,
   ShieldPoolStatusView,

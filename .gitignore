@@ -7,3 +7,6 @@ dist/
 .omc/
 .DS_Store
 examples/_poll.mjs
+circuits/shield/build/
+circuits/shield/node_modules/
+circuits/shield/package-lock.json

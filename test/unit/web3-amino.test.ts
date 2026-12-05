@@ -318,8 +318,8 @@ describe('canonical JSON and typed data edge cases', () => {
       '{"a":"\\u003c\\u003e\\u0026\\u2028\\u2029","b":"\\b\\f\\n\\r\\t\\u001f","c":[true,false]}',
     );
   });
-  it('refuses numbers, null and lone surrogates', () => {
-    expect(() => canonicalJson(1 as never)).toThrow(/strings, booleans/);
+  it('refuses non-integer numbers, null and lone surrogates', () => {
+    expect(() => canonicalJson(1.5 as never)).toThrow(/strings, booleans/);
     expect(() => canonicalJson(null as never)).toThrow(/strings, booleans/);
     expect(() => canonicalJson('\ud800')).toThrow(/well-formed/);
   });
@@ -349,7 +349,7 @@ describe('canonical JSON and typed data edge cases', () => {
   it('refuses what the node would not sign: numbers, null, mixed arrays, extra top-level keys, bad chain id', () => {
     const doc = (value: unknown, extra: Record<string, unknown> = {}) =>
       JSON.stringify({ account_number: '0', chain_id: 'c', fee: { amount: [], gas: '0' }, memo: '', msgs: [{ type: 'x/M', value }], sequence: '0', ...extra });
-    expect(() => cosmosWeb3TypedData(1n, doc({ n: 1 }))).toThrow(/numbers/);
+    expect(() => cosmosWeb3TypedData(1n, doc({ n: 1.5 }))).toThrow(/number/);
     expect(() => cosmosWeb3TypedData(1n, doc({ n: null }))).toThrow(/null/);
     expect(() => cosmosWeb3TypedData(1n, doc({ n: ['a', true] }))).toThrow(/mixes/);
     expect(() => cosmosWeb3TypedData(1n, doc({ a: 'x' }, { extra: 'y' }))).toThrow(/outside the Tx type/);

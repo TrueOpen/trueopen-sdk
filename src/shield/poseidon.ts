@@ -1,3 +1,4 @@
+import { strictHash32 } from '../codec/hash32';
 import { TrueOpenError } from '../errors/errors';
 import {
   POSEIDON_C,
@@ -46,6 +47,28 @@ export function bytesToCanonicalFr(b: Uint8Array): bigint {
 export function validateCanonicalFrBytes(b: Uint8Array): Uint8Array {
   bytesToCanonicalFr(b);
   return b;
+}
+
+/** Reports whether b is a canonical 32-byte big-endian BN254 Fr scalar (< r), without throwing. */
+export function isCanonicalFrBytes(b: Uint8Array): boolean {
+  try {
+    bytesToCanonicalFr(b);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Decodes a Hash32 text (`0x` + 64 lowercase hex) that must be a nonzero canonical BN254 Fr
+ * scalar, such as a SHIELD_NOTE refund target's note_commitment (which carries the shielded
+ * refund_owner_binding). The chain rejects zero and values >= r.
+ */
+export function nonzeroCanonicalFrHash32(field: string, text: string): Uint8Array {
+  const bytes = strictHash32(field, text);
+  if (!isCanonicalFrBytes(bytes)) throw invalidFr(`${field} is >= BN254 Fr modulus`);
+  if (isZero32(bytes)) throw invalidFr(`${field} must be nonzero`);
+  return bytes;
 }
 
 /** Encodes a canonical BN254 Fr scalar [0, r-1] as 32 big-endian bytes. */

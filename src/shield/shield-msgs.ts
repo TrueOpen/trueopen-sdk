@@ -1,5 +1,6 @@
 import { canonicalAccountAddressBytes } from '../codec/address';
 import { hash32Text } from '../codec/hash32';
+import { bytesToBase64 as base64 } from '../codec/wire';
 import { ProtoReader, ProtoWriter } from '../codec/protobuf';
 import { TrueOpenError } from '../errors/errors';
 import type { AminoJsonValue, AminoMsg } from '../transport/amino-json';
@@ -29,12 +30,6 @@ function mutationStatus(value: bigint): string {
 
 function encodeAmount(atomicUnits: string): Uint8Array {
   return new ProtoWriter().string(1, atomicUnits).finish();
-}
-
-function base64(bytes: Uint8Array): string {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s);
 }
 
 /** shield.v1.MsgDepositShield input. */

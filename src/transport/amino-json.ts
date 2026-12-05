@@ -1,5 +1,7 @@
 import type { StdFee } from '@cosmjs/stargate';
 import { strictHash32 } from '../codec/hash32';
+import { bytesToBase64 as base64 } from '../codec/wire';
+import { nonzeroCanonicalFrHash32 } from '../shield/poseidon';
 import { TrueOpenError } from '../errors/errors';
 import { TYPE_URL, sessionKeyAction, validateGrant } from './task-msgs';
 import type { MsgCancelOrder, MsgCreateIsolatedSession, MsgCreateSession, MsgUpdateSessionKey, SessionKeyGrant } from './task-msgs';
@@ -52,12 +54,6 @@ function local(code: string, message: string): TrueOpenError {
   return new TrueOpenError('SDK_LOCAL', code, message);
 }
 
-function base64(bytes: Uint8Array): string {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s);
-}
-
 /** SessionKeyGrantV1: session_key and expiry_height are omitempty, spend_cap is not. */
 function aminoGrant(g: SessionKeyGrant): { [key: string]: AminoJsonValue } {
   validateGrant(g);
@@ -92,7 +88,7 @@ export function aminoMsgCreateIsolatedSession(m: MsgCreateIsolatedSession): Amin
   const refundTarget: { [key: string]: AminoJsonValue } =
     m.refundTarget.kind === 'ACCOUNT'
       ? { kind: 1, account_address: m.refundTarget.accountAddress }
-      : { kind: 2, note_commitment: base64(strictHash32('refund_target.note_commitment', m.refundTarget.noteCommitment)) };
+      : { kind: 2, note_commitment: base64(nonzeroCanonicalFrHash32('refund_target.note_commitment', m.refundTarget.noteCommitment)) };
   const value: { [key: string]: AminoJsonValue } = {
     refund_target: refundTarget,
     initial_deposit: { atomic_units: atomicAmount(m.initialDeposit).atomicUnits },

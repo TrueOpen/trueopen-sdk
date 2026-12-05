@@ -250,6 +250,27 @@ describe('MsgCreateIsolatedSession protobuf, Amino, and Web3 EIP-712 parity', ()
     expect(toHex(regBytes)).toBe(toHex(encoded));
   });
 
+  it('refuses a SHIELD_NOTE note_commitment that is zero or >= BN254 r on every write path', () => {
+    const r = '30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001';
+    const rMinus1 = '30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000';
+    const msg = (noteCommitment: string) => ({
+      funderAddress: addr, ownerPubkey: pubkey, ownerProofSignature: sig,
+      refundTarget: { kind: 'SHIELD_NOTE' as const, noteCommitment }, initialDeposit: '1000000', adminReserve: '50000', initialBuilder: addr,
+    });
+    const proofInput = { ...inputFromVector(fixture.vectors[0]!) };
+    for (const bad of [`0x${'00'.repeat(32)}`, `0x${r}`, `0x${'cc'.repeat(32)}`]) {
+      const fr = expect.objectContaining({ code: 'SDK_LOCAL_SHIELD_INVALID_FR' });
+      expect(() => encodeMsgCreateIsolatedSession(msg(bad)), bad).toThrow(fr);
+      expect(() => aminoMsgCreateIsolatedSession(msg(bad)), bad).toThrow(fr);
+      expect(() => isolatedSessionOwnerProofDigest({ ...proofInput, refundTarget: { kind: 'SHIELD_NOTE', noteCommitment: bad } }), bad).toThrow(fr);
+    }
+    for (const good of [`0x${rMinus1}`, `0x${'1c'.repeat(32)}`]) {
+      expect(() => encodeMsgCreateIsolatedSession(msg(good))).not.toThrow();
+      expect(() => aminoMsgCreateIsolatedSession(msg(good))).not.toThrow();
+      expect(() => isolatedSessionOwnerProofDigest({ ...proofInput, refundTarget: { kind: 'SHIELD_NOTE', noteCommitment: good } })).not.toThrow();
+    }
+  });
+
   it('decodes MsgCreateIsolatedSessionResponse produced by generated protobuf schema', () => {
     const sid = new Uint8Array(32).fill(0xab);
     const wireBytes = toBinary(
@@ -308,19 +329,33 @@ describe('MsgCreateIsolatedSession protobuf, Amino, and Web3 EIP-712 parity', ()
     // Digests computed by the node's own Go code (feat/isolated-session-base, cosmos/evm v0.6.3,
     // typed-data chain id 262144) for the same two messages.
     const base = { funderAddress: addr, ownerPubkey: new Uint8Array(33).fill(2), ownerProofSignature: new Uint8Array(64).fill(0x11), initialBuilder: addr };
-    const cases: [string, Parameters<typeof aminoMsgCreateIsolatedSession>[0], string][] = [
-      ['account refund with a session key and a zero reserve', {
+    // The Go vector's note commitment 0xcc..cc is >= BN254 r, which the SDK now refuses to sign
+    // (the chain rejects it at admission). The digest only pins the Amino/typed-data encoding, so
+    // the shield case is built from a canonical commitment and the Go vector's bytes are put back
+    // into the Amino value, bypassing the write-path check.
+    const goNoteCommitment = `0x${'cc'.repeat(32)}`;
+    const shieldNote: Parameters<typeof aminoMsgCreateIsolatedSession>[0] = {
+      ...base, refundTarget: { kind: 'SHIELD_NOTE', noteCommitment: `0x${'1c'.repeat(32)}` }, initialDeposit: '0', adminReserve: '50000',
+    };
+    expect(() => aminoMsgCreateIsolatedSession({ ...shieldNote, refundTarget: { kind: 'SHIELD_NOTE', noteCommitment: goNoteCommitment } }))
+      .toThrow(expect.objectContaining({ code: 'SDK_LOCAL_SHIELD_INVALID_FR' }));
+    const shieldAmino = aminoMsgCreateIsolatedSession(shieldNote);
+    const shieldValue = shieldAmino.value as Record<string, unknown>;
+    const goShieldAmino = {
+      ...shieldAmino,
+      value: { ...shieldValue, refund_target: { kind: 2, note_commitment: Buffer.from(fromHex(goNoteCommitment.slice(2))).toString('base64') } },
+    } as typeof shieldAmino;
+    const cases: [string, ReturnType<typeof aminoMsgCreateIsolatedSession>, string][] = [
+      ['account refund with a session key and a zero reserve', aminoMsgCreateIsolatedSession({
         ...base, refundTarget: { kind: 'ACCOUNT', accountAddress: addr },
         sessionKey: { sessionKey: new Uint8Array(20).fill(0xdd), expiryHeight: 50000n, spendCap: '250000' }, initialDeposit: '1000000', adminReserve: '0',
-      }, 'f15614db34bb50b536eb68e067b37f7889baa1e14ab190d4d659a44076df2a51'],
-      ['shield note refund with a zero deposit', {
-        ...base, refundTarget: { kind: 'SHIELD_NOTE', noteCommitment: `0x${'cc'.repeat(32)}` }, initialDeposit: '0', adminReserve: '50000',
-      }, '32280edb4c802f1306d17ba9da6810ccd2ebed04ea0e69f54835ec611b3a6338'],
+      }), 'f15614db34bb50b536eb68e067b37f7889baa1e14ab190d4d659a44076df2a51'],
+      ['shield note refund with a zero deposit', goShieldAmino, '32280edb4c802f1306d17ba9da6810ccd2ebed04ea0e69f54835ec611b3a6338'],
     ];
-    for (const [name, m, want] of cases) {
+    for (const [name, msg, want] of cases) {
       const doc = canonicalAminoSignDoc({
         chainId: 'trueopen-localnet-1', accountNumber: 7n, sequence: 3n,
-        fee: { amount: [{ amount: '1000', denom: 'uusdc' }], gas: '200000' }, memo: '', msgs: [aminoMsgCreateIsolatedSession(m)],
+        fee: { amount: [{ amount: '1000', denom: 'uusdc' }], gas: '200000' }, memo: '', msgs: [msg],
       });
       expect(toHex(typedDataDigest(cosmosWeb3TypedData(262144n, doc))), name).toBe(want);
     }

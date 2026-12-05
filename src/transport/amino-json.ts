@@ -2,7 +2,7 @@ import type { StdFee } from '@cosmjs/stargate';
 import { strictHash32 } from '../codec/hash32';
 import { TrueOpenError } from '../errors/errors';
 import { TYPE_URL, sessionKeyAction, validateGrant } from './task-msgs';
-import type { MsgCancelOrder, MsgCreateSession, MsgUpdateSessionKey, SessionKeyGrant } from './task-msgs';
+import type { MsgCancelOrder, MsgCreateIsolatedSession, MsgCreateSession, MsgUpdateSessionKey, SessionKeyGrant } from './task-msgs';
 import { SESSION_FUNDING_TYPE_URL, atomicAmount } from './session-funding';
 import type { DepositSessionInput, WithdrawSessionInput } from './session-funding';
 
@@ -23,8 +23,8 @@ import type { DepositSessionInput, WithdrawSessionInput } from './session-fundin
  * empty bytes; uint64 is a decimal string and bytes are standard (padded) Base64.
  */
 
-/** A JSON value as Amino produces it for these Msgs: no numbers, no null. */
-export type AminoJsonValue = string | boolean | readonly AminoJsonValue[] | { readonly [key: string]: AminoJsonValue };
+/** A JSON value as Amino produces it for these Msgs: strings, booleans, safe int32 enum numbers, arrays, and objects. */
+export type AminoJsonValue = string | boolean | number | readonly AminoJsonValue[] | { readonly [key: string]: AminoJsonValue };
 
 /** One Amino Msg: `{ type: amino.name, value }`. */
 export interface AminoMsg {
@@ -35,6 +35,7 @@ export interface AminoMsg {
 /** The amino.name of each task user Msg, as node x/task/types/codec.go registers it. */
 export const AMINO_NAME = {
   createSession: 'trueopen/x/task/MsgCreateSession',
+  createIsolatedSession: 'trueopen/x/task/MsgCreateIsolatedSession',
   updateSessionKey: 'trueopen/x/task/MsgUpdateSessionKey',
   cancelOrder: 'trueopen/x/task/MsgCancelOrder',
   depositSession: 'trueopen/x/task/MsgDepositSession',
@@ -75,6 +76,28 @@ export function aminoMsgCreateSession(m: MsgCreateSession): AminoMsg {
   value.initial_deposit = { atomic_units: atomicAmount(m.initialDeposit ?? '0').atomicUnits };
   if (m.initialBuilder !== undefined && m.initialBuilder !== '') value.initial_builder = m.initialBuilder;
   return { type: AMINO_NAME.createSession, value };
+}
+
+/**
+ * `trueopen/x/task/MsgCreateIsolatedSession`: mirrors Go's `SessionRefundTargetAmino`
+ * flat view (`{kind, account_address? | note_commitment?}`).
+ */
+export function aminoMsgCreateIsolatedSession(m: MsgCreateIsolatedSession): AminoMsg {
+  const refundTarget: { [key: string]: AminoJsonValue } =
+    m.refundTarget.kind === 'ACCOUNT'
+      ? { kind: 1, account_address: m.refundTarget.accountAddress }
+      : { kind: 2, note_commitment: base64(strictHash32('refund_target.note_commitment', m.refundTarget.noteCommitment)) };
+  const value: { [key: string]: AminoJsonValue } = {
+    refund_target: refundTarget,
+    initial_deposit: { atomic_units: atomicAmount(m.initialDeposit).atomicUnits },
+    admin_reserve: { atomic_units: atomicAmount(m.adminReserve).atomicUnits },
+  };
+  if (m.funderAddress !== '') value.funder_address = m.funderAddress;
+  if (m.ownerPubkey.length > 0) value.owner_pubkey = base64(m.ownerPubkey);
+  if (m.ownerProofSignature.length > 0) value.owner_proof_signature = base64(m.ownerProofSignature);
+  if (m.sessionKey !== undefined) value.session_key = aminoGrant(m.sessionKey);
+  if (m.initialBuilder !== '') value.initial_builder = m.initialBuilder;
+  return { type: AMINO_NAME.createIsolatedSession, value };
 }
 
 /** `trueopen/x/task/MsgDepositSession`: `{signer_address, session_id, amount}`. */
@@ -144,6 +167,8 @@ export function aminoMsgFromEncodeObject(msg: { readonly typeUrl: string; readon
   switch (msg.typeUrl) {
     case TYPE_URL.createSession:
       return aminoMsgCreateSession(msg.value as MsgCreateSession);
+    case TYPE_URL.createIsolatedSession:
+      return aminoMsgCreateIsolatedSession(msg.value as MsgCreateIsolatedSession);
     case TYPE_URL.updateSessionKey:
       return aminoMsgUpdateSessionKey(msg.value as MsgUpdateSessionKey);
     case TYPE_URL.cancelOrder:
@@ -252,11 +277,17 @@ function goJsonString(s: string): string {
 export function canonicalJson(value: AminoJsonValue): string {
   if (typeof value === 'string') return goJsonString(value);
   if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) {
+      throw local('SDK_LOCAL_TX_MSG_INVALID', `Amino JSON supports strings, booleans, safe integers, arrays and objects, got number ${value}`);
+    }
+    return value.toString(10);
+  }
   if (Array.isArray(value)) return `[${(value as readonly AminoJsonValue[]).map(canonicalJson).join(',')}]`;
   if (typeof value === 'object' && value !== null && !(value instanceof Uint8Array)) {
     const obj = value as { readonly [key: string]: AminoJsonValue };
     const keys = Object.keys(obj).sort(compareKeys);
     return `{${keys.map((k) => `${goJsonString(k)}:${canonicalJson(obj[k]!)}`).join(',')}}`;
   }
-  throw local('SDK_LOCAL_TX_MSG_INVALID', `Amino JSON supports strings, booleans, arrays and objects, got ${typeof value}`);
+  throw local('SDK_LOCAL_TX_MSG_INVALID', `Amino JSON supports strings, booleans, safe integers, arrays and objects, got ${typeof value}`);
 }

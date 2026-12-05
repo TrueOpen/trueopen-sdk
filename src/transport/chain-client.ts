@@ -1,6 +1,7 @@
 import type { CreateSessionInput, DepositSessionInput, WithdrawSessionInput, DepositSessionResult, WithdrawSessionResult } from './session-funding';
 import type { StreamStateView } from '../types/node';
 import type { SessionKeyGrant, MsgUpdateSessionKeyResponse } from './task-msgs';
+import type { SessionFunder, SessionRefundTarget } from '../session/isolated-session';
 
 /**
  * Read port: node task.v1 Query (the authoritative snapshot).
@@ -21,6 +22,8 @@ export interface ChainClient extends ChainReader {
    * `sessionKey`, the key is registered there too.
    */
   createSession(input?: CreateSessionInput): Promise<CreateSessionResult>;
+  /** Creates an isolated session whose funding and refund target are separated from the fresh one-time owner. */
+  createIsolatedSession?(input: CreateIsolatedSessionInput): Promise<CreateIsolatedSessionResult>;
   /** Adds funds to the Session (owner wallet only). */
   depositSession?(input: DepositSessionInput): Promise<DepositSessionResult>;
   /** Registers a delayed withdrawal or CLOSE (owner wallet only). */
@@ -45,6 +48,23 @@ export interface CreateSessionResult {
   readonly nonce: bigint;
   /** Enum name from hub.v1.MutationStatusV1 (APPLIED / NOOP / ...). */
   readonly status: string;
+}
+
+export interface CreateIsolatedSessionInput {
+  /** 33-byte compressed secp256k1 public key of the one-time owner. */
+  readonly ownerPubkey: Uint8Array;
+  /** 64-byte strict low-S secp256k1 signature over TRUEOPEN_ISOLATED_SESSION_OWNER_PROOF_V1. */
+  readonly ownerProofSignature: Uint8Array;
+  readonly refundTarget: SessionRefundTarget;
+  readonly sessionKey?: SessionKeyGrant;
+  readonly initialDeposit: string;
+  readonly adminReserve: string;
+  readonly initialBuilder: string;
+}
+
+export interface CreateIsolatedSessionResult extends CreateSessionResult {
+  readonly funder: SessionFunder;
+  readonly refundTarget: SessionRefundTarget;
 }
 
 export interface CancelOrderInput {

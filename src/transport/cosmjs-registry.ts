@@ -5,6 +5,7 @@ import { defaultRegistryTypes } from '@cosmjs/stargate';
 import {
   TYPE_URL,
   encodeMsgCreateSession,
+  encodeMsgCreateIsolatedSession,
   encodeMsgCancelOrder,
   encodeMsgUpdateSessionKey,
 } from './task-msgs';
@@ -27,6 +28,7 @@ function outgoingType(encode: (m: never) => Uint8Array): GeneratedType {
 export function taskRegistry(): Registry {
   const registry = new Registry(defaultRegistryTypes);
   registry.register(TYPE_URL.createSession, outgoingType(encodeMsgCreateSession));
+  registry.register(TYPE_URL.createIsolatedSession, outgoingType(encodeMsgCreateIsolatedSession));
   registry.register(TYPE_URL.cancelOrder, outgoingType(encodeMsgCancelOrder));
   registry.register(TYPE_URL.updateSessionKey, outgoingType(encodeMsgUpdateSessionKey));
   registry.register(SESSION_FUNDING_TYPE_URL.depositSession, outgoingType(encodeDepositSession));

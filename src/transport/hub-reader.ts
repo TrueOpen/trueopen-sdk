@@ -13,6 +13,7 @@ import type {
   ProfilePricing,
   TaskFeeRates,
   TaskGenerationLimits,
+  IsolatedSessionParamsView,
   ParticipantTypeName,
   ServiceKeyBinding,
   BeaconView,
@@ -261,6 +262,50 @@ export class HubReader {
   async getMaxSessionKeyBlocks(): Promise<bigint> {
     const body = await this.getJson('/TrueOpen/task/v1/params');
     return u64opt(asObject(asObject(body['params'])['session']), 'max_session_key_blocks');
+  }
+
+  /**
+   * Isolated session governance parameters (`params.isolated_session`).
+   * Absent on schema_version 1 chains and returned as disabled with zero reserve.
+   */
+  async getIsolatedSessionParams(): Promise<IsolatedSessionParamsView> {
+    const body = await this.getJson('/TrueOpen/task/v1/params');
+    const rawIso = asObject(body['params'])['isolated_session'];
+    if (rawIso === undefined || rawIso === null) {
+      return { enabled: false, funderTypes: [], adminReserve: '0' };
+    }
+    const iso = asObject(rawIso);
+    const enabledRaw = iso['isolated_session_enabled'];
+    if (enabledRaw !== undefined && typeof enabledRaw !== 'boolean') {
+      throw malformed('field isolated_session.isolated_session_enabled');
+    }
+    const enabled = enabledRaw === true;
+    const rawTypes = iso['isolated_session_funder_types'];
+    const funderTypes: ('ACCOUNT' | 'SHIELD_POOL')[] = [];
+    if (rawTypes !== undefined && rawTypes !== null) {
+      if (!Array.isArray(rawTypes)) throw malformed('field isolated_session.isolated_session_funder_types');
+      for (const entry of rawTypes) {
+        if (entry === 'SESSION_FUNDER_KIND_V1_ACCOUNT' || entry === 'ACCOUNT' || entry === 1) {
+          funderTypes.push('ACCOUNT');
+        } else if (entry === 'SESSION_FUNDER_KIND_V1_SHIELD_POOL' || entry === 'SHIELD_POOL' || entry === 2) {
+          funderTypes.push('SHIELD_POOL');
+        } else {
+          throw malformed(`field isolated_session.isolated_session_funder_types entry=${String(entry)}`);
+        }
+      }
+    }
+    const reserveObj = iso['isolated_session_admin_reserve'];
+    let adminReserve = '0';
+    if (reserveObj !== undefined && reserveObj !== null) {
+      const units = asObject(reserveObj)['atomic_units'];
+      if (units !== undefined && units !== null && units !== '') {
+        if (typeof units !== 'string' || !/^(0|[1-9][0-9]*)$/.test(units)) {
+          throw malformed('field isolated_session.isolated_session_admin_reserve.atomic_units');
+        }
+        adminReserve = units;
+      }
+    }
+    return { enabled, funderTypes, adminReserve };
   }
 
   /** Latest block height (for choosing a session anchor and computing the order height window). */

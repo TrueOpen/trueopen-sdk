@@ -7,14 +7,18 @@ import { classifyBroadcastError, sessionTxFailureCode } from '../errors/classify
 import {
   TYPE_URL,
   encodeMsgCreateSession,
+  encodeMsgCreateIsolatedSession,
   decodeMsgCreateSessionResponse,
+  decodeMsgCreateIsolatedSessionResponse,
   decodeMsgCancelOrderResponse,
   decodeMsgUpdateSessionKeyResponse,
 } from './task-msgs';
-import type { MsgUpdateSessionKeyResponse } from './task-msgs';
+import type { MsgCreateIsolatedSession, MsgUpdateSessionKeyResponse } from './task-msgs';
 import type {
   ChainReader,
   ChainClient,
+  CreateIsolatedSessionInput,
+  CreateIsolatedSessionResult,
   CreateSessionResult,
   CancelOrderInput,
   CancelOrderResult,
@@ -164,6 +168,30 @@ export class CosmjsChainWriter {
     return { sessionId: r.sessionId, owner: this.opts.signerAddress, nonce: r.sessionNonce, status: r.status };
   }
 
+  async createIsolatedSession(input: CreateIsolatedSessionInput): Promise<CreateIsolatedSessionResult> {
+    const msg: MsgCreateIsolatedSession = {
+      funderAddress: this.opts.signerAddress,
+      ownerPubkey: input.ownerPubkey,
+      ownerProofSignature: input.ownerProofSignature,
+      refundTarget: input.refundTarget,
+      ...(input.sessionKey !== undefined ? { sessionKey: input.sessionKey } : {}),
+      initialDeposit: input.initialDeposit,
+      adminReserve: input.adminReserve,
+      initialBuilder: input.initialBuilder,
+    };
+    encodeMsgCreateIsolatedSession(msg);
+    const res = await this.broadcast([{ typeUrl: TYPE_URL.createIsolatedSession, value: msg }]);
+    const r = decodeMsgCreateIsolatedSessionResponse(firstResponse(res, TYPE_URL.createIsolatedSession));
+    return {
+      sessionId: r.sessionId,
+      owner: r.owner,
+      nonce: r.sessionNonce,
+      status: r.status,
+      funder: { kind: 'ACCOUNT', accountAddress: this.opts.signerAddress },
+      refundTarget: input.refundTarget,
+    };
+  }
+
   async depositSession(input: DepositSessionInput) {
     const typeUrl = SESSION_FUNDING_TYPE_URL.depositSession;
     const tx = await this.broadcast([{ typeUrl, value: { ...input, signer: this.opts.signerAddress } }]);
@@ -209,6 +237,7 @@ export function composeChainClient(reader: ChainReader, writer: CosmjsChainWrite
     querySession: (id) => reader.querySession(id),
     querySessionNonce: (a) => reader.querySessionNonce(a),
     createSession: (i) => writer.createSession(i),
+    createIsolatedSession: (i) => writer.createIsolatedSession(i),
     depositSession: (i) => writer.depositSession(i),
     withdrawSession: (i) => writer.withdrawSession(i),
     cancelOrder: (i) => writer.cancelOrder(i),

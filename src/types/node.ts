@@ -1,4 +1,6 @@
 
+import type { SessionFunder, SessionRefundTarget } from '../session/isolated-session';
+
 /** SDK view of node task.v1.StreamState (camelCase mapping). */
 export interface StreamStateView {
   readonly pendingSessionKeyChange?: { readonly kind: string; readonly effectiveHeight: bigint; readonly grant?: { readonly sessionKey: Uint8Array; readonly expiryHeight: bigint; readonly spendCap: string } };
@@ -35,6 +37,10 @@ export interface StreamStateView {
   readonly sessionKeySpendCap: string;
   readonly sessionKeySpent: string;
   readonly sessionKeySetHeight: bigint;
+  /** Present on isolated sessions; absent on public sessions. */
+  readonly funder?: SessionFunder;
+  /** Present on isolated sessions; absent on public sessions. */
+  readonly refundTarget?: SessionRefundTarget;
 }
 
 /**

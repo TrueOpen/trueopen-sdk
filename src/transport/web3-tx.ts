@@ -12,8 +12,8 @@ import type { TypedData, TypedDataSigner } from '../signer/typed-data-signer';
 import { bytesEqual, toHex } from '../util/bytes';
 import { aminoMsgFromEncodeObject, canonicalAminoSignDoc, web3Fee } from './amino-json';
 import type { TxBroadcaster } from './cosmjs-chain-writer';
-import { TYPE_URL, encodeMsgCancelOrder, encodeMsgCreateSession, encodeMsgUpdateSessionKey } from './task-msgs';
-import type { MsgCancelOrder, MsgCreateSession, MsgUpdateSessionKey } from './task-msgs';
+import { TYPE_URL, encodeMsgCancelOrder, encodeMsgCreateIsolatedSession, encodeMsgCreateSession, encodeMsgUpdateSessionKey } from './task-msgs';
+import type { MsgCancelOrder, MsgCreateIsolatedSession, MsgCreateSession, MsgUpdateSessionKey } from './task-msgs';
 import { SESSION_FUNDING_TYPE_URL, encodeDepositSession, encodeWithdrawSession } from './session-funding';
 import type { DepositSessionInput, WithdrawSessionInput } from './session-funding';
 
@@ -60,6 +60,8 @@ export function encodeTaskMsg(msg: EncodeObject): Uint8Array {
   switch (msg.typeUrl) {
     case TYPE_URL.createSession:
       return encodeMsgCreateSession(msg.value as MsgCreateSession);
+    case TYPE_URL.createIsolatedSession:
+      return encodeMsgCreateIsolatedSession(msg.value as MsgCreateIsolatedSession);
     case TYPE_URL.updateSessionKey:
       return encodeMsgUpdateSessionKey(msg.value as MsgUpdateSessionKey);
     case TYPE_URL.cancelOrder:

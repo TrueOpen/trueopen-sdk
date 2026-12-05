@@ -88,9 +88,13 @@ function descending(a: string, b: string): number {
 function primitiveType(v: Json): string {
   if (typeof v === 'boolean') return 'bool';
   if (typeof v === 'string') return 'string';
-  // Amino writes 64-bit integers as strings; a JSON number would go through Go float64 and
-  // geth's int64 parsing, which this encoder does not reproduce.
-  if (typeof v === 'number') throw malformed('JSON numbers are not supported in a signed Msg');
+  // Amino writes 64-bit integers as strings and 32-bit enum values (such as
+  // SessionRefundTargetAmino.kind) as JSON numbers, which WrapTxToTypedData maps to int64.
+  // Reject non-integer or unsafe numbers whose float64 representation would drift.
+  if (typeof v === 'number') {
+    if (!Number.isSafeInteger(v)) throw malformed(`non-integer or unsafe JSON number ${v} is not supported in a signed Msg`);
+    return 'int64';
+  }
   return '';
 }
 

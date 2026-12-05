@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Fixed: an order that was not dispatched no longer waits out the timeout (issues #37, #38)
+
+- **Fixed (#37):** `waitForOutputTrustAnchors` (and `streamOutput` with `waitForAnchors`) watched
+  the Builder event stream only for `DISPATCH_RECORDED`, so an order the Builder reported as
+  `NO_CAPACITY`, `RECORD_REJECTED`, `ASSIGN_TIMEOUT` or `ORDER_EXPIRED` waited until
+  `OUTPUT_TRUST_ANCHOR_TIMEOUT`. Such a report (after the last `ORDER_RECEIVED`), or a NotFound
+  event stream, now starts a chain read, and when it finds no winner the wait ends with the new
+  `OUTPUT_TRUST_ANCHOR_NOT_DISPATCHED` (`details.eventCode`, `ABANDONED` for NotFound).
+- **Added (#38):** after a Builder refuses a sequence with a retry height
+  (`details.dispatchAvailableHeight` of `NO_CAPACITY` / `DISPATCH_NOT_READY`), `openTask` for the
+  same sequence to that Builder before the height is refused locally with
+  `SDK_LOCAL_DISPATCH_RETRY_TOO_EARLY` and nothing is sent; within the epoch the Builder would
+  refuse it again. Recovery to another Builder, and any send from the height on, are unaffected.
+  The height itself was already read from the structured OpenTask error detail.
+
 ### Changed: the dispatch draw check requires the target's frozen weight inputs
 
 - **Changed:** `verifyDispatchDraw` refuses a target that is in the snapshot but whose member view

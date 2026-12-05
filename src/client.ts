@@ -1,4 +1,4 @@
-import { recoverDispatch, type DispatchRecoveryPolicy } from './transport/dispatch-recovery';
+import { dispatchRetryHeight, recoverDispatch, type DispatchRecoveryPolicy } from './transport/dispatch-recovery';
 import { ChainReadCache, hubOrderReads } from './transport/chain-read-cache';
 import type { BuilderSetSnapshot } from './types/hub';
 import { MAX_ORDER_LIFETIME_BLOCKS_V1, validateOrderLifetime } from './order/order-lifetime';
@@ -1156,6 +1156,13 @@ export class TrueOpenClient {
 
   /** Registered session keys loaded on this client, by session (memory only), with their expiry. */
   private readonly registeredKeys: RegisteredSessionKeys;
+  /**
+   * Per `${sessionId}:${orderSequence}:${builder}`, the height that Builder named for retrying
+   * that sequence (dispatch_available_height of NO_CAPACITY / DISPATCH_NOT_READY). Before it the
+   * Builder refuses the sequence again within the epoch, so openTask refuses it locally (issue
+   * #38). Another Builder (recovery's next destination) is not affected.
+   */
+  private readonly dispatchRetryAt = new Map<string, bigint>();
 
   /** config.chainReadCache, when enabled. */
   private readonly readCache: ChainReadCache | undefined;
@@ -1746,6 +1753,7 @@ export class TrueOpenClient {
     if (!stream.boundBuilder) {
       throw local('SDK_LOCAL_SESSION_BINDING_MISSING', `session ${params.sessionId} has no bound Builder; refresh its chain state`);
     }
+    this.checkDispatchRetry(params.sessionId, orderSequence, stream.boundBuilder, head);
     const signer = params.orderSigner ?? 'auto';
     if (signer !== 'auto' && signer !== 'wallet') {
       throw local('SDK_LOCAL_ORDER_SIGNER_INVALID', `orderSigner must be 'auto' or 'wallet', got ${JSON.stringify(signer)}`);
@@ -2057,6 +2065,7 @@ export class TrueOpenClient {
       return { resolved, order: built };
     };
     let { resolved, order } = await orderOn(firstResolved);
+    this.checkDispatchRetry(params.sessionId, orderSequence, dispatchingBuilder, resolved.context.latestHeight);
     const rejectedTaskHash = params[REJECTED_TASK_HASH];
     if (rejectedTaskHash !== undefined && taskOrderHashHex(order) === rejectedTaskHash) {
       // The Builders deleted the rejected order's input and keep a tombstone for it, so the very
@@ -2195,7 +2204,43 @@ export class TrueOpenClient {
    * when `record` is given, re-signs the envelope with a fresh nonce where a Builder needs it,
    * follows a certificate rotation, and maps the fan-out's outcome.
    */
-  private async sendOpenTask(s: {
+  private async sendOpenTask(s: Parameters<TrueOpenClient['sendOpenTaskOnce']>[0]): Promise<OpenTaskResult> {
+    const builder = s.destination ?? (await s.routing).endpoints[0]?.address ?? '';
+    const key = `${s.params.sessionId}:${s.order.orderSequence}:${builder}`;
+    try {
+      const res = await this.sendOpenTaskOnce(s);
+      this.dispatchRetryAt.delete(key);
+      return res;
+    } catch (err) {
+      const height = dispatchRetryHeight(err);
+      if (height !== undefined) this.dispatchRetryAt.set(key, height);
+      throw err;
+    }
+  }
+
+  /**
+   * Refuses a send of `orderSequence` before the height a Builder named for retrying it: within
+   * that VRF epoch the retry continues the earlier attempts' cursor and is refused again
+   * (issue #38). openTaskWithRecovery waits for the height itself, so it is never refused here.
+   */
+  private checkDispatchRetry(sessionId: string, orderSequence: bigint, builder: string, latestHeight: bigint): void {
+    const key = `${sessionId}:${orderSequence}:${builder}`;
+    const at = this.dispatchRetryAt.get(key);
+    if (at === undefined) return;
+    if (latestHeight >= at) {
+      this.dispatchRetryAt.delete(key);
+      return;
+    }
+    throw new TrueOpenError(
+      'SDK_LOCAL',
+      'SDK_LOCAL_DISPATCH_RETRY_TOO_EARLY',
+      `Builder ${builder} refused order_sequence ${orderSequence} of session ${sessionId} until height ${at} (latest ${latestHeight}): ` +
+        'a retry before it is refused again; wait for the height, or use openTaskWithRecovery',
+      { retriable: true, details: { dispatchAvailableHeight: at, latestHeight, orderSequence, builderAddress: builder } },
+    );
+  }
+
+  private async sendOpenTaskOnce(s: {
     readonly params: OpenTaskParams;
     readonly built: BuildOpenTaskResult;
     readonly routing: ReturnType<typeof resolveTaskBuilderEndpoints>;
@@ -2918,6 +2963,14 @@ export class TrueOpenClient {
    * task that ended without a winner, a failed read) is thrown at once. Running out of
    * `timeoutMs` throws `OUTPUT_TRUST_ANCHOR_TIMEOUT`; aborting `signal` throws
    * `OUTPUT_TRUST_ANCHOR_WAIT_ABORTED`.
+   *
+   * With `sessionId`, the event stream also ends the wait early when the order was not
+   * dispatched: after the Builder reports RECORD_REJECTED / NO_CAPACITY / ASSIGN_TIMEOUT /
+   * ORDER_EXPIRED for this attempt (a later ORDER_RECEIVED, a retry, clears the report), or
+   * answers the stream NotFound (it no longer tracks the task), one chain read started after
+   * the report that still finds no winner ends the wait with `OUTPUT_TRUST_ANCHOR_NOT_DISPATCHED`
+   * (`details.eventCode`, `ABANDONED` for NotFound) instead of polling until `timeoutMs`, as
+   * waitForAdmission does. The chain stays the authority: a read that finds the winner wins.
    */
   async waitForOutputTrustAnchors(taskId: string, opts: WaitForOutputTrustAnchorsOptions = {}): Promise<OutputTrustAnchors> {
     return this.waitForAnchorsWithEvents(taskId, opts, this.ingress);
@@ -2959,6 +3012,24 @@ export class TrueOpenClient {
     });
     // The event stream has its own controller so it can close right after its one trigger.
     const eventsDone = new AbortController();
+    // The Builder's report that this attempt was not dispatched, with the report counter when it
+    // landed, and a wake-up for the main loop. A read decides only if it started after it.
+    let report: { readonly eventCode: string; readonly gen: number } | undefined;
+    let reportGen = 0;
+    let fireReport: () => void = () => undefined;
+    let reportP!: Promise<'report'>;
+    const rearmReport = (): void => {
+      reportP = new Promise<'report'>((resolve) => {
+        fireReport = () => resolve('report');
+      });
+    };
+    rearmReport();
+    const setReport = (eventCode: string | undefined): void => {
+      reportGen += 1;
+      report = eventCode === undefined ? undefined : { eventCode, gen: reportGen };
+      if (report !== undefined) fireReport();
+    };
+    const startedAtReport = new Map<number, number>();
 
     // Reads carry a generation number. Only the newest read's PENDING or error counts: an
     // older read that is still in flight when a newer one starts can only win by succeeding,
@@ -2970,6 +3041,7 @@ export class TrueOpenClient {
     const inflight = new Map<number, Promise<ReadOutcome>>();
     const startRead = (): void => {
       const g = ++gen;
+      startedAtReport.set(g, reportGen);
       inflight.set(
         g,
         this.resolveOutputTrustAnchors(taskId, { withReceipt: false }).then(
@@ -2991,9 +3063,18 @@ export class TrueOpenClient {
                 eventsDone.abort();
                 return;
               }
+              // The journal replays from the start and appends a retry's events: only a report
+              // after the last ORDER_RECEIVED is about the current attempt.
+              if (ev.eventCode === ORDER_RECEIVED_EVENT) {
+                if (report !== undefined) setReport(undefined);
+              } else if (ADMISSION_REJECT_EVENTS.has(ev.eventCode)) {
+                setReport(ev.eventCode);
+              }
             }
-          } catch {
-            // A hint only: polling does not depend on it.
+          } catch (e) {
+            // NotFound: the Builder no longer tracks the task, so it abandoned it. Any other
+            // failure is ignored: polling does not depend on the stream.
+            if (isNotFoundError(e)) setReport(ABANDONED_REPORT);
           }
         })();
       }
@@ -3007,19 +3088,35 @@ export class TrueOpenClient {
             kickUsed = true;
             startRead();
           }
-          const r = await Promise.race<ReadOutcome | 'abort' | 'kick'>([
+          const r = await Promise.race<ReadOutcome | 'abort' | 'kick' | 'report'>([
             ...inflight.values(),
             abortedP,
+            reportP,
             ...(kickUsed ? [] : [kickP]),
           ]);
           if (r === 'abort') throw aborted();
           if (r === 'kick') continue;
+          if (r === 'report') {
+            // A report while a read is in flight: start a read now that can decide on it.
+            rearmReport();
+            startRead();
+            continue;
+          }
           inflight.delete(r.gen);
           if (r.ok) return r.value;
           // A stale read's "not yet" (or failure) says nothing the newer read will not.
           if (r.gen !== gen) continue;
           const e = r.error;
           if (!(e instanceof TrueOpenError && e.code === 'OUTPUT_TRUST_ANCHOR_PENDING')) throw e;
+          const rep = report;
+          if (rep !== undefined && (startedAtReport.get(r.gen) ?? 0) >= rep.gen) {
+            throw new TrueOpenError(
+              'NEXUS_INGRESS',
+              'OUTPUT_TRUST_ANCHOR_NOT_DISPATCHED',
+              `task ${taskId}: the Builder reported ${rep.eventCode} and the chain has no winner`,
+              { details: { eventCode: rep.eventCode }, cause: e },
+            );
+          }
           last = e;
           inflight.clear();
         }
@@ -3035,9 +3132,10 @@ export class TrueOpenClient {
           const slept = new Promise<'tick'>((resolve) => {
             timer = setTimeout(() => resolve('tick'), Math.min(pollMs, left));
           });
-          const r = await Promise.race<'tick' | 'abort' | 'kick'>([slept, abortedP, ...(kickUsed ? [] : [kickP])]);
+          const r = await Promise.race<'tick' | 'abort' | 'kick' | 'report'>([slept, abortedP, reportP, ...(kickUsed ? [] : [kickP])]);
           clearTimeout(timer);
           if (r === 'abort') throw aborted();
+          if (r === 'report') rearmReport();
         }
         // A read started after the event (or straight after the sleep it cut short) is the
         // event's one read.

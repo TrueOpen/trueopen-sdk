@@ -629,6 +629,55 @@ it('surfaces the retry height of a NO_CAPACITY refusing an exhausted retry as a 
   expect(dispatchRetryHeight(error)).toBe(1200n);
 });
 
+describe('a retry before the refusing Builder\'s retry height (issue #38)', () => {
+  async function setup(refuseFirst: boolean) {
+    const { OpenTaskResponseSchema } = await import('../../src/gen/nexus/v1/ingress_pb.js');
+    const state = { sends: 0, height: 1_000n };
+    const transport = createRouterTransport(({ service }) => service(IngressAPI, {
+      async openTask(req: AsyncIterable<OpenTaskRequest>) {
+        for await (const _ of req) { void _; }
+        state.sends += 1;
+        if (refuseFirst && state.sends === 1) {
+          throw new ConnectError('NEXUS_INGRESS_NO_CAPACITY: epoch 11: no member of the order is left after rank 4 of 4; dispatchable_height=1200',
+            Code.FailedPrecondition, undefined, [{ desc: OpenTaskResponseSchema, value: { dispatchAvailableHeight: 1200n } }]);
+        }
+        return { taskId: deriveTaskId(SESSION, 0n), accepted: true, reason: '', sessionId: SESSION, status: 1 };
+      },
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any));
+    const client = new TrueOpenClient({
+      chainId: 'trueopen-localnet-1', userAddress: USER, wallet, chain: fakeChain(),
+      hub: Object.assign({}, hub, { getLatestHeight: async (): Promise<bigint> => state.height }),
+      signatureChainId: 424242n, feeDenom: 'utrueopen', ingressTransport: transport, ingressTransportFactory: () => transport,
+    });
+    return { client, state };
+  }
+
+  it('refuses the same sequence locally before the height, under a new key or the same one, and sends from it', async () => {
+    const { client, state } = await setup(true);
+    await expect(client.openTask({ sessionId: SESSION, order, idempotencyKey: 'a' })).rejects.toMatchObject({ code: 'TASK_BUILDER_ALL_ENDPOINTS_FAILED' });
+    expect(state.sends).toBe(1);
+    // A new key (a re-signed order) and the recorded key (an exact resend) are both refused locally.
+    for (const key of ['b', 'a']) {
+      await expect(client.openTask({ sessionId: SESSION, order, idempotencyKey: key })).rejects.toMatchObject({
+        code: 'SDK_LOCAL_DISPATCH_RETRY_TOO_EARLY', retriable: true, details: { dispatchAvailableHeight: 1200n, latestHeight: 1_000n, orderSequence: 0n },
+      });
+    }
+    expect(state.sends).toBe(1);
+    // From the retry height the sequence is sent again.
+    state.height = 1_200n;
+    await expect(client.openTask({ sessionId: SESSION, order, idempotencyKey: 'c' })).resolves.toMatchObject({ accepted: true });
+    expect(state.sends).toBe(2);
+  });
+
+  it('does not affect another sequence or an order that was never refused', async () => {
+    const { client, state } = await setup(false);
+    await expect(client.openTask({ sessionId: SESSION, order, idempotencyKey: 'x' })).resolves.toMatchObject({ accepted: true });
+    await expect(client.openTask({ sessionId: SESSION, order, idempotencyKey: 'y' })).resolves.toMatchObject({ accepted: true });
+    expect(state.sends).toBe(2);
+  });
+});
+
 describe('request envelope expiry', () => {
   it('counts from the current head even when a stale context is passed in (recovery moving Builders)', async () => {
     const seen = { calls: 0, frames: [] as OpenTaskRequest[] };

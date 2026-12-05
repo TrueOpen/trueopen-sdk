@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed: the dispatch draw check requires the target's frozen weight inputs
+
+- **Changed:** `verifyDispatchDraw` refuses a target that is in the snapshot but whose member view
+  has no `weight_inputs` (`DATA_OUTPUT_DISPATCH_TARGET_NOT_IN_POOL`): PHASE1_CONTRACT calls such a
+  snapshot invalid. `CandidatePoolSnapshotMember.weightInputsPresent` reports it (HubReader always
+  sets it; a reader that leaves it undefined is not checked). The non-zero `candidate_weight` check
+  stays the eligibility check: under both weight rules of wire #67 the view's weight is 0 exactly
+  for an ineligible member.
+
 ### Added: image/video orders (wire#69, ANCHOR_DIFFUSION_STEP_SAMPLING_V1)
 
 - **Added:** diffusion profiles end to end on the client side:

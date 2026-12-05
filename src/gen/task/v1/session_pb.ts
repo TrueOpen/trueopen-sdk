@@ -267,7 +267,9 @@ export type SessionRefundTargetV1 = Message<"task.v1.SessionRefundTargetV1"> & {
 
   /**
    * Exactly one branch must be selected, matching kind. An unselected branch is
-   * omitted from canonical REST JSON; a selected note_commitment must be raw32.
+   * omitted from canonical REST JSON; a selected note_commitment must be raw32
+   * (and a nonzero canonical BN254 Fr scalar < r representing refund_owner_binding
+   * when kind is SHIELD_NOTE).
    *
    * @generated from oneof task.v1.SessionRefundTargetV1.destination
    */
@@ -281,7 +283,7 @@ export type SessionRefundTargetV1 = Message<"task.v1.SessionRefundTargetV1"> & {
     case: "accountAddress";
   } | {
     /**
-     * 32-byte shielded note commitment when kind is SHIELD_NOTE.
+     * 32-byte canonical BN254 Fr refund_owner_binding when kind is SHIELD_NOTE.
      *
      * @generated from field: bytes note_commitment = 3;
      */
@@ -1048,7 +1050,8 @@ export enum SessionRefundKindV1 {
   ACCOUNT = 1,
 
   /**
-   * Returns funds to a fixed shielded pool note commitment recorded at session creation.
+   * Returns funds to a fixed shielded pool owner binding recorded at session creation;
+   * each withdrawal or close payout derives its leaf commitment Poseidon3(amount, refund_owner_binding, salt_fr).
    *
    * @generated from enum value: SESSION_REFUND_KIND_V1_SHIELD_NOTE = 2;
    */

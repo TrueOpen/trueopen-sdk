@@ -2,11 +2,11 @@ import { secp256k1 } from '@noble/curves/secp256k1';
 import { ACCOUNT_ADDRESS_PREFIX, canonicalAccountAddressBytes, canonicalOperatorAddressBytes } from '../codec/address';
 import { boolByte, canonicalFrameBytes, uint32BE, uint64BE } from '../codec/domain-hash';
 import { sha256 } from '../codec/hash';
-import { strictHash32 } from '../codec/hash32';
 import { TrueOpenError } from '../errors/errors';
 import { ethAddressBytes, ethSecp256k1Address } from '../signer/eth-secp256k1';
 import type { SessionKeyGrant } from '../transport/task-msgs';
 import { validateGrant } from '../transport/task-msgs';
+import { nonzeroCanonicalFrHash32 } from '../shield/poseidon';
 
 /**
  * Isolated session owner key generation and owner-possession proof helpers.
@@ -41,7 +41,15 @@ export type SessionFunder =
 /** Immutable refund destination of an isolated session (task.v1.SessionRefundTargetV1). */
 export type SessionRefundTarget =
   | { readonly kind: 'ACCOUNT'; readonly accountAddress: string }
-  | { readonly kind: 'SHIELD_NOTE'; readonly noteCommitment: string };
+  | {
+      readonly kind: 'SHIELD_NOTE';
+      /**
+       * Hash32 text (`0x` + 64 lowercase hex). For a shield-funded session it carries the
+       * refund_owner_binding (contract §4.4) that refund notes are committed to, so it must be a
+       * nonzero canonical BN254 Fr scalar (< r); zero and values >= r are refused before signing.
+       */
+      readonly noteCommitment: string;
+    };
 
 /** One-time owner key pair for an isolated session. */
 export interface IsolatedOwnerKeyMaterial {
@@ -175,7 +183,7 @@ export function validateSessionRefundTarget(
   if (target.kind === 'SHIELD_NOTE') {
     return {
       kindNum: SESSION_REFUND_KIND_NUM.SHIELD_NOTE,
-      destinationBytes: strictHash32('refund_target.note_commitment', target.noteCommitment),
+      destinationBytes: nonzeroCanonicalFrHash32('refund_target.note_commitment', target.noteCommitment),
     };
   }
   throw invalid(`unsupported refund_target kind ${JSON.stringify((target as { kind?: unknown }).kind)}`);

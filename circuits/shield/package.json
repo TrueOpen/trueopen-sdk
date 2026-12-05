@@ -1,0 +1,14 @@
+{
+  "name": "trueopen-shield-circuits",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "BN254 Groth16 Circom circuits and dev setup tooling for TrueOpen shielded pool",
+  "scripts": {
+    "build:dev": "node scripts/build_dev_circuits.mjs"
+  },
+  "dependencies": {
+    "circomlib": "^2.0.5",
+    "snarkjs": "^0.7.5"
+  }
+}

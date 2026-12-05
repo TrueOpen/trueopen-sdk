@@ -16,6 +16,8 @@ import { TYPE_URL, encodeMsgCancelOrder, encodeMsgCreateIsolatedSession, encodeM
 import type { MsgCancelOrder, MsgCreateIsolatedSession, MsgCreateSession, MsgUpdateSessionKey } from './task-msgs';
 import { SESSION_FUNDING_TYPE_URL, encodeDepositSession, encodeWithdrawSession } from './session-funding';
 import type { DepositSessionInput, WithdrawSessionInput } from './session-funding';
+import { SHIELD_TYPE_URL, encodeMsgDepositShield, encodeMsgWithdrawShield } from '../shield/shield-msgs';
+import type { MsgDepositShieldInput, MsgWithdrawShieldInput } from '../shield/shield-msgs';
 
 /**
  * The Web3 transaction path: a TxRaw the node accepts on its second signature envelope
@@ -70,6 +72,10 @@ export function encodeTaskMsg(msg: EncodeObject): Uint8Array {
       return encodeDepositSession(msg.value as DepositSessionInput & { signer: string });
     case SESSION_FUNDING_TYPE_URL.withdrawSession:
       return encodeWithdrawSession(msg.value as WithdrawSessionInput & { signer: string });
+    case SHIELD_TYPE_URL.depositShield:
+      return encodeMsgDepositShield(msg.value as MsgDepositShieldInput);
+    case SHIELD_TYPE_URL.withdrawShield:
+      return encodeMsgWithdrawShield(msg.value as MsgWithdrawShieldInput);
     default:
       throw local('SDK_LOCAL_TX_MSG_UNSUPPORTED', `no protobuf encoder for ${msg.typeUrl} on the Web3 path`);
   }

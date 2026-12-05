@@ -104,13 +104,7 @@ export class PinnedHttpsAgent extends HttpsAgent {
         return;
       }
       if (got !== this.expectedHash) {
-        fail(
-          new TrueOpenError(
-            'NEXUS_INGRESS',
-            NEXUS_TLS_PUBKEY_MISMATCH,
-            `${NEXUS_TLS_PUBKEY_MISMATCH}: nexus ${host} presented certificate pubkey sha256 ${got}, chain descriptor commits ${this.expectedHash}`,
-          ),
-        );
+        fail(tlsPubkeyMismatchError(host, got, this.expectedHash));
         return;
       }
       callback(null, socket);
@@ -224,6 +218,15 @@ function warnInsecureHttp(baseUrl: string, warn: ((message: string) => void) | u
   console.warn(message);
 }
 
+/** The structured error isTLSPubkeyMismatch looks for. */
+export function tlsPubkeyMismatchError(host: string, got: string, expected: string): TrueOpenError {
+  return new TrueOpenError(
+    'NEXUS_INGRESS',
+    NEXUS_TLS_PUBKEY_MISMATCH,
+    `${NEXUS_TLS_PUBKEY_MISMATCH}: nexus ${host} presented certificate pubkey sha256 ${got}, chain descriptor commits ${expected}`,
+  );
+}
+
 /** Error code for a handshake verification failure; callers use it to decide whether to re-read the descriptor and retry once. */
 export const NEXUS_TLS_PUBKEY_MISMATCH = 'NEXUS_TLS_PUBKEY_MISMATCH';
 
@@ -260,17 +263,33 @@ export function isTLSPubkeyMismatch(err: unknown): boolean {
  * https is never downgraded to http, whatever the handshake does.
  */
 export function nexusTransportOptions(uri: string, tlsPubkeyHash = '', policy: NexusTransportPolicy = {}): NexusTransportOptions {
+  const { baseUrl, pin } = resolveNexusEndpoint(uri, tlsPubkeyHash, policy);
+  if (pin !== '') {
+    const agent = policy.shareConnections === false ? new PinnedHttpsAgent(pin) : sharedPinnedHttpsAgent(pin);
+    return { baseUrl, httpVersion: '1.1', nodeOptions: { agent } };
+  }
+  return { baseUrl, httpVersion: '1.1' };
+}
+
+/**
+ * Applies the endpoint policy of nexusTransportOptions without choosing an HTTP stack: returns
+ * the http(s) base URL and the certificate pin to enforce (`''` for CA verification on https, or
+ * for an http endpoint that the policy allowed), or throws for a refused endpoint. Shared by the
+ * HTTP/1.1 Connect transport and the HTTP/2 gRPC ShieldRelayService transport.
+ */
+export function resolveNexusEndpoint(
+  uri: string,
+  tlsPubkeyHash = '',
+  policy: Omit<NexusTransportPolicy, 'shareConnections'> = {},
+): { readonly baseUrl: string; readonly pin: string } {
   const baseUrl = nexusHttpBaseUri(uri);
   const hash = tlsPubkeyHash.trim() === '' ? '' : requireHash(tlsPubkeyHash);
   if (baseUrl.startsWith('https://')) {
-    if (hash !== '') {
-      const agent = policy.shareConnections === false ? new PinnedHttpsAgent(hash) : sharedPinnedHttpsAgent(hash);
-      return { baseUrl, httpVersion: '1.1', nodeOptions: { agent } };
-    }
+    if (hash !== '') return { baseUrl, pin: hash };
     const unpinned = policy.unpinnedHttps ?? (tlsPubkeyHashRequiredByEnv() ? 'reject' : 'certificate-authority');
     switch (unpinned) {
       case 'certificate-authority':
-        return { baseUrl, httpVersion: '1.1' };
+        return { baseUrl, pin: '' };
       case 'reject':
         throw new TrueOpenError(
           'CHAIN_REJECT',
@@ -291,7 +310,7 @@ export function nexusTransportOptions(uri: string, tlsPubkeyHash = '', policy: N
       );
     }
     warnInsecureHttp(baseUrl, policy.warn);
-    return { baseUrl, httpVersion: '1.1' };
+    return { baseUrl, pin: '' };
   }
   throw new TrueOpenError('SDK_LOCAL', 'NEXUS_ENDPOINT_SCHEME_UNSUPPORTED', `nexus endpoint ${JSON.stringify(uri)} is not an http(s) or grpc(s) uri`);
 }

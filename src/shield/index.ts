@@ -88,6 +88,28 @@ export type {
 } from '../gen/nexus/v1/shield_relay_pb.js';
 export type { ShieldInsertedLeafV1 } from '../gen/shield/v1/shield_pb.js';
 export { ShieldRestReader, syncShieldMerkleTree } from './rest-reader';
+export {
+  BN254_FP_MODULUS,
+  encodeSnarkjsProofToGnark128,
+  encodeSnarkjsVkToGnarkBytes,
+  buildCreateSessionWitness,
+  buildDepositSessionWitness,
+  buildMergeSplitWitness,
+  buildWithdrawWitness,
+  proveShieldWithSnarkjs,
+} from './groth16';
+export type {
+  SnarkjsGroth16Proof,
+  SnarkjsVerifyingKey,
+  SnarkjsGroth16Prover,
+  ShieldProofResult,
+  ShieldWitnessInputNote,
+  ShieldWitnessOutputNote,
+  CreateSessionWitnessParams,
+  DepositSessionWitnessParams,
+  MergeSplitWitnessParams,
+  WithdrawWitnessParams,
+} from './groth16';
 export type {
   ShieldParamsView,
   ShieldParamsMetaView,

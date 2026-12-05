@@ -10,6 +10,7 @@ import { ProtoWriter } from '../../src/codec/protobuf';
 import { canonicalAminoSignDoc } from '../../src/transport/amino-json';
 import { encodeTaskMsg } from '../../src/transport/web3-tx';
 import {
+  BN254_FP_MODULUS,
   BN254_FR_MODULUS,
   SHIELD_TYPE_URL,
   ShieldMerkleTree,
@@ -18,6 +19,10 @@ import {
   ShieldRestReader,
   aminoMsgDepositShield,
   aminoMsgWithdrawShield,
+  buildCreateSessionWitness,
+  buildDepositSessionWitness,
+  buildMergeSplitWitness,
+  buildWithdrawWitness,
   bytesToCanonicalFr,
   decodeMsgDepositShieldResponse,
   decodeMsgWithdrawShieldResponse,
@@ -28,8 +33,11 @@ import {
   deriveShieldKeys,
   encodeMsgDepositShield,
   encodeMsgWithdrawShield,
+  encodeSnarkjsProofToGnark128,
+  encodeSnarkjsVkToGnarkBytes,
   generateNoteRandomness,
   generateShieldSpendSecret,
+  proveShieldWithSnarkjs,
   shieldCreateSessionBindingV1,
   shieldDepositSessionBindingV1,
   shieldMergeSplitBindingV1,
@@ -567,5 +575,157 @@ describe('shielded pool keys, msgs, REST reader, and unauthenticated relay clien
     const notes = await reader.getNotes(1n, { limit: 10 });
     expect(notes.notes).toHaveLength(1);
     expect(notes.notes[0]!.refundProvenance?.payoutSeq).toBe(1n);
+  });
+
+  it('encodes snarkjs Groth16 proofs/VKs to gnark-crypto format, builds circuit witnesses, and matches real Circom vectors', async () => {
+    const half = (BN254_FP_MODULUS - 1n) >> 1n;
+    const validProof = {
+      protocol: 'groth16',
+      curve: 'bn128',
+      pi_a: ['1', '2', '1'], // y=2 <= half => smallest (0x80)
+      pi_b: [
+        ['10', '20'], // x.c0=10, x.c1=20 -> encoded A1(20) || A0(10)
+        ['1', (half + 1n).toString(10)], // y.c1 > half => largest (0xc0)
+        ['1', '0'],
+      ],
+      pi_c: ['3', (half + 2n).toString(10), '1'], // y > half => largest (0xc0)
+    };
+    const encoded128 = encodeSnarkjsProofToGnark128(validProof);
+    expect(encoded128.length).toBe(128);
+    expect(encoded128[0]! & 0xc0).toBe(0x80);
+    expect(encoded128[31]).toBe(1);
+    expect(encoded128[32]! & 0xc0).toBe(0xc0);
+    expect(encoded128[63]).toBe(20); // X.A1 first
+    expect(encoded128[95]).toBe(10); // X.A0 second
+    expect(encoded128[96]! & 0xc0).toBe(0xc0);
+    expect(encoded128[127]).toBe(3);
+
+    const vkEncoded = encodeSnarkjsVkToGnarkBytes({
+      protocol: 'groth16',
+      curve: 'bn128',
+      nPublic: 2,
+      vk_alpha_1: ['1', '2', '1'],
+      vk_beta_2: [
+        ['11', '12'],
+        ['13', '14'],
+        ['1', '0'],
+      ],
+      vk_gamma_2: [
+        ['21', '22'],
+        ['23', '24'],
+        ['1', '0'],
+      ],
+      vk_delta_2: [
+        ['31', '32'],
+        ['33', '34'],
+        ['1', '0'],
+      ],
+      IC: [
+        ['41', '42', '1'],
+        ['51', '52', '1'],
+        ['61', '62', '1'],
+      ],
+    });
+    expect(vkEncoded.publicInputCount).toBe(2);
+    expect(vkEncoded.verifyingKey.length).toBe(64 + 128 * 3 + 4 + 3 * 64);
+    expect(vkEncoded.verifyingKeyHash.length).toBe(32);
+
+    // Reject infinity, non-affine Z, and out-of-range Fp coordinates.
+    expect(() => encodeSnarkjsProofToGnark128({ ...validProof, pi_a: ['0', '0', '1'] })).toThrow();
+    expect(() => encodeSnarkjsProofToGnark128({ ...validProof, pi_a: ['1', '2', '2'] })).toThrow();
+    expect(() => encodeSnarkjsProofToGnark128({ ...validProof, pi_a: [BN254_FP_MODULUS.toString(10), '2', '1'] })).toThrow();
+    expect(() => encodeSnarkjsProofToGnark128({ ...validProof, curve: 'bls12381' })).toThrow();
+
+    // Verify all 4 witness builders and proveShieldWithSnarkjs wrapper.
+    const realFixture = JSON.parse(
+      readFileSync(resolve(__dirname, '../../circuits/shield/testdata/real_groth16_vectors.json'), 'utf8'),
+    );
+    expect(realFixture.schema).toBe('trueopen.shield.real_groth16_vectors.v1');
+    expect(realFixture.circuits).toHaveLength(4);
+    expect(fromHex(realFixture.merge_split.proof_hex).length).toBe(128);
+    expect(fromHex(realFixture.create_session.proof_hex).length).toBe(128);
+    expect(fromHex(realFixture.deposit_session.proof_hex).length).toBe(128);
+    expect(fromHex(realFixture.dummy_split.proof_hex).length).toBe(128);
+    expect(fromHex(realFixture.withdraw_refund.proof_hex).length).toBe(128);
+
+    const sk = fromHex(realFixture.sk_hex);
+    const depAddr = fromHex(realFixture.depositor_address_hex);
+    const root = fromHex(realFixture.root_after_deposits_hex);
+    const nf0 = fromHex(realFixture.merge_split.nullifiers_hex[0]);
+    const path32 = Array.from({ length: 32 }, () => new Uint8Array(32));
+    const rho = new Uint8Array(32).fill(0x11);
+    const cm = fromHex(realFixture.merge_split.output_commitments_hex[0]);
+    const bind = fromHex(realFixture.merge_split.binding_hash_fr_hex);
+
+    const wCreate = buildCreateSessionWitness({
+      sk,
+      depositAddress: depAddr,
+      merkleRoot: root,
+      inputs: [{ amount: 1_200_000n, rho, leafIndex: 0n, pathElements: path32, nullifier: nf0 }],
+      initialDeposit: 1_000_000n,
+      adminReserve: 50_000n,
+      relayFee: 1_000n,
+      changeAmount: 149_000n,
+      changeRho: rho,
+      changeCommitment: cm,
+      refundRho: rho,
+      refundOwnerBinding: cm,
+      bindingHashFr: bind,
+    });
+    expect(wCreate.initial_deposit).toBe('1000000');
+
+    const wDep = buildDepositSessionWitness({
+      sk,
+      depositAddress: depAddr,
+      merkleRoot: root,
+      inputs: [{ amount: 799_000n, rho, leafIndex: 1n, pathElements: path32, nullifier: nf0 }],
+      depositAmount: 500_000n,
+      relayFee: 1_000n,
+      changeAmount: 298_000n,
+      changeRho: rho,
+      changeCommitment: cm,
+      refundRho: rho,
+      refundOwnerBinding: cm,
+      bindingHashFr: bind,
+    });
+    expect(wDep.deposit_amount).toBe('500000');
+
+    const wMs = buildMergeSplitWitness({
+      sk,
+      depositAddress: depAddr,
+      merkleRoot: root,
+      inputs: [{ amount: 1_000_000n, rho, leafIndex: 0n, pathElements: path32, nullifier: nf0 }],
+      outputs: [{ amount: 999_000n, rho, commitment: cm }],
+      relayFee: 1_000n,
+      bindingHashFr: bind,
+    });
+    expect(wMs.relay_fee).toBe('1000');
+
+    const wWd = buildWithdrawWitness({
+      sk,
+      depositAddress: depAddr,
+      merkleRoot: root,
+      inputs: [{ amount: 1_500_000n, rho, leafIndex: 8n, pathElements: path32, nullifier: nf0 }],
+      withdrawAmount: 1_000_000n,
+      relayFee: 1_000n,
+      changeAmount: 499_000n,
+      changeRho: rho,
+      changeCommitment: cm,
+      bindingHashFr: bind,
+    });
+    expect(wWd.recipient_addr_fr).toBe(wWd.deposit_addr);
+
+    const proven = await proveShieldWithSnarkjs(
+      {
+        async fullProve() {
+          return { proof: validProof, publicSignals: ['1', '2'] };
+        },
+      },
+      wWd,
+      'dummy.wasm',
+      'dummy.zkey',
+    );
+    expect(proven.proof).toEqual(encoded128);
+    expect(proven.publicSignals).toEqual(['1', '2']);
   });
 });

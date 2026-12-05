@@ -1,3 +1,4 @@
+import { randomBytes } from '@noble/hashes/utils';
 import { canonicalAccountAddressBytes, canonicalOperatorAddressBytes } from '../codec/address';
 import { boolByte, canonicalFrameBytes, uint32BE, uint64BE } from '../codec/domain-hash';
 import { sha256 } from '../codec/hash';
@@ -73,9 +74,8 @@ function parseBuilder20(value: string | Uint8Array): Uint8Array {
 }
 
 function randomCanonicalScalarNonZero(): Uint8Array {
-  const buf = new Uint8Array(32);
   while (true) {
-    globalThis.crypto.getRandomValues(buf);
+    const buf = randomBytes(32);
     // Clear top 3 bits => uniform in [0, 2^253 - 1] < r with >= 253 bits entropy.
     buf[0] = buf[0]! & 0x1f;
     const v = bytesToCanonicalFr(buf);

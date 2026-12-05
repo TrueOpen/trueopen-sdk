@@ -20,7 +20,7 @@
     with the media type checked against the task type and the file's signature; without a Builder
     it tries the Task Builders one at a time, resuming at the first missing byte
     (`DATA_OUTPUT_ALL_BUILDERS_FAILED` when none returns it).
-- wire is pinned to the wire#69 head (`7d73f04`, as node#73) until it is merged and tagged.
+- wire is upgraded to v0.6.3, which publishes wire#69.
 
 ### Added: image/video generation checks, client side (TrueOpen/imgvid-check)
 

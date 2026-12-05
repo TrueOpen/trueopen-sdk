@@ -1005,9 +1005,11 @@ ticket:
   output. Non-canonical or small-order public keys, a non-canonical Gamma and `s` at or above the
   group order are refused (`DATA_OUTPUT_DISPATCH_VRF_INVALID`);
 - the ticket's target is in the ticket's candidate pool snapshot with the same `slot` and
-  `slot_version` and a non-zero `candidate_weight` for the order's `model_id` and
-  `profile_version`, and the snapshot is of the order's epoch
-  (`DATA_OUTPUT_DISPATCH_TARGET_NOT_IN_POOL`).
+  `slot_version`, its frozen `weight_inputs` (an in-pool member without them is an invalid
+  snapshot) and a non-zero `candidate_weight` for the order's `model_id` and `profile_version`,
+  and the snapshot is of the order's epoch (`DATA_OUTPUT_DISPATCH_TARGET_NOT_IN_POOL`). Under both
+  weight rules (wire #67) the view's `candidate_weight` is 0 exactly when the member is not
+  eligible for the profile and at least 1 otherwise, so the non-zero check is the eligibility check.
 
 Without `earliestSubmitHeight`, `orderSequence`, `modelId` and `profileVersion` the draw cannot be
 checked and the ticket is refused (`DATA_OUTPUT_DISPATCH_DRAW_UNVERIFIABLE`). Not verified: the

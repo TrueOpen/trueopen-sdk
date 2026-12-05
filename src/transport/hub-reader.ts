@@ -341,6 +341,7 @@ export class HubReader {
       slot: Number(u32(o, 'slot')),
       slotVersion: u64opt(o, 'slot_version'),
       candidateWeight: u64opt(o, 'candidate_weight'),
+      weightInputsPresent: typeof (o['weight_inputs'] ?? o['weightInputs']) === 'object' && (o['weight_inputs'] ?? o['weightInputs']) !== null,
     };
   }
 

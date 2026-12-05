@@ -87,9 +87,16 @@ export type {
   RelayWithdrawShieldResponse,
 } from '../gen/nexus/v1/shield_relay_pb.js';
 export type { ShieldInsertedLeafV1 } from '../gen/shield/v1/shield_pb.js';
-export { ShieldRestReader } from './rest-reader';
+export { ShieldRestReader, syncShieldMerkleTree } from './rest-reader';
 export type {
   ShieldParamsView,
+  ShieldParamsMetaView,
+  ShieldCircuitKind,
+  ShieldCircuitStatus,
+  ShieldCircuitView,
+  ShieldCircuitsPageView,
+  ShieldPageOptions,
+  ShieldFetchLike,
   ShieldPoolStatusView,
   ShieldRefundProvenanceView,
   ShieldNoteLeafView,

@@ -1,4 +1,23 @@
+import { canonicalAccountAddressBytes } from '../codec/address';
+import { strictHash32 } from '../codec/hash32';
+import { base64ToBytes, restHash32 } from '../codec/wire';
 import { TrueOpenError } from '../errors/errors';
+import {
+  DEFAULT_QUERY_RETRY,
+  enumField,
+  fetchChainJson,
+  field,
+  hash32Field,
+  malformed,
+  obj,
+  optObj,
+  raw,
+  u64Field,
+  withQueryRetry,
+} from '../transport/rest-chain-reader';
+import type { FetchResponse, QueryRetryPolicy } from '../transport/rest-chain-reader';
+import { SHIELD_MAX_LEAVES, SHIELD_MERKLE_DEPTH, ShieldMerkleTree, parseCircuitVersion } from './notes';
+import { isCanonicalFrBytes, isZero32 } from './poseidon';
 
 export interface ShieldParamsView {
   readonly schemaVersion: number;
@@ -13,6 +32,15 @@ export interface ShieldParamsView {
   readonly maxShieldRefundInsertsPerBlock: number;
   readonly proofVerifyGasCost: bigint;
   readonly treeInsertGasCost: bigint;
+  /** ShieldParamsMetaState; absent only when the node does not send it. */
+  readonly meta?: ShieldParamsMetaView;
+}
+
+export interface ShieldParamsMetaView {
+  readonly paramsVersion: bigint;
+  /** Hash32 text (`0x` + 64 lowercase hex). */
+  readonly paramsHash: string;
+  readonly updatedHeight: bigint;
 }
 
 export interface ShieldPoolStatusView {
@@ -31,6 +59,7 @@ export interface ShieldRefundProvenanceView {
 
 export interface ShieldNoteLeafView {
   readonly leafIndex: bigint;
+  /** Nonzero canonical BN254 Fr scalar as Hash32 text. */
   readonly noteCommitment: string;
   readonly insertedHeight: bigint;
   readonly encryptedMemoBase64: string;
@@ -38,7 +67,9 @@ export interface ShieldNoteLeafView {
 }
 
 export interface ShieldNotesPageView {
+  /** Ascending, contiguous leaf indexes. */
   readonly notes: readonly ShieldNoteLeafView[];
+  /** Empty when the walk is complete. */
   readonly nextPageTokenBase64: string;
 }
 
@@ -47,6 +78,7 @@ export interface ShieldMerkleProofView {
   readonly noteCommitment: string;
   readonly root: string;
   readonly rootHeight: bigint;
+  /** Exactly SHIELD_MERKLE_DEPTH canonical Fr siblings, level 0 first. */
   readonly pathElements: readonly string[];
   readonly leafCount: bigint;
 }
@@ -63,163 +95,436 @@ export interface ShieldNullifierView {
   readonly spentHeight: bigint;
 }
 
-export interface ShieldRestReaderOptions {
-  readonly restUrl: string;
-  readonly fetch?: typeof globalThis.fetch;
+/** Short names of shield.v1.ShieldCircuitKindV1 (proto prefix stripped). */
+export type ShieldCircuitKind = 'CREATE_SESSION' | 'DEPOSIT_SESSION' | 'MERGE_SPLIT' | 'WITHDRAW';
+/** Short names of shield.v1.ShieldCircuitStatusV1. */
+export type ShieldCircuitStatus = 'ACTIVE' | 'WITHDRAW_ONLY' | 'DISABLED';
+
+/** shield.v1.ShieldCircuitRecordV1. */
+export interface ShieldCircuitView {
+  readonly circuitVersion: number;
+  readonly kind: ShieldCircuitKind;
+  /** Short name of ShieldProofSystemV1, e.g. `GROTH16_BN254`. */
+  readonly proofSystem: string;
+  readonly inputCount: number;
+  readonly outputCount: number;
+  readonly publicInputCount: number;
+  readonly status: ShieldCircuitStatus;
+  readonly verifyingKey: Uint8Array;
+  readonly verifyingKeyHash: string;
+  readonly activatedHeight: bigint;
 }
 
-/** Read-only Node REST client for /TrueOpen/shield/v1/* endpoints. */
+export interface ShieldCircuitsPageView {
+  readonly circuits: readonly ShieldCircuitView[];
+  readonly nextPageTokenBase64: string;
+}
+
+/** Page options for the paged Query.Notes / Query.Circuits reads (shared.v1.QueryPageRequestV1). */
+export interface ShieldPageOptions {
+  /** 0 or absent uses the node's max_query_page_limit. */
+  readonly limit?: number;
+  /** next_page_token of the previous page; the other request fields must not change between pages. */
+  readonly pageTokenBase64?: string;
+  readonly signal?: AbortSignal;
+}
+
+/** fetch as the reader calls it; globalThis.fetch fits. */
+export type ShieldFetchLike = (url: string, init?: { readonly signal?: AbortSignal }) => Promise<FetchResponse>;
+
+export interface ShieldRestReaderOptions {
+  /** gRPC-gateway REST root, e.g. http://localhost:1317 */
+  readonly baseUrl: string;
+  /** Defaults to globalThis.fetch. */
+  readonly fetch?: ShieldFetchLike;
+  /** Overrides DEFAULT_QUERY_RETRY; pass `{ attempts: 1 }` to opt out. */
+  readonly retry?: Partial<QueryRetryPolicy>;
+}
+
+const CIRCUIT_KINDS: readonly string[] = ['CREATE_SESSION', 'DEPOSIT_SESSION', 'MERGE_SPLIT', 'WITHDRAW'];
+const CIRCUIT_STATUSES: readonly string[] = ['ACTIVE', 'WITHDRAW_ONLY', 'DISABLED'];
+const DECIMAL = /^(0|[1-9][0-9]*)$/;
+
+/**
+ * Read-only client for the /TrueOpen/shield/v1/* REST queries, parsed as strictly as
+ * RestChainReader: required fields must be present with the right type, every 32-byte field
+ * element (commitments, roots, path elements) must be a canonical BN254 Fr scalar, a Merkle path
+ * has exactly 32 elements and a notes page is ascending and contiguous. Failures use the chain
+ * query codes: CHAIN_QUERY_UNAVAILABLE / CHAIN_QUERY_HTTP_5xx (retriable), CHAIN_QUERY_NOT_FOUND,
+ * CHAIN_QUERY_MALFORMED.
+ *
+ * Privacy: the REST operator sees every query. Reads keyed by one leaf or one note
+ * (`getNote`, `getMerkleProof`), by a nullifier (`getNullifier`) or by an address
+ * (`getDepositorTotal`) tell the operator which note or depositor you care about, and together
+ * can link a deposit to its later spend -- often the same Builder that relays the spend. Build
+ * spend witnesses from a local tree filled by `syncShieldMerkleTree` (append-only
+ * `getNotes`, the same pages for every client) instead.
+ */
 export class ShieldRestReader {
   private readonly baseUrl: string;
-  private readonly fetchFn: typeof globalThis.fetch;
+  private readonly fetchFn: ShieldFetchLike;
+  private readonly retry: QueryRetryPolicy;
 
   constructor(options: ShieldRestReaderOptions) {
-    this.baseUrl = options.restUrl.replace(/\/+$/, '');
-    this.fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.baseUrl = options.baseUrl.replace(/\/+$/, '');
+    this.fetchFn = options.fetch ?? ((url, init) => globalThis.fetch(url, init));
+    this.retry = { ...DEFAULT_QUERY_RETRY, ...options.retry };
   }
 
-  private async getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-    const res = await this.fetchFn(`${this.baseUrl}${path}`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      ...(signal !== undefined ? { signal } : {}),
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new TrueOpenError('CHAIN_REJECT', 'NODE_SHIELD_QUERY_FAILED', `GET ${path} failed (${res.status}): ${body}`);
-    }
-    return (await res.json()) as T;
+  private async getJson(path: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return withQueryRetry(this.retry, () => fetchChainJson(this.fetchFn, `${this.baseUrl}${path}`, signal));
   }
 
   async getParams(signal?: AbortSignal): Promise<ShieldParamsView> {
-    const raw = await this.getJson<{ params: Record<string, unknown> }>('/TrueOpen/shield/v1/params', signal);
-    const p = raw.params ?? {};
-    const denoms = Array.isArray(p.shield_denominations)
-      ? p.shield_denominations.map((d) => String((d as { atomic_units?: string }).atomic_units ?? '0'))
-      : [];
+    const body = await this.getJson('/TrueOpen/shield/v1/params', signal);
+    const p = obj(body, 'params');
+    const denoms = raw(p, 'shield_denominations');
+    if (!Array.isArray(denoms)) throw malformed('field shield_denominations');
+    const meta = optObj(body, 'meta');
     return {
-      schemaVersion: Number(p.schema_version ?? 0),
-      shieldPaused: Boolean(p.shield_paused),
-      shieldDenominations: denoms,
-      shieldRootHistoryBlocks: BigInt(String(p.shield_root_history_blocks ?? '0')),
-      shieldMinNoteAgeBlocks: BigInt(String(p.shield_min_note_age_blocks ?? '0')),
-      shieldPoolCap: String((p.shield_pool_cap as { atomic_units?: string } | undefined)?.atomic_units ?? '0'),
-      shieldDepositCapPerAddress: String(
-        (p.shield_deposit_cap_per_address as { atomic_units?: string } | undefined)?.atomic_units ?? '0',
-      ),
-      shieldRelayFeeMax: String((p.shield_relay_fee_max as { atomic_units?: string } | undefined)?.atomic_units ?? '0'),
-      maxEncryptedMemoBytes: Number(p.max_encrypted_memo_bytes ?? 0),
-      maxShieldRefundInsertsPerBlock: Number(p.max_shield_refund_inserts_per_block ?? 0),
-      proofVerifyGasCost: BigInt(String(p.proof_verify_gas_cost ?? '0')),
-      treeInsertGasCost: BigInt(String(p.tree_insert_gas_cost ?? '0')),
+      schemaVersion: u32Field(p, 'schema_version'),
+      shieldPaused: boolField(p, 'shield_paused'),
+      shieldDenominations: denoms.map((d, i) => {
+        if (typeof d !== 'object' || d === null) throw malformed(`field shield_denominations[${i}]`);
+        return decimalField(d as Record<string, unknown>, 'atomic_units');
+      }),
+      shieldRootHistoryBlocks: u64Field(p, 'shield_root_history_blocks'),
+      shieldMinNoteAgeBlocks: u64Field(p, 'shield_min_note_age_blocks'),
+      shieldPoolCap: amountField(p, 'shield_pool_cap'),
+      shieldDepositCapPerAddress: amountField(p, 'shield_deposit_cap_per_address'),
+      shieldRelayFeeMax: amountField(p, 'shield_relay_fee_max'),
+      maxEncryptedMemoBytes: u32Field(p, 'max_encrypted_memo_bytes'),
+      maxShieldRefundInsertsPerBlock: u32Field(p, 'max_shield_refund_inserts_per_block'),
+      proofVerifyGasCost: u64Field(p, 'proof_verify_gas_cost'),
+      treeInsertGasCost: u64Field(p, 'tree_insert_gas_cost'),
+      ...(meta !== undefined
+        ? {
+            meta: {
+              paramsVersion: u64Field(meta, 'params_version'),
+              paramsHash: requiredHash32(meta, 'params_hash'),
+              updatedHeight: u64Field(meta, 'updated_height'),
+            },
+          }
+        : {}),
     };
   }
 
   async getPoolStatus(signal?: AbortSignal): Promise<ShieldPoolStatusView> {
-    const raw = await this.getJson<Record<string, unknown>>('/TrueOpen/shield/v1/pool_status', signal);
+    const body = await this.getJson('/TrueOpen/shield/v1/pool_status', signal);
+    const treeDepth = u32Field(body, 'tree_depth');
+    if (treeDepth !== SHIELD_MERKLE_DEPTH) throw malformed(`field tree_depth=${treeDepth}`);
+    const nextLeafIndex = u64Field(body, 'next_leaf_index');
+    if (nextLeafIndex > SHIELD_MAX_LEAVES) throw malformed('field next_leaf_index');
     return {
-      treeDepth: Number(raw.tree_depth ?? 32),
-      nextLeafIndex: BigInt(String(raw.next_leaf_index ?? '0')),
-      currentRoot: String(raw.current_root ?? ''),
-      poolBalanceTotal: String((raw.pool_balance_total as { atomic_units?: string } | undefined)?.atomic_units ?? '0'),
-      pendingRefundCount: BigInt(String(raw.pending_refund_count ?? '0')),
-      shieldPaused: Boolean(raw.shield_paused),
+      treeDepth,
+      nextLeafIndex,
+      currentRoot: frField(body, 'current_root'),
+      poolBalanceTotal: amountField(body, 'pool_balance_total'),
+      pendingRefundCount: u64Field(body, 'pending_refund_count'),
+      shieldPaused: boolField(body, 'shield_paused'),
     };
   }
 
+  /**
+   * One note leaf by index. Linkable: tells the REST operator which leaf you are interested
+   * in. Prefer syncShieldMerkleTree.
+   */
   async getNote(leafIndex: bigint, signal?: AbortSignal): Promise<ShieldNoteLeafView> {
-    const raw = await this.getJson<{ note: Record<string, unknown> }>(
-      `/TrueOpen/shield/v1/note/${leafIndex.toString(10)}`,
-      signal,
-    );
-    return parseNoteLeaf(raw.note);
+    const idx = leafIndexArg(leafIndex);
+    const body = await this.getJson(`/TrueOpen/shield/v1/note/${idx}`, signal);
+    const note = parseNoteLeaf(obj(body, 'note'), 'note');
+    if (note.leafIndex !== leafIndex) throw malformed(`note.leaf_index ${note.leafIndex} for requested ${idx}`);
+    return note;
   }
 
-  async getNotes(
-    fromLeafIndex: bigint,
-    options?: { readonly limit?: number; readonly pageTokenBase64?: string; readonly signal?: AbortSignal },
-  ): Promise<ShieldNotesPageView> {
+  /**
+   * One page of note leaves at or above fromLeafIndex, ascending and contiguous. Every client
+   * walks the same append-only pages, so this read does not single out a note.
+   */
+  async getNotes(fromLeafIndex: bigint, options?: ShieldPageOptions): Promise<ShieldNotesPageView> {
     const q = new URLSearchParams();
-    q.set('from_leaf_index', fromLeafIndex.toString(10));
-    if (options?.limit !== undefined) q.set('page.limit', String(options.limit));
-    if (options?.pageTokenBase64) q.set('page.page_token', options.pageTokenBase64);
-    const raw = await this.getJson<{ notes?: Record<string, unknown>[]; page?: { next_page_token?: string } }>(
-      `/TrueOpen/shield/v1/notes?${q.toString()}`,
-      options?.signal,
-    );
-    return {
-      notes: (raw.notes ?? []).map(parseNoteLeaf),
-      nextPageTokenBase64: String(raw.page?.next_page_token ?? ''),
-    };
+    q.set('from_leaf_index', leafIndexArg(fromLeafIndex, true));
+    setPage(q, options);
+    const body = await this.getJson(`/TrueOpen/shield/v1/notes?${q.toString()}`, options?.signal);
+    const notes = listField(body, 'notes').map((n, i) => parseNoteLeaf(n, `notes[${i}]`));
+    notes.forEach((n, i) => {
+      if (i === 0 ? n.leafIndex < fromLeafIndex : n.leafIndex !== notes[i - 1]!.leafIndex + 1n) {
+        throw malformed(`notes[${i}].leaf_index ${n.leafIndex}: page must be ascending and contiguous from ${fromLeafIndex}`);
+      }
+    });
+    return { notes, nextPageTokenBase64: nextPageToken(body) };
   }
 
+  /**
+   * Merkle path for one leaf, against the current tree or the prefix of atLeafCount leaves.
+   * Linkable: names the leaf you are about to spend to the REST operator. Prefer
+   * ShieldMerkleTree.proof on a tree filled by syncShieldMerkleTree.
+   */
   async getMerkleProof(
     leafIndex: bigint,
     options?: { readonly atLeafCount?: bigint; readonly signal?: AbortSignal },
   ): Promise<ShieldMerkleProofView> {
-    const suffix =
-      options?.atLeafCount !== undefined ? `?at_leaf_count=${options.atLeafCount.toString(10)}` : '';
-    const raw = await this.getJson<Record<string, unknown>>(
-      `/TrueOpen/shield/v1/merkle_proof/${leafIndex.toString(10)}${suffix}`,
-      options?.signal,
-    );
+    const idx = leafIndexArg(leafIndex);
+    let suffix = '';
+    if (options?.atLeafCount !== undefined) {
+      const n = options.atLeafCount;
+      if (typeof n !== 'bigint' || n <= leafIndex || n > SHIELD_MAX_LEAVES) {
+        throw invalidArg(`atLeafCount must be in (leafIndex, 2^32], got ${String(n)}`);
+      }
+      suffix = `?at_leaf_count=${n.toString(10)}`;
+    }
+    const body = await this.getJson(`/TrueOpen/shield/v1/merkle_proof/${idx}${suffix}`, options?.signal);
+    const got = u64Field(body, 'leaf_index');
+    if (got !== leafIndex) throw malformed(`field leaf_index ${got} for requested ${idx}`);
+    const leafCount = u64Field(body, 'leaf_count');
+    if (leafCount <= leafIndex || leafCount > SHIELD_MAX_LEAVES) throw malformed(`field leaf_count=${leafCount}`);
+    if (options?.atLeafCount !== undefined && leafCount !== options.atLeafCount) {
+      throw malformed(`field leaf_count ${leafCount} for requested at_leaf_count ${options.atLeafCount}`);
+    }
+    const path = raw(body, 'path_elements');
+    if (!Array.isArray(path) || path.length !== SHIELD_MERKLE_DEPTH) {
+      throw malformed(`field path_elements (expected ${SHIELD_MERKLE_DEPTH} elements)`);
+    }
     return {
-      leafIndex: BigInt(String(raw.leaf_index ?? '0')),
-      noteCommitment: String(raw.note_commitment ?? ''),
-      root: String(raw.root ?? ''),
-      rootHeight: BigInt(String(raw.root_height ?? '0')),
-      pathElements: Array.isArray(raw.path_elements) ? raw.path_elements.map(String) : [],
-      leafCount: BigInt(String(raw.leaf_count ?? '0')),
+      leafIndex: got,
+      noteCommitment: frField(body, 'note_commitment', true),
+      root: frField(body, 'root'),
+      rootHeight: u64Field(body, 'root_height'),
+      pathElements: path.map((p, i) => frValue(p, `path_elements[${i}]`)),
+      leafCount,
     };
   }
 
+  /**
+   * Spend status of a nullifier (Hash32 text). Linkable: asking about your own nullifier ties it
+   * to you, and with a leaf-keyed read ties the spend to the deposit.
+   */
   async getNullifier(nullifierHex: string, signal?: AbortSignal): Promise<ShieldNullifierView> {
-    const raw = await this.getJson<Record<string, unknown>>(
-      `/TrueOpen/shield/v1/nullifier/${encodeURIComponent(nullifierHex)}`,
-      signal,
-    );
-    return {
-      spent: Boolean(raw.spent),
-      spentHeight: BigInt(String(raw.spent_height ?? '0')),
-    };
+    canonicalFrArg('nullifier', nullifierHex);
+    const body = await this.getJson(`/TrueOpen/shield/v1/nullifier/${nullifierHex}`, signal);
+    return { spent: boolField(body, 'spent'), spentHeight: u64Field(body, 'spent_height') };
   }
 
+  /** Root-window status of a Merkle root (Hash32 text). */
   async getRootHistory(rootHex: string, signal?: AbortSignal): Promise<ShieldRootHistoryView> {
-    const raw = await this.getJson<Record<string, unknown>>(
-      `/TrueOpen/shield/v1/root/${encodeURIComponent(rootHex)}`,
-      signal,
-    );
+    canonicalFrArg('root', rootHex);
+    const body = await this.getJson(`/TrueOpen/shield/v1/root/${rootHex}`, signal);
     return {
-      known: Boolean(raw.known),
-      height: BigInt(String(raw.height ?? '0')),
-      leafCount: BigInt(String(raw.leaf_count ?? '0')),
-      spendable: Boolean(raw.spendable),
+      known: boolField(body, 'known'),
+      height: u64Field(body, 'height'),
+      leafCount: u64Field(body, 'leaf_count'),
+      spendable: boolField(body, 'spendable'),
     };
   }
 
+  /** Cumulative deposits of one address. Linkable: names the depositor you care about. */
   async getDepositorTotal(depositorAddress: string, signal?: AbortSignal): Promise<string> {
-    const raw = await this.getJson<{ total_deposited?: { atomic_units?: string } }>(
-      `/TrueOpen/shield/v1/depositor/${encodeURIComponent(depositorAddress)}`,
-      signal,
-    );
-    return String(raw.total_deposited?.atomic_units ?? '0');
+    canonicalAccountAddressBytes('depositor_address', depositorAddress);
+    const body = await this.getJson(`/TrueOpen/shield/v1/depositor/${encodeURIComponent(depositorAddress)}`, signal);
+    return amountField(body, 'total_deposited');
+  }
+
+  /** One registered circuit (input/output counts, status, verifying key) by circuit_version. */
+  async getCircuit(circuitVersion: number, signal?: AbortSignal): Promise<ShieldCircuitView> {
+    const version = parseCircuitVersion(circuitVersion);
+    const body = await this.getJson(`/TrueOpen/shield/v1/circuit/${version}`, signal);
+    const circuit = parseCircuit(obj(body, 'circuit'), 'circuit');
+    if (circuit.circuitVersion !== version) throw malformed(`circuit.circuit_version ${circuit.circuitVersion} for requested ${version}`);
+    return circuit;
+  }
+
+  /** One page of registered circuits in ascending circuit_version order. */
+  async getCircuits(options?: ShieldPageOptions): Promise<ShieldCircuitsPageView> {
+    const q = new URLSearchParams();
+    setPage(q, options);
+    const qs = q.toString();
+    const body = await this.getJson(`/TrueOpen/shield/v1/circuits${qs === '' ? '' : `?${qs}`}`, options?.signal);
+    return {
+      circuits: listField(body, 'circuits').map((c, i) => parseCircuit(c, `circuits[${i}]`)),
+      nextPageTokenBase64: nextPageToken(body),
+    };
   }
 }
 
-function parseNoteLeaf(raw: Record<string, unknown>): ShieldNoteLeafView {
-  const prov = raw.refund_provenance as Record<string, unknown> | undefined;
+/**
+ * Appends every note leaf the chain has inserted past `tree.leafCount` to `tree`, paging
+ * Query.Notes from that index. This is the private witness source: the pages are the same for
+ * every client, so the REST operator does not learn which note you own, and proofs come from
+ * `tree.proof(leafIndex, atLeafCount?)` locally.
+ *
+ * The leaves must continue the tree exactly (first leaf_index == tree.leafCount, then
+ * contiguous) or CHAIN_QUERY_MALFORMED is thrown; leaves inserted before the failure stay in
+ * the tree, which remains a valid prefix. Compare the returned root with
+ * `getPoolStatus().currentRoot` (or `getRootHistory`) to confirm the sync.
+ */
+export async function syncShieldMerkleTree(
+  reader: Pick<ShieldRestReader, 'getNotes'>,
+  tree: ShieldMerkleTree,
+  options?: { readonly limit?: number; readonly signal?: AbortSignal },
+): Promise<{ readonly inserted: number; readonly leafCount: bigint; readonly root: Uint8Array }> {
+  // The page token is bound to the request selector, so from_leaf_index stays fixed across pages.
+  const from = tree.leafCount;
+  let token = '';
+  let inserted = 0;
+  for (;;) {
+    const page = await reader.getNotes(from, {
+      ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+      ...(token !== '' ? { pageTokenBase64: token } : {}),
+      ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+    });
+    for (const note of page.notes) {
+      if (note.leafIndex !== tree.leafCount) {
+        throw malformed(`notes leaf_index ${note.leafIndex} where ${tree.leafCount} was expected`);
+      }
+      tree.insert(strictHash32('note_commitment', note.noteCommitment));
+      inserted++;
+    }
+    token = page.nextPageTokenBase64;
+    if (token === '') break;
+    if (page.notes.length === 0) throw malformed('notes page with no notes but a next_page_token');
+  }
+  return { inserted, leafCount: tree.leafCount, root: tree.root };
+}
+
+function invalidArg(why: string): TrueOpenError {
+  return new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SHIELD_INVALID', `shielded pool: ${why}`);
+}
+
+function leafIndexArg(value: bigint, allowEnd = false): string {
+  const max = allowEnd ? SHIELD_MAX_LEAVES : SHIELD_MAX_LEAVES - 1n;
+  if (typeof value !== 'bigint' || value < 0n || value > max) {
+    throw invalidArg(`leaf index must be a bigint in [0, 2^32), got ${String(value)}`);
+  }
+  return value.toString(10);
+}
+
+function canonicalFrArg(name: string, text: string): void {
+  if (!isCanonicalFrBytes(strictHash32(name, text))) throw invalidArg(`${name} is >= BN254 Fr modulus`);
+}
+
+function setPage(q: URLSearchParams, options: ShieldPageOptions | undefined): void {
+  if (options?.limit !== undefined) {
+    if (!Number.isInteger(options.limit) || options.limit < 0 || options.limit > 0xffff_ffff) {
+      throw invalidArg(`page limit must be a uint32, got ${String(options.limit)}`);
+    }
+    q.set('page.limit', String(options.limit));
+  }
+  if (options?.pageTokenBase64 !== undefined && options.pageTokenBase64 !== '') {
+    q.set('page.page_token', options.pageTokenBase64);
+  }
+}
+
+function nextPageToken(body: Record<string, unknown>): string {
+  const token = field(obj(body, 'page'), 'next_page_token');
+  if (token !== '') base64Field(token, 'page.next_page_token');
+  return token;
+}
+
+function listField(o: Record<string, unknown>, key: string): Record<string, unknown>[] {
+  const v = raw(o, key);
+  if (!Array.isArray(v)) throw malformed(`field ${key}`);
+  return v.map((x, i) => {
+    if (typeof x !== 'object' || x === null || Array.isArray(x)) throw malformed(`field ${key}[${i}]`);
+    return x as Record<string, unknown>;
+  });
+}
+
+function boolField(o: Record<string, unknown>, key: string): boolean {
+  const v = raw(o, key);
+  if (typeof v !== 'boolean') throw malformed(`field ${key}`);
+  return v;
+}
+
+function u32Field(o: Record<string, unknown>, key: string): number {
+  const v = u64Field(o, key);
+  if (v > 0xffff_ffffn) throw malformed(`field ${key}=${v}`);
+  return Number(v);
+}
+
+function decimalField(o: Record<string, unknown>, key: string): string {
+  const v = field(o, key);
+  if (!DECIMAL.test(v) || BigInt(v) > 0xffff_ffff_ffff_ffffn) throw malformed(`field ${key}`);
+  return v;
+}
+
+/** shared.v1.Amount marked non-nullable: the object and its atomic_units must both be present. */
+function amountField(o: Record<string, unknown>, key: string): string {
+  return decimalField(obj(o, key), 'atomic_units');
+}
+
+function requiredHash32(o: Record<string, unknown>, key: string, label = key): string {
+  const v = hash32Field(o, key);
+  if (v === '') throw malformed(`field ${label}`);
+  return v;
+}
+
+/** A 32-byte field element: Hash32 (0x hex or base64) that is a canonical BN254 Fr scalar, nonzero if asked. */
+function frValue(v: unknown, label: string, nonzero = false): string {
+  if (typeof v !== 'string' || v === '') throw malformed(`field ${label}`);
+  let text: string;
+  try {
+    text = restHash32(v);
+  } catch {
+    throw malformed(`field ${label}`);
+  }
+  const bytes = strictHash32(label, text);
+  if (!isCanonicalFrBytes(bytes)) throw malformed(`field ${label} (not a canonical BN254 Fr scalar)`);
+  if (nonzero && isZero32(bytes)) throw malformed(`field ${label} (zero)`);
+  return text;
+}
+
+function frField(o: Record<string, unknown>, key: string, nonzero = false, label = key): string {
+  return frValue(raw(o, key), label, nonzero);
+}
+
+function base64Field(v: string, label: string): Uint8Array {
+  try {
+    return base64ToBytes(v);
+  } catch {
+    throw malformed(`field ${label}`);
+  }
+}
+
+function parseNoteLeaf(n: Record<string, unknown>, label: string): ShieldNoteLeafView {
+  const leafIndex = u64Field(n, 'leaf_index');
+  if (leafIndex >= SHIELD_MAX_LEAVES) throw malformed(`field ${label}.leaf_index`);
+  const memo = field(n, 'encrypted_memo');
+  base64Field(memo, `${label}.encrypted_memo`);
+  const prov = optObj(n, 'refund_provenance');
+  let refundProvenance: ShieldRefundProvenanceView | undefined;
+  if (prov !== undefined) {
+    const payoutSeq = u64Field(prov, 'payout_seq');
+    if (payoutSeq < 1n) throw malformed(`field ${label}.refund_provenance.payout_seq`);
+    refundProvenance = { sessionId: requiredHash32(prov, 'session_id', `${label}.refund_provenance.session_id`), payoutSeq };
+  }
   return {
-    leafIndex: BigInt(String(raw.leaf_index ?? '0')),
-    noteCommitment: String(raw.note_commitment ?? ''),
-    insertedHeight: BigInt(String(raw.inserted_height ?? '0')),
-    encryptedMemoBase64: String(raw.encrypted_memo ?? ''),
-    ...(prov !== undefined
-      ? {
-          refundProvenance: {
-            sessionId: String(prov.session_id ?? ''),
-            payoutSeq: BigInt(String(prov.payout_seq ?? '0')),
-          },
-        }
-      : {}),
+    leafIndex,
+    noteCommitment: frField(n, 'note_commitment', true, `${label}.note_commitment`),
+    insertedHeight: u64Field(n, 'inserted_height'),
+    encryptedMemoBase64: memo,
+    ...(refundProvenance !== undefined ? { refundProvenance } : {}),
+  };
+}
+
+function parseCircuit(c: Record<string, unknown>, label: string): ShieldCircuitView {
+  const kind = enumField(c, 'kind', 'SHIELD_CIRCUIT_KIND_V1_');
+  if (!CIRCUIT_KINDS.includes(kind)) throw malformed(`field ${label}.kind=${kind}`);
+  const status = enumField(c, 'status', 'SHIELD_CIRCUIT_STATUS_V1_');
+  if (!CIRCUIT_STATUSES.includes(status)) throw malformed(`field ${label}.status=${status}`);
+  const proofSystem = enumField(c, 'proof_system', 'SHIELD_PROOF_SYSTEM_V1_');
+  if (proofSystem === 'UNSPECIFIED' || proofSystem === '') throw malformed(`field ${label}.proof_system`);
+  const circuitVersion = u32Field(c, 'circuit_version');
+  if (circuitVersion === 0) throw malformed(`field ${label}.circuit_version`);
+  return {
+    circuitVersion,
+    kind: kind as ShieldCircuitKind,
+    proofSystem,
+    inputCount: u32Field(c, 'input_count'),
+    outputCount: u32Field(c, 'output_count'),
+    publicInputCount: u32Field(c, 'public_input_count'),
+    status: status as ShieldCircuitStatus,
+    verifyingKey: base64Field(field(c, 'verifying_key'), `${label}.verifying_key`),
+    verifyingKeyHash: requiredHash32(c, 'verifying_key_hash', `${label}.verifying_key_hash`),
+    activatedHeight: u64Field(c, 'activated_height'),
   };
 }

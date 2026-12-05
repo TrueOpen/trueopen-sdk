@@ -303,42 +303,57 @@ export class RestChainReader implements ChainReader {
   }
 
   private async getJsonOnce(path: string): Promise<Record<string, unknown>> {
-    const url = `${this.baseUrl}${path}`;
-    let res: FetchResponse;
-    try {
-      res = await this.fetch(url);
-    } catch (e) {
-      throw new TrueOpenError('CHAIN_REJECT', 'CHAIN_QUERY_UNAVAILABLE', `chain query failed: ${url}`, {
-        retriable: true,
-        cause: e,
-      });
-    }
-    if (!res.ok) {
-      const notFound = res.status === 404;
-      throw new TrueOpenError(
-        'CHAIN_REJECT',
-        notFound ? 'CHAIN_QUERY_NOT_FOUND' : `CHAIN_QUERY_HTTP_${res.status}`,
-        `chain query ${url} -> HTTP ${res.status}`,
-        { retriable: res.status >= 500 },
-      );
-    }
-    let body: unknown;
-    try {
-      body = await res.json();
-    } catch (e) {
-      // The headers arrived and the body did not. A connection dropped mid-body
-      // fails here rather than at fetch(), so it is the same transient fault one
-      // step later and is classified the same way.
-      throw new TrueOpenError('CHAIN_REJECT', 'CHAIN_QUERY_UNAVAILABLE', `chain query body failed: ${url}`, {
-        retriable: true,
-        cause: e,
-      });
-    }
-    if (typeof body !== 'object' || body === null) {
-      throw malformed('response object');
-    }
-    return body as Record<string, unknown>;
+    return fetchChainJson(this.fetch, `${this.baseUrl}${path}`);
   }
+}
+
+/**
+ * One GET against a chain REST gateway, classified the way every reader here reports it:
+ * a dropped connection or a 5xx is CHAIN_QUERY_UNAVAILABLE / CHAIN_QUERY_HTTP_5xx (retriable),
+ * a 404 is CHAIN_QUERY_NOT_FOUND, a body that is not a JSON object is CHAIN_QUERY_MALFORMED.
+ * A fetch aborted through `signal` is rethrown as is, so withQueryRetry does not repeat it.
+ */
+export async function fetchChainJson(
+  fetch: (url: string, init?: { readonly signal?: AbortSignal }) => Promise<FetchResponse>,
+  url: string,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  let res: FetchResponse;
+  try {
+    res = await (signal !== undefined ? fetch(url, { signal }) : fetch(url));
+  } catch (e) {
+    if (signal?.aborted === true) throw e;
+    throw new TrueOpenError('CHAIN_REJECT', 'CHAIN_QUERY_UNAVAILABLE', `chain query failed: ${url}`, {
+      retriable: true,
+      cause: e,
+    });
+  }
+  if (!res.ok) {
+    const notFound = res.status === 404;
+    throw new TrueOpenError(
+      'CHAIN_REJECT',
+      notFound ? 'CHAIN_QUERY_NOT_FOUND' : `CHAIN_QUERY_HTTP_${res.status}`,
+      `chain query ${url} -> HTTP ${res.status}`,
+      { retriable: res.status >= 500 },
+    );
+  }
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch (e) {
+    if (signal?.aborted === true) throw e;
+    // The headers arrived and the body did not. A connection dropped mid-body
+    // fails here rather than at fetch(), so it is the same transient fault one
+    // step later and is classified the same way.
+    throw new TrueOpenError('CHAIN_REJECT', 'CHAIN_QUERY_UNAVAILABLE', `chain query body failed: ${url}`, {
+      retriable: true,
+      cause: e,
+    });
+  }
+  if (typeof body !== 'object' || body === null) {
+    throw malformed('response object');
+  }
+  return body as Record<string, unknown>;
 }
 
 function toStreamState(s: Record<string, unknown>): StreamStateView {
@@ -465,13 +480,13 @@ function amountField(o: Record<string, unknown>, snakeKey: string): string {
 }
 
 /** Reads the raw value, preferring snake_case and falling back to camelCase. */
-function raw(o: Record<string, unknown>, snakeKey: string): unknown {
+export function raw(o: Record<string, unknown>, snakeKey: string): unknown {
   const camel = snakeKey.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase());
   return o[snakeKey] ?? o[camel];
 }
 
 /** Reads a nested object field. */
-function obj(o: Record<string, unknown>, snakeKey: string): Record<string, unknown> {
+export function obj(o: Record<string, unknown>, snakeKey: string): Record<string, unknown> {
   const v = raw(o, snakeKey);
   if (typeof v !== 'object' || v === null || Array.isArray(v)) throw malformed(`object ${snakeKey}`);
   return v as Record<string, unknown>;
@@ -486,7 +501,7 @@ function obj(o: Record<string, unknown>, snakeKey: string): Record<string, unkno
  * marked `(gogoproto.nullable) = false` is always sent, so reading it through
  * here would hide a genuinely broken response.
  */
-function optObj(o: Record<string, unknown>, snakeKey: string): Record<string, unknown> | undefined {
+export function optObj(o: Record<string, unknown>, snakeKey: string): Record<string, unknown> | undefined {
   const v = raw(o, snakeKey);
   if (v === undefined || v === null) return undefined;
   if (typeof v !== 'object' || Array.isArray(v)) throw malformed(`object ${snakeKey}`);
@@ -494,7 +509,7 @@ function optObj(o: Record<string, unknown>, snakeKey: string): Record<string, un
 }
 
 /** Reads a string field, preferring snake_case and falling back to camelCase. */
-function field(o: Record<string, unknown>, snakeKey: string): string {
+export function field(o: Record<string, unknown>, snakeKey: string): string {
   const v = raw(o, snakeKey);
   if (typeof v !== 'string') {
     throw malformed(`field ${snakeKey}`);
@@ -503,7 +518,7 @@ function field(o: Record<string, unknown>, snakeKey: string): string {
 }
 
 /** Hash32 field -> canonical `0x` + 64 lowercase hex, accepting the gateway's 0x hex or base64. */
-function hash32Field(o: Record<string, unknown>, snakeKey: string): string {
+export function hash32Field(o: Record<string, unknown>, snakeKey: string): string {
   const v = field(o, snakeKey);
   if (v === '') return '';
   try {
@@ -541,7 +556,7 @@ function pendingField(o: Record<string, unknown>, snakeKey: string): string {
  * safe, non-negative integer, or it's treated as malformed -- silent
  * truncation is harder to debug than an error.
  */
-function u64Field(o: Record<string, unknown>, snakeKey: string): bigint {
+export function u64Field(o: Record<string, unknown>, snakeKey: string): bigint {
   const v = raw(o, snakeKey);
   if (typeof v === 'string') return stringToU64(v);
   if (typeof v === 'number') {
@@ -557,7 +572,7 @@ function u64Field(o: Record<string, unknown>, snakeKey: string): bigint {
  * (`IDLE`). If it's already a short name, it's returned as-is, for
  * compatibility with hand-written fixtures and future gateway config changes.
  */
-function enumField(o: Record<string, unknown>, snakeKey: string, prefix: string): string {
+export function enumField(o: Record<string, unknown>, snakeKey: string, prefix: string): string {
   const v = field(o, snakeKey);
   return v.startsWith(prefix) ? v.slice(prefix.length) : v;
 }
@@ -573,7 +588,7 @@ function optEnumField<K extends string>(
   return { [as]: enumField(o, snakeKey, prefix) } as Partial<Record<K, string>>;
 }
 
-function malformed(what: string): TrueOpenError {
+export function malformed(what: string): TrueOpenError {
   return new TrueOpenError('CHAIN_REJECT', 'CHAIN_QUERY_MALFORMED', `chain query returned malformed ${what}`);
 }
 

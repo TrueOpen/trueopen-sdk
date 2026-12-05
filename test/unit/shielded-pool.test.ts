@@ -522,7 +522,7 @@ describe('shielded pool keys, msgs, REST reader, and unauthenticated relay clien
 
   it('parses ShieldRestReader pool_status and notes responses', async () => {
     const reader = new ShieldRestReader({
-      restUrl: 'https://node.invalid',
+      baseUrl: 'https://node.invalid',
       fetch: (async (url: string | URL | Request) => {
         const u = String(url);
         if (u.endsWith('/TrueOpen/shield/v1/pool_status')) {

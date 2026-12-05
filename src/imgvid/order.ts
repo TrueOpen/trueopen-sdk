@@ -24,6 +24,24 @@ export interface ImgvidRegistration {
 }
 
 /**
+ * The price of an image/video order at a price_bid (per million work units): what the user signs
+ * for, shown in work units, never tokens.
+ */
+export interface ImgvidQuote {
+  /** W, the order's max_output_tokens. */
+  readonly workUnits: bigint;
+  readonly priceBid: bigint;
+  /** floor(W x price_bid / 1e6), the Worker's maximum. */
+  readonly inferenceFee: bigint;
+  /** floor(inferenceFee x verify_ratio_bps / 1e4). */
+  readonly verifyFee: bigint;
+  /** inferenceFee + verifyFee; must be at least minOrderValue. */
+  readonly orderValue: bigint;
+  /** The profile's min_order_value. */
+  readonly minOrderValue: bigint;
+}
+
+/**
  * The image/video fields of an order (wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §4.1–4.3), to be
  * spread into `TaskOrderIntent` and `OpenTaskParams` next to the caller's own amounts, buckets and
  * order window.

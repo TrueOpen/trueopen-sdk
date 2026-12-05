@@ -101,6 +101,11 @@ describe('TrueOpenClient.prepareImgvidOrder', () => {
     expect(parts.generationParams.maxOutputTokens).toBe(BigInt(w));
     expect(parts.input.seed >= 0n && parts.input.seed < 1n << 63n).toBe(true);
     expect(parseImgvidOrderInput(parts.payload)).toEqual({ ok: true, input: parts.input });
+    // Quoted at the profile's reference price (2000 per million work units, verify 10%).
+    const fee = (BigInt(w) * 2000n) / 1_000_000n;
+    expect(parts.quote).toEqual({ workUnits: BigInt(w), priceBid: 2000n, inferenceFee: fee, verifyFee: fee / 10n, orderValue: fee + fee / 10n, minOrderValue: 100000n });
+    const at = await client.prepareImgvidOrder({ modelId: PROJ.model_id, profileVersion: 1n, workUnits: w, prompt: 'p', guidanceMilli: 7500, priceBid: 300_000_000n });
+    expect(at.quote.inferenceFee).toBe((BigInt(w) * 300_000_000n) / 1_000_000n);
   });
 
   it('refuses a W the pinned entry does not open', async () => {

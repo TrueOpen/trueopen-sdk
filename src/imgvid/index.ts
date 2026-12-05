@@ -28,4 +28,4 @@ export type { ImgvidRegisteredModel, ImgvidTaskType } from './assemble';
 export { parseImgvidOrderInput, imgvidOrderInputJson } from './order-input';
 export type { ImgvidOrderInput, ImgvidOrderInputRejection } from './order-input';
 export { imgvidOrderParts, imgvidTaskTypeOf } from './order';
-export type { ImgvidOrderParts, ImgvidRegistration } from './order';
+export type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './order';

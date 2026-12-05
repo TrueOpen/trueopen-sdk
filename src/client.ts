@@ -33,11 +33,11 @@ import { nexusGrpcEndpoint } from './types/hub';
 import type { ManifestSource } from './manifest/manifest-source';
 import { toolCallIdFormatOf, isDiffusionManifest, RUNTIME_CLASS_DIFFUSION, type ToolCallIdFormat } from './manifest/model-manifest';
 import { imgvidOrderParts, imgvidTaskTypeOf } from './imgvid/order';
-import type { ImgvidOrderParts, ImgvidRegistration } from './imgvid/order';
+import type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './imgvid/order';
 import { randomImgvidSeed } from './imgvid/assemble';
 import { isTLSPubkeyMismatch } from './transport/nexus-tls';
 import type { DescriptorDocFetch } from './hub/builder-discovery';
-import { buildTaskOrder, resolveTaskOrderContextWithBuilderSet } from './order/task-order-input';
+import { buildTaskOrder, orderAdmissionCosts, resolveTaskOrderContextWithBuilderSet } from './order/task-order-input';
 import type { TaskOrderIntent, TaskOrderChainContext, TaskOrderContextReader, ResolvedTaskOrderContext } from './order/task-order-input';
 import { buildOpenTaskRequest, openTaskInputForSignedOrder } from './order/build-open-task';
 import { inputTokenCountValue } from './order/input-tokens';
@@ -353,6 +353,20 @@ export type FetchTaskOutputParams = {
    * key, and is resolved from chain when the metadata carries a signed Fin and neither is given.
    */
   workerServicePubKey?: Uint8Array;
+};
+
+/** Parameters of TrueOpenClient.fetchGeneratedFile. */
+export type FetchGeneratedFileParams = Omit<FetchTaskOutputParams, 'builderAddress' | 'workerServicePubKey'> & {
+  /**
+   * Fetch from this Builder only. Omitted: the task's frozen Task Builders, one at a time in rank
+   * order (needs config.taskReader.queryTaskBuilders, config.hub and config.ingressTransportFactory).
+   */
+  builderAddress?: string;
+  /**
+   * The order's task type, IMAGE_GENERATION (5) or VIDEO_GENERATION (7), when known: the file's
+   * media type must then be image/png or video/mp4 respectively.
+   */
+  taskType?: number;
 };
 
 export interface OutputTaskReader {
@@ -3223,9 +3237,11 @@ export class TrueOpenClient {
       attempts: number;
     },
     into: Uint8Array,
+    /** Resume from here (bytes before it are already in `into`); called after each range lands. */
+    resume?: { from: bigint; onProgress: (filled: bigint) => void },
   ): Promise<void> {
     const size = BigInt(into.length);
-    for (let offset = 0n; offset < size; ) {
+    for (let offset = resume?.from ?? 0n; offset < size; ) {
       const range: ByteRange = { offset, length: minBig(c.maxRange, size - offset) };
       const got = await retryTransient(c.attempts, async () =>
         ingress.fetchTaskDataRange({
@@ -3241,30 +3257,55 @@ export class TrueOpenClient {
       // fetchTaskDataRange already checked served_range == range and the byte count.
       into.set(got.bytes, Number(offset));
       offset += range.length;
+      resume?.onProgress(offset);
     }
+  }
+
+  /** An IngressClient for one Builder, from its NEXUS_GRPC service descriptor. */
+  private async ingressForBuilder(address: string): Promise<IngressClient> {
+    const { hub, ingressTransportFactory } = this.cfg;
+    if (hub === undefined || ingressTransportFactory === undefined) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_BUILDER_ROUTING_UNCONFIGURED', 'reaching a Builder needs config.hub and config.ingressTransportFactory');
+    }
+    const endpoint = nexusGrpcEndpoint(await hub.getServiceDescriptor(address));
+    if (endpoint === undefined || endpoint.uri === '') throw new Error('descriptor has no NEXUS_GRPC endpoint');
+    return new IngressClient(ingressTransportFactory(endpoint.uri, endpoint.tlsPubkeyHash ?? ''), this.ingressAuth());
   }
 
   /**
    * The delivered file of an image/video task (wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §4.4): the
-   * PNG or MP4 the Worker uploaded whole as OUTPUT, fetched from the Builder in ranges and checked
-   * against the accepted receipt: its SHA-256 must be the receipt's output_hash
-   * (DATA_OUTPUT_HASH_MISMATCH), and with the receipt read, its size output_size_bytes and its leaf
-   * count 1 (DATA_OUTPUT_SIZE_MISMATCH). There are no chunk_lengths and no Fin, and streamOutput
+   * PNG or MP4 the Worker uploaded whole as OUTPUT, fetched in ranges and checked against the
+   * accepted receipt: its SHA-256 must be the receipt's output_hash (DATA_OUTPUT_HASH_MISMATCH), and
+   * with the receipt read, its size output_size_bytes and its leaf count 1
+   * (DATA_OUTPUT_SIZE_MISMATCH). The media type must be image/png or video/mp4 (matching
+   * `taskType` when given) and agree with the file's own signature
+   * (DATA_OUTPUT_MEDIA_TYPE_MISMATCH). There are no chunk_lengths and no Fin, and streamOutput
    * streams no frames for such a task: use this instead of fetchTaskOutput / streamOutput. The
    * Builder releases the file only after the chain accepted the receipt.
+   *
+   * Without `builderAddress` the task's Task Builders are tried one at a time in rank order (a
+   * video is not fetched from all of them at once). A Builder that fails part way is left and the
+   * next one resumes at the first missing byte (sdk_详细设计 §5.4); the hash over the whole file
+   * decides, and a file assembled from several Builders that does not match is fetched again whole
+   * from one. When none returns the file: DATA_OUTPUT_ALL_BUILDERS_FAILED (retriable).
    */
-  async fetchGeneratedFile(p: FetchTaskOutputParams): Promise<{
+  async fetchGeneratedFile(p: FetchGeneratedFileParams): Promise<{
     bytes: Uint8Array;
-    /** image/png or video/mp4, as the Builder stored it. */
+    /** image/png or video/mp4. */
     mediaType: string;
     outputHash: string;
     taskHash: string;
     sizeBytes: bigint;
+    /** The Builder the last bytes came from. */
+    builderAddress: string;
     /** The accepted InferReceipt the file was checked against, when it was read. */
     receipt?: InferReceiptView;
   }> {
     const maxRange = BigInt(p.maxRangeBytes ?? DEFAULT_MAX_RANGE_BYTES);
     if (maxRange <= 0n) throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_RANGE_INVALID', 'maxRangeBytes must be positive');
+    if (p.taskType !== undefined && p.taskType !== TASK_TYPE.IMAGE_GENERATION && p.taskType !== TASK_TYPE.VIDEO_GENERATION) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TASK_TYPE_INVALID', `task type ${p.taskType} is not image or video generation`);
+    }
     let anchors = p.anchors;
     if (anchors === undefined && (p.taskHash === undefined || p.outputHash === undefined)) {
       anchors = await this.resolveOutputTrustAnchors(p.taskId);
@@ -3281,23 +3322,88 @@ export class TrueOpenClient {
       throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `the accepted receipt has ${receipt.outputLeafCount} output leaves; a delivered file has 1`);
     }
 
+    let addresses: readonly string[];
+    if (p.builderAddress !== undefined) {
+      addresses = [p.builderAddress];
+    } else {
+      const reader = this.cfg.taskReader;
+      if (reader?.queryTaskBuilders === undefined || this.cfg.hub === undefined || this.cfg.ingressTransportFactory === undefined) {
+        throw new TrueOpenError(
+          'SDK_LOCAL',
+          'SDK_LOCAL_BUILDER_ROUTING_UNCONFIGURED',
+          'choosing the Builder needs config.taskReader with queryTaskBuilders, config.hub and config.ingressTransportFactory; or pass builderAddress',
+        );
+      }
+      addresses = await reader.queryTaskBuilders(p.taskId);
+      if (addresses.length === 0) throw dataError('DATA_OUTPUT_NO_BUILDERS', `task ${p.taskId} has no Task Builder selection on chain`);
+    }
+
     const expiry = async (): Promise<bigint> => p.expiresAtHeight ?? (await this.defaultTaskDataExpiry());
     const objectRef = { taskHash, sessionId: p.sessionId, taskId: p.taskId, objectKind: TASK_DATA_OBJECT_KIND.OUTPUT, contentHash: outputHash };
-    const meta = await this.ingress.getTaskDataMetadata({ objectRef, builderAddress: p.builderAddress, expiresAtHeight: await expiry() });
-    if (!meta) throw dataError('DATA_OUTPUT_NOT_FOUND', `no OUTPUT object for task ${p.taskId}`);
-    if (receipt !== undefined && meta.sizeBytes !== receipt.outputSizeBytes) {
-      throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata says ${meta.sizeBytes} bytes, the accepted receipt says ${receipt.outputSizeBytes}`);
+    // Carried across Builders: the bytes received so far and where they end.
+    let bytes: Uint8Array | undefined;
+    let filled = 0n;
+    let mixed = false;
+    const failures: { address: string; error: unknown }[] = [];
+
+    const fromBuilder = async (address: string): Promise<{ mediaType: string }> => {
+      const ingress = p.builderAddress !== undefined ? this.ingress : await this.ingressForBuilder(address);
+      const meta = await ingress.getTaskDataMetadata({ objectRef, builderAddress: address, expiresAtHeight: await expiry() });
+      if (!meta) throw dataError('DATA_OUTPUT_NOT_FOUND', `no OUTPUT object for task ${p.taskId}`);
+      if (receipt !== undefined && meta.sizeBytes !== receipt.outputSizeBytes) {
+        throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata says ${meta.sizeBytes} bytes, the accepted receipt says ${receipt.outputSizeBytes}`);
+      }
+      if (meta.sizeBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata size ${meta.sizeBytes} is not addressable`);
+      }
+      checkGeneratedMediaType(meta.mediaType, p.taskType);
+      if (bytes === undefined || BigInt(bytes.length) !== meta.sizeBytes) {
+        bytes = new Uint8Array(Number(meta.sizeBytes));
+        filled = 0n;
+      }
+      if (filled > 0n) mixed = true;
+      const into = bytes;
+      const fetch = (from: bigint) => this.fetchObjectRanges(ingress, { objectRef, builderAddress: address, expiry, maxRange, attempts: p.rangeAttempts ?? 3 }, into, {
+        from,
+        onProgress: (f) => { filled = f; },
+      });
+      await fetch(filled);
+      if (hash32Text(sha256(into)) !== outputHash && mixed) {
+        // Assembled from several Builders: fetch it again whole from this one before judging it.
+        filled = 0n;
+        mixed = false;
+        await fetch(0n);
+      }
+      const got = hash32Text(sha256(into));
+      if (got !== outputHash) {
+        filled = 0n;
+        throw dataError('DATA_OUTPUT_HASH_MISMATCH', `SHA-256 of the ${into.length}-byte file = ${got}, receipt output_hash = ${outputHash}`);
+      }
+      checkGeneratedFileSignature(meta.mediaType, into);
+      return { mediaType: meta.mediaType };
+    };
+
+    for (const address of addresses) {
+      try {
+        const { mediaType } = await fromBuilder(address);
+        const file = bytes!;
+        return {
+          bytes: file, mediaType, outputHash, taskHash, sizeBytes: BigInt(file.length), builderAddress: address,
+          ...(receipt !== undefined ? { receipt } : {}),
+        };
+      } catch (error) {
+        if (addresses.length === 1) throw error;
+        failures.push({ address, error });
+      }
     }
-    if (meta.sizeBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
-      throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata size ${meta.sizeBytes} is not addressable`);
-    }
-    const bytes = new Uint8Array(Number(meta.sizeBytes));
-    await this.fetchObjectRanges(this.ingress, { objectRef, builderAddress: p.builderAddress, expiry, maxRange, attempts: p.rangeAttempts ?? 3 }, bytes);
-    const got = hash32Text(sha256(bytes));
-    if (got !== outputHash) {
-      throw dataError('DATA_OUTPUT_HASH_MISMATCH', `SHA-256 of the ${bytes.length}-byte file = ${got}, receipt output_hash = ${outputHash}`);
-    }
-    return { bytes, mediaType: meta.mediaType, outputHash: got, taskHash, sizeBytes: meta.sizeBytes, ...(receipt !== undefined ? { receipt } : {}) };
+    throw new TrueOpenError(
+      'DATA',
+      'DATA_OUTPUT_ALL_BUILDERS_FAILED',
+      `no Task Builder returned the delivered file of task ${p.taskId}:\n  ${failures
+        .map((f) => `${f.address}: ${(f.error as { message?: string }).message ?? String(f.error)}`)
+        .join('\n  ')}`,
+      { retriable: true, details: { failures: failures.map((f) => ({ address: f.address, code: (f.error as { code?: string }).code })) } },
+    );
   }
 
   /**
@@ -4401,12 +4507,8 @@ export class TrueOpenClient {
     const addresses = await taskReader.queryTaskBuilders(taskId);
     if (addresses.length === 0) throw dataError('DATA_OUTPUT_NO_BUILDERS', `task ${taskId} has no Task Builder selection on chain`);
     type Fetched = Awaited<ReturnType<TrueOpenClient['fetchTaskOutput']>>;
-    const fetchFrom = async (address: string): Promise<Fetched> => {
-      const endpoint = nexusGrpcEndpoint(await hub.getServiceDescriptor(address));
-      if (endpoint === undefined || endpoint.uri === '') throw new Error('descriptor has no NEXUS_GRPC endpoint');
-      const ingress = new IngressClient(ingressTransportFactory(endpoint.uri, endpoint.tlsPubkeyHash ?? ''), this.ingressAuth());
-      return this.fetchTaskOutputVia(ingress, { ...base, builderAddress: address });
-    };
+    const fetchFrom = async (address: string): Promise<Fetched> =>
+      this.fetchTaskOutputVia(await this.ingressForBuilder(address), { ...base, builderAddress: address });
     // All Builders at once: the first verified output with the signed Fin wins without waiting
     // for the rest. Only when every one has settled without a Fin does the rank order pick the
     // output to return; when all failed, every failure is reported.
@@ -4495,7 +4597,10 @@ export class TrueOpenClient {
    * generation params (max_output_tokens = W) and the input media type. Without `seed` one is
    * drawn (randomImgvidSeed); the result's `input` carries it, so re-signing the same order can
    * reuse it. Spread the result into `order` and `inputMediaType` of openTask, with your own
-   * amounts (price_bid is per million work units), buckets and window.
+   * amounts (price_bid is per million work units), buckets and window. `quote` is what the user
+   * signs for at `priceBid` (default: the profile's reference price): the inference fee
+   * floor(W x price_bid / 1e6) and the verify share; the routing and model revenue maxima and the
+   * tx fee reserve come on top (fee rule 3, checked by openTask).
    */
   async prepareImgvidOrder(p: {
     readonly modelId: string;
@@ -4506,7 +4611,9 @@ export class TrueOpenClient {
     readonly seed?: bigint;
     /** guidance x 1000, an integer in (1000, 20000]. */
     readonly guidanceMilli: number;
-  }): Promise<ImgvidOrderParts & { readonly registration: ImgvidRegistration }> {
+    /** The price per million work units to quote; defaults to the profile's reference price (initial_output_price). */
+    readonly priceBid?: bigint;
+  }): Promise<ImgvidOrderParts & { readonly registration: ImgvidRegistration; readonly quote: ImgvidQuote }> {
     const registration = await this.imgvidRegistration(p.modelId, p.profileVersion);
     const w = BigInt(p.workUnits);
     const spec = registration.openSpecs.find((s) => BigInt(s.workUnits!) === w);
@@ -4526,7 +4633,19 @@ export class TrueOpenClient {
       workUnits: w,
       input: { prompt: p.prompt, negativePrompt: p.negativePrompt ?? '', seed: p.seed ?? randomImgvidSeed(), guidanceMilli: p.guidanceMilli },
     });
-    return { ...parts, registration };
+    // The profile's pricing, from the verified manifest (its projection matched the chain).
+    const pricing = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
+    const priceBid = p.priceBid ?? (pricing['initial_output_price'] as bigint);
+    const costs = orderAdmissionCosts({ maxOutputTokens: w, priceBid, verifyRatioBps: pricing['verify_ratio_bps'] as bigint, txFeeReserve: 0n });
+    const quote: ImgvidQuote = {
+      workUnits: w,
+      priceBid,
+      inferenceFee: costs.workerMax,
+      verifyFee: costs.verifyMax,
+      orderValue: costs.orderValue,
+      minOrderValue: pricing['min_order_value'] as bigint,
+    };
+    return { ...parts, registration, quote };
   }
 
   /** Prepare challenge materials (does not submit a verdict). */
@@ -4605,6 +4724,27 @@ export class TrueOpenClient {
     const ttl = this.cfg.requestTtlMs ?? 5 * 60 * 1000;
     return BigInt(Date.now() + ttl);
   }
+}
+
+/** The delivered file's media type by task type (wire#69 §4.4). */
+const GENERATED_MEDIA_TYPES: Readonly<Record<string, number>> = { 'image/png': TASK_TYPE.IMAGE_GENERATION, 'video/mp4': TASK_TYPE.VIDEO_GENERATION };
+
+function checkGeneratedMediaType(mediaType: string, taskType: number | undefined): void {
+  const forType = GENERATED_MEDIA_TYPES[mediaType];
+  if (forType === undefined || (taskType !== undefined && forType !== taskType)) {
+    throw dataError('DATA_OUTPUT_MEDIA_TYPE_MISMATCH',
+      `media type ${JSON.stringify(mediaType)} is not ${taskType === undefined ? 'image/png or video/mp4' : taskType === TASK_TYPE.IMAGE_GENERATION ? 'image/png' : 'video/mp4'}`);
+  }
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** The file's own signature must agree with its media type: the PNG signature, or an MP4's leading ftyp box. */
+function checkGeneratedFileSignature(mediaType: string, file: Uint8Array): void {
+  const ok = mediaType === 'image/png'
+    ? PNG_SIGNATURE.every((b, i) => file[i] === b)
+    : file.length >= 8 && file[4] === 0x66 && file[5] === 0x74 && file[6] === 0x79 && file[7] === 0x70; // "ftyp"
+  if (!ok) throw dataError('DATA_OUTPUT_MEDIA_TYPE_MISMATCH', `the file does not start like ${mediaType}`);
 }
 
 /** Re-read a Builder's descriptor to get its NEXUS_GRPC endpoint and current fingerprint; returns undefined if it can't be read. */

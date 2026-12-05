@@ -14,10 +14,13 @@
     model id;
   - ordering: `TASK_TYPE.VIDEO_GENERATION` (7), `diffusionGenerationParams(W)`,
     `imgvidOrderParts`, `client.imgvidRegistration` and `client.prepareImgvidOrder` (order input,
-    task type and generation params for a spec's W); no input token count is signed for such an
-    order, and the order-value message names work units;
-  - `client.fetchGeneratedFile`: the delivered PNG / MP4, checked by SHA-256 against the receipt.
-- wire is pinned to the wire#69 head (`0131851`) until it is merged and tagged.
+    task type and generation params for a spec's W, and a `quote` in work units); no input token
+    count is signed for such an order, and the order-value message names work units;
+  - `client.fetchGeneratedFile`: the delivered PNG / MP4, checked by SHA-256 against the receipt,
+    with the media type checked against the task type and the file's signature; without a Builder
+    it tries the Task Builders one at a time, resuming at the first missing byte
+    (`DATA_OUTPUT_ALL_BUILDERS_FAILED` when none returns it).
+- wire is pinned to the wire#69 head (`7d73f04`, as node#73) until it is merged and tagged.
 
 ### Added: image/video generation checks, client side (TrueOpen/imgvid-check)
 

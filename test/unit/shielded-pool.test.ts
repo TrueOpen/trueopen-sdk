@@ -1,0 +1,516 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { create } from '@bufbuild/protobuf';
+import { createRouterTransport } from '@connectrpc/connect';
+import { describe, expect, it } from 'vitest';
+import { fromHex, toHex } from '../../src/util/bytes';
+import { cosmosWeb3TypedData } from '../../src/codec/cosmos-web3';
+import { ProtoWriter } from '../../src/codec/protobuf';
+import { canonicalAminoSignDoc } from '../../src/transport/amino-json';
+import { encodeTaskMsg } from '../../src/transport/web3-tx';
+import {
+  BN254_FR_MODULUS,
+  SHIELD_TYPE_URL,
+  ShieldMerkleTree,
+  ShieldRelayClient,
+  ShieldRelayStatusV1,
+  ShieldRestReader,
+  aminoMsgDepositShield,
+  aminoMsgWithdrawShield,
+  bytesToCanonicalFr,
+  decodeMsgDepositShieldResponse,
+  decodeMsgWithdrawShieldResponse,
+  deriveNoteCommitment,
+  deriveNoteSecret,
+  deriveNullifier,
+  deriveOwnerBinding,
+  deriveShieldKeys,
+  encodeMsgDepositShield,
+  encodeMsgWithdrawShield,
+  generateNoteRandomness,
+  generateShieldSpendSecret,
+  shieldCreateSessionBindingV1,
+  shieldDepositSessionBindingV1,
+  shieldMergeSplitBindingV1,
+  shieldRefundSaltV1,
+  shieldWithdrawBindingV1,
+  shieldZeroHashes,
+  validateCanonicalFrBytes,
+  verifyShieldMerkleProof,
+} from '../../src/shield/index';
+import {
+  GetShieldRelayPolicyResponseSchema,
+  RelayCreateShieldedSessionResponseSchema,
+  ShieldRelayService,
+} from '../../src/gen/nexus/v1/shield_relay_pb';
+import { AmountSchema } from '../../src/gen/shared/v1/amount_pb';
+import { bech32 } from '@scure/base';
+import { isolatedSessionOwnerProofDigest } from '../../src/session/isolated-session';
+
+interface ShieldField {
+  name: string;
+  type: string;
+  utf8?: string;
+  hex?: string;
+  value?: number;
+  bool?: boolean;
+  fields?: ShieldField[];
+}
+
+interface ShieldVector {
+  name: string;
+  domain: string;
+  producer: string;
+  fields: ShieldField[];
+  preimage_hex: string;
+  digest_hex: string;
+  fr_253_hex?: string;
+  fr_253_decimal?: string;
+}
+
+interface ShieldFixture {
+  bn254_fr_modulus_decimal: string;
+  fr_boundary_cases: { name: string; hex: string; expect: 'accept' | 'reject' }[];
+  poseidon_vectors: {
+    keys: {
+      deposit_addr_hex: string;
+      sk_hex: string;
+      pk_hex: string;
+      nk_hex: string;
+      rho_hex: string;
+      note_secret_hex: string;
+      owner_binding_hex: string;
+    };
+    merkle_depth_32: {
+      zero_level_1_hex: string;
+      empty_tree_root_hex: string;
+      root_after_leaf0_hex: string;
+      root_after_leaf1_hex: string;
+      leaf_0: {
+        amount: string;
+        leaf_index: number;
+        salt_hex: string;
+        note_commitment_hex: string;
+        nullifier_hex: string;
+      };
+      leaf_1_refund_same_rho: {
+        amount: string;
+        leaf_index: number;
+        salt_hex: string;
+        note_commitment_hex: string;
+        nullifier_hex: string;
+      };
+    };
+  };
+  vectors: ShieldVector[];
+}
+
+const FIXTURE_PATH = resolve(
+  __dirname,
+  '../../third_party/wire/testdata/v1/shield/shield_pool_v1.json',
+);
+const FIXTURE = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as ShieldFixture;
+
+function field(fields: readonly ShieldField[], name: string): ShieldField {
+  const hit = fields.find((f) => f.name === name);
+  if (!hit) throw new Error(`missing field ${name}`);
+  return hit;
+}
+
+function bech32Addr(hex20: string): string {
+  return bech32.encode('trueopen', bech32.toWords(fromHex(hex20)));
+}
+
+describe('shielded pool wire conformance vectors', () => {
+  it('enforces BN254 Fr canonical modulus boundaries', () => {
+    expect(BN254_FR_MODULUS.toString(10)).toBe(FIXTURE.bn254_fr_modulus_decimal);
+    for (const tc of FIXTURE.fr_boundary_cases) {
+      const raw = fromHex(tc.hex);
+      if (tc.expect === 'accept') {
+        expect(() => validateCanonicalFrBytes(raw)).not.toThrow();
+      } else {
+        expect(() => validateCanonicalFrBytes(raw)).toThrow();
+      }
+    }
+  });
+
+  it('reproduces all Circomlib Poseidon two-stage commitment, nullifier, and depth-32 Merkle vectors', () => {
+    const { keys, merkle_depth_32: mk } = FIXTURE.poseidon_vectors;
+    const derived = deriveShieldKeys(fromHex(keys.sk_hex));
+    expect(toHex(derived.pk)).toBe(keys.pk_hex);
+    expect(toHex(derived.nk)).toBe(keys.nk_hex);
+
+    const rho = fromHex(keys.rho_hex);
+    const noteSecret = deriveNoteSecret(derived.pk, rho);
+    expect(toHex(noteSecret)).toBe(keys.note_secret_hex);
+
+    const ownerBinding = deriveOwnerBinding(fromHex(keys.deposit_addr_hex), noteSecret);
+    expect(toHex(ownerBinding)).toBe(keys.owner_binding_hex);
+
+    const zeros = shieldZeroHashes();
+    expect(toHex(zeros[1]!)).toBe(mk.zero_level_1_hex);
+    expect(toHex(zeros[32]!)).toBe(mk.empty_tree_root_hex);
+
+    const cm0 = deriveNoteCommitment(mk.leaf_0.amount, ownerBinding, fromHex(mk.leaf_0.salt_hex));
+    expect(toHex(cm0)).toBe(mk.leaf_0.note_commitment_hex);
+    const nf0 = deriveNullifier(derived.nk, rho, BigInt(mk.leaf_0.leaf_index));
+    expect(toHex(nf0)).toBe(mk.leaf_0.nullifier_hex);
+
+    const cm1 = deriveNoteCommitment(
+      mk.leaf_1_refund_same_rho.amount,
+      ownerBinding,
+      fromHex(mk.leaf_1_refund_same_rho.salt_hex),
+    );
+    expect(toHex(cm1)).toBe(mk.leaf_1_refund_same_rho.note_commitment_hex);
+    const nf1 = deriveNullifier(derived.nk, rho, BigInt(mk.leaf_1_refund_same_rho.leaf_index));
+    expect(toHex(nf1)).toBe(mk.leaf_1_refund_same_rho.nullifier_hex);
+    expect(toHex(nf1)).not.toBe(toHex(nf0));
+
+    // Depth-32 incremental Merkle tree + prefix proof verification.
+    const tree = new ShieldMerkleTree();
+    expect(toHex(tree.root)).toBe(mk.empty_tree_root_hex);
+
+    const ins0 = tree.insert(cm0);
+    expect(ins0.leafIndex).toBe(0n);
+    expect(toHex(ins0.root)).toBe(mk.root_after_leaf0_hex);
+
+    const ins1 = tree.insert(cm1);
+    expect(ins1.leafIndex).toBe(1n);
+    expect(toHex(ins1.root)).toBe(mk.root_after_leaf1_hex);
+
+    // Proof at historical leaf_count = 1 must reconstruct root_after_leaf0.
+    const histProof = tree.proof(0n, 1n);
+    expect(toHex(histProof.root)).toBe(mk.root_after_leaf0_hex);
+    expect(verifyShieldMerkleProof(histProof)).toBe(true);
+
+    // Proof at current leaf_count = 2 for leaf 1 must reconstruct root_after_leaf1.
+    const curProof = tree.proof(1n);
+    expect(toHex(curProof.root)).toBe(mk.root_after_leaf1_hex);
+    expect(verifyShieldMerkleProof(curProof)).toBe(true);
+  });
+
+  it('reproduces every H_FIELDS_V1 binding, refund salt, and joint owner proof vector byte-for-byte', () => {
+    for (const vec of FIXTURE.vectors) {
+      let digestHex = '';
+      let preimageHex = '';
+      let fr253Hex: string | undefined;
+      let fr253Dec: string | undefined;
+
+      switch (vec.producer) {
+        case 'ShieldCreateSessionBindingV1': {
+          const hasSk = field(vec.fields, 'has_session_key').bool!;
+          const res = shieldCreateSessionBindingV1({
+            chainId: field(vec.fields, 'chain_id').utf8!,
+            circuitVersion: field(vec.fields, 'circuit_version').value!,
+            relayerAddress: fromHex(field(vec.fields, 'relayer_address').hex!),
+            ownerPubkey: fromHex(field(vec.fields, 'owner_pubkey').hex!),
+            initialBuilder: fromHex(field(vec.fields, 'initial_builder').hex!),
+            ...(hasSk
+              ? {
+                  sessionKey: {
+                    sessionKey: fromHex(field(vec.fields, 'session_key_address').hex!),
+                    expiryHeight: BigInt(field(vec.fields, 'session_key_expiry_height').value!),
+                    spendCap: String(field(vec.fields, 'session_key_spend_cap').value!),
+                  },
+                }
+              : {}),
+            refundOwnerBinding: fromHex(field(vec.fields, 'refund_owner_binding').hex!),
+            initialDeposit: BigInt(field(vec.fields, 'initial_deposit').value!),
+            adminReserve: BigInt(field(vec.fields, 'admin_reserve').value!),
+            relayFee: BigInt(field(vec.fields, 'relay_fee').value!),
+            changeCommitment: fromHex(field(vec.fields, 'change_commitment').hex!),
+            changeEncryptedMemo: fromHex(field(vec.fields, 'change_encrypted_memo').hex!),
+            refundEncryptedMemo: fromHex(field(vec.fields, 'refund_encrypted_memo').hex!),
+          });
+          preimageHex = toHex(res.preimage);
+          digestHex = toHex(res.digest);
+          fr253Hex = toHex(res.fr253);
+          fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
+          break;
+        }
+        case 'ShieldDepositSessionBindingV1': {
+          const res = shieldDepositSessionBindingV1({
+            chainId: field(vec.fields, 'chain_id').utf8!,
+            circuitVersion: field(vec.fields, 'circuit_version').value!,
+            relayerAddress: fromHex(field(vec.fields, 'relayer_address').hex!),
+            sessionId: fromHex(field(vec.fields, 'session_id').hex!),
+            refundOwnerBinding: fromHex(field(vec.fields, 'refund_owner_binding').hex!),
+            depositAmount: BigInt(field(vec.fields, 'deposit_amount').value!),
+            relayFee: BigInt(field(vec.fields, 'relay_fee').value!),
+            changeCommitment: fromHex(field(vec.fields, 'change_commitment').hex!),
+            changeEncryptedMemo: fromHex(field(vec.fields, 'change_encrypted_memo').hex!),
+          });
+          preimageHex = toHex(res.preimage);
+          digestHex = toHex(res.digest);
+          fr253Hex = toHex(res.fr253);
+          fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
+          break;
+        }
+        case 'ShieldMergeSplitBindingV1': {
+          const cmFrame = field(vec.fields, 'output_commitments').fields!.slice(1);
+          const memoFrame = field(vec.fields, 'encrypted_memos').fields!.slice(1);
+          const res = shieldMergeSplitBindingV1({
+            chainId: field(vec.fields, 'chain_id').utf8!,
+            circuitVersion: field(vec.fields, 'circuit_version').value!,
+            relayerAddress: fromHex(field(vec.fields, 'relayer_address').hex!),
+            outputCommitments: cmFrame.map((f) => fromHex(f.hex!)),
+            relayFee: BigInt(field(vec.fields, 'relay_fee').value!),
+            encryptedMemos: memoFrame.map((f) => fromHex(f.hex!)),
+          });
+          preimageHex = toHex(res.preimage);
+          digestHex = toHex(res.digest);
+          fr253Hex = toHex(res.fr253);
+          fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
+          break;
+        }
+        case 'ShieldWithdrawBindingV1': {
+          const res = shieldWithdrawBindingV1({
+            chainId: field(vec.fields, 'chain_id').utf8!,
+            circuitVersion: field(vec.fields, 'circuit_version').value!,
+            signerAddress: fromHex(field(vec.fields, 'signer_address').hex!),
+            recipientAddress: fromHex(field(vec.fields, 'recipient_address').hex!),
+            withdrawAmount: BigInt(field(vec.fields, 'withdraw_amount').value!),
+            relayFee: BigInt(field(vec.fields, 'relay_fee').value!),
+            changeCommitment: fromHex(field(vec.fields, 'change_commitment').hex!),
+            changeEncryptedMemo: fromHex(field(vec.fields, 'change_encrypted_memo').hex!),
+          });
+          preimageHex = toHex(res.preimage);
+          digestHex = toHex(res.digest);
+          fr253Hex = toHex(res.fr253);
+          fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
+          break;
+        }
+        case 'ShieldRefundSaltV1': {
+          const res = shieldRefundSaltV1(
+            field(vec.fields, 'chain_id').utf8!,
+            fromHex(field(vec.fields, 'session_id').hex!),
+            BigInt(field(vec.fields, 'payout_seq').value!),
+          );
+          preimageHex = toHex(res.preimage);
+          digestHex = toHex(res.digest);
+          fr253Hex = toHex(res.fr253);
+          fr253Dec = bytesToCanonicalFr(res.fr253).toString(10);
+          break;
+        }
+        case 'IsolatedSessionOwnerProofV1': {
+          const hasSk = field(vec.fields, 'has_session_key').bool!;
+          const digest = isolatedSessionOwnerProofDigest({
+            chainId: field(vec.fields, 'chain_id').utf8!,
+            ownerPubkey: fromHex(field(vec.fields, 'owner_pubkey').hex!),
+            funder: { kind: 'SHIELD_POOL' },
+            refundTarget: {
+              kind: 'SHIELD_NOTE',
+              noteCommitment: `0x${field(vec.fields, 'refund_target').hex!}`,
+            },
+            initialBuilder: bech32Addr(field(vec.fields, 'initial_builder').hex!),
+            initialDeposit: String(field(vec.fields, 'initial_deposit').value!),
+            adminReserve: String(field(vec.fields, 'admin_reserve').value!),
+            ...(hasSk
+              ? {
+                  sessionKey: {
+                    sessionKey: fromHex(field(vec.fields, 'session_key_address').hex!),
+                    expiryHeight: BigInt(field(vec.fields, 'session_key_expiry_height').value!),
+                    spendCap: String(field(vec.fields, 'session_key_spend_cap').value!),
+                  },
+                }
+              : {}),
+          });
+          digestHex = toHex(digest);
+          break;
+        }
+        default:
+          throw new Error(`unhandled producer ${vec.producer}`);
+      }
+
+      if (preimageHex !== '') expect(preimageHex, vec.name).toBe(vec.preimage_hex);
+      expect(digestHex, vec.name).toBe(vec.digest_hex);
+      if (vec.fr_253_hex) {
+        expect(fr253Hex, vec.name).toBe(vec.fr_253_hex);
+        expect(fr253Dec, vec.name).toBe(vec.fr_253_decimal);
+      }
+    }
+  });
+});
+
+describe('shielded pool keys, msgs, REST reader, and unauthenticated relay client', () => {
+  it('generates fresh nonzero canonical secrets and encodes MsgDepositShield / MsgWithdrawShield for DIRECT and Web3 EIP-712', () => {
+    const sk = generateShieldSpendSecret();
+    const rho = generateNoteRandomness();
+    expect(() => validateCanonicalFrBytes(sk)).not.toThrow();
+    expect(() => validateCanonicalFrBytes(rho)).not.toThrow();
+
+    const addr = bech32Addr('3333333333333333333333333333333333333333');
+    const keys = deriveShieldKeys(sk);
+    const noteSecret = deriveNoteSecret(keys.pk, rho);
+
+    const depInput = {
+      depositorAddress: addr,
+      amount: '10000000',
+      noteSecretCommitment: noteSecret,
+      encryptedMemo: new Uint8Array([1, 2, 3, 4]),
+    };
+    const depBytes = encodeMsgDepositShield(depInput);
+    expect(depBytes.length).toBeGreaterThan(40);
+    expect(encodeTaskMsg({ typeUrl: SHIELD_TYPE_URL.depositShield, value: depInput })).toEqual(depBytes);
+
+    const depAmino = aminoMsgDepositShield(depInput);
+    const depSignDoc = canonicalAminoSignDoc({
+      chainId: 'trueopen-testnet-1',
+      accountNumber: 1n,
+      sequence: 0n,
+      fee: { amount: [{ denom: 'utop', amount: '5000' }], gas: '200000' },
+      memo: '',
+      msgs: [depAmino],
+    });
+    expect(() => cosmosWeb3TypedData(1n, depSignDoc)).not.toThrow();
+
+    const depRespRaw = new ProtoWriter()
+      .uint64(1, 7n)
+      .bytes(2, fromHex(FIXTURE.poseidon_vectors.merkle_depth_32.leaf_0.note_commitment_hex))
+      .bytes(3, fromHex(FIXTURE.poseidon_vectors.merkle_depth_32.root_after_leaf0_hex))
+      .uint64(4, 1n)
+      .finish();
+    const depDecoded = decodeMsgDepositShieldResponse(depRespRaw);
+    expect(depDecoded.leafIndex).toBe(7n);
+    expect(depDecoded.noteCommitment).toBe(`0x${FIXTURE.poseidon_vectors.merkle_depth_32.leaf_0.note_commitment_hex}`);
+    expect(depDecoded.status).toBe('MUTATION_STATUS_V1_APPLIED');
+
+    const wInput = {
+      signerAddress: addr,
+      recipientAddress: addr,
+      circuitVersion: 4,
+      proof: new Uint8Array(128).fill(0x80),
+      merkleRoot: fromHex(FIXTURE.poseidon_vectors.merkle_depth_32.root_after_leaf0_hex),
+      nullifiers: [fromHex(FIXTURE.poseidon_vectors.merkle_depth_32.leaf_0.nullifier_hex)],
+      changeCommitment: new Uint8Array(32),
+      withdrawAmount: '10000000',
+      relayFee: '0',
+    };
+    const wBytes = encodeMsgWithdrawShield(wInput);
+    expect(encodeTaskMsg({ typeUrl: SHIELD_TYPE_URL.withdrawShield, value: wInput })).toEqual(wBytes);
+    const wAmino = aminoMsgWithdrawShield(wInput);
+    const wSignDoc = canonicalAminoSignDoc({
+      chainId: 'trueopen-testnet-1',
+      accountNumber: 1n,
+      sequence: 1n,
+      fee: { amount: [{ denom: 'utop', amount: '5000' }], gas: '300000' },
+      memo: '',
+      msgs: [wAmino],
+    });
+    expect(() => cosmosWeb3TypedData(1n, wSignDoc)).not.toThrow();
+
+    const wRespRaw = new ProtoWriter()
+      .uint64(1, 9n)
+      .bytes(2, fromHex(FIXTURE.poseidon_vectors.merkle_depth_32.root_after_leaf1_hex))
+      .uint64(3, 1n)
+      .finish();
+    const wDecoded = decodeMsgWithdrawShieldResponse(wRespRaw);
+    expect(wDecoded.changeLeafIndex).toBe(9n);
+    expect(wDecoded.status).toBe('MUTATION_STATUS_V1_APPLIED');
+  });
+
+  it('calls ShieldRelayService without wallet auth headers over Connect transport', async () => {
+    const relayer = bech32Addr('1111111111111111111111111111111111111111');
+    const seenHeaders: Record<string, string | null> = {};
+
+    const transport = createRouterTransport(({ service }) => {
+      service(ShieldRelayService, {
+        getShieldRelayPolicy(_req, ctx) {
+          seenHeaders.authorization = ctx.requestHeader.get('authorization');
+          return create(GetShieldRelayPolicyResponseSchema, {
+            relayEnabled: true,
+            relayerAddress: relayer,
+            minRelayFee: create(AmountSchema, { atomicUnits: '1000' }),
+            maxRelayFee: create(AmountSchema, { atomicUnits: '100000' }),
+            supportedCircuitVersions: [1, 2, 3, 4],
+          });
+        },
+        relayCreateShieldedSession(req) {
+          expect(req.msg?.circuitVersion).toBe(1);
+          return create(RelayCreateShieldedSessionResponseSchema, {
+            relayStatus: ShieldRelayStatusV1.COMMITTED,
+            txHash: new Uint8Array(32).fill(0xab),
+            sessionId: new Uint8Array(32).fill(0xcd),
+            ownerAddress: bech32Addr('4444444444444444444444444444444444444444'),
+            changeLeafIndex: 5n,
+            newRoot: fromHex(FIXTURE.poseidon_vectors.merkle_depth_32.root_after_leaf1_hex),
+          });
+        },
+      });
+    });
+
+    const client = new ShieldRelayClient(transport);
+    const policy = await client.getPolicy();
+    expect(policy.relayEnabled).toBe(true);
+    expect(policy.relayerAddress).toBe(relayer);
+    expect(policy.supportedCircuitVersions).toEqual([1, 2, 3, 4]);
+    expect(seenHeaders.authorization).toBeNull();
+
+    const resp = await client.relayCreateShieldedSession({
+      relayerAddress: relayer,
+      circuitVersion: 1,
+      proof: new Uint8Array(128).fill(0x80),
+      merkleRoot: fromHex(FIXTURE.poseidon_vectors.merkle_depth_32.root_after_leaf0_hex),
+      nullifiers: [fromHex(FIXTURE.poseidon_vectors.merkle_depth_32.leaf_0.nullifier_hex)],
+      changeCommitment: new Uint8Array(32),
+      refundOwnerBinding: fromHex(FIXTURE.poseidon_vectors.keys.owner_binding_hex),
+      ownerPubkey: new Uint8Array(33).fill(0x02),
+      ownerProofSignature: new Uint8Array(64).fill(0x01),
+      initialDeposit: '1000000',
+      adminReserve: '50000',
+      relayFee: '10000',
+      initialBuilder: relayer,
+    });
+    expect(resp.relayStatus).toBe(ShieldRelayStatusV1.COMMITTED);
+    expect(resp.changeLeafIndex).toBe(5n);
+  });
+
+  it('parses ShieldRestReader pool_status and notes responses', async () => {
+    const reader = new ShieldRestReader({
+      restUrl: 'https://node.invalid',
+      fetch: (async (url: string | URL | Request) => {
+        const u = String(url);
+        if (u.endsWith('/TrueOpen/shield/v1/pool_status')) {
+          return new Response(
+            JSON.stringify({
+              tree_depth: 32,
+              next_leaf_index: '2',
+              current_root: `0x${FIXTURE.poseidon_vectors.merkle_depth_32.root_after_leaf1_hex}`,
+              pool_balance_total: { atomic_units: '20000000' },
+              pending_refund_count: '0',
+              shield_paused: false,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            notes: [
+              {
+                leaf_index: '1',
+                note_commitment: `0x${FIXTURE.poseidon_vectors.merkle_depth_32.leaf_1_refund_same_rho.note_commitment_hex}`,
+                inserted_height: '42',
+                encrypted_memo: 'AQID',
+                refund_provenance: {
+                  session_id: '0x' + 'aa'.repeat(32),
+                  payout_seq: '1',
+                },
+              },
+            ],
+            page: { next_page_token: '' },
+          }),
+          { status: 200 },
+        );
+      }) as typeof globalThis.fetch,
+    });
+
+    const status = await reader.getPoolStatus();
+    expect(status.treeDepth).toBe(32);
+    expect(status.nextLeafIndex).toBe(2n);
+    expect(status.poolBalanceTotal).toBe('20000000');
+
+    const notes = await reader.getNotes(1n, { limit: 10 });
+    expect(notes.notes).toHaveLength(1);
+    expect(notes.notes[0]!.refundProvenance?.payoutSeq).toBe(1n);
+  });
+});

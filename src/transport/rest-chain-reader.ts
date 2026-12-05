@@ -4,6 +4,8 @@ import type { ChainReader } from './chain-client';
 import type { StreamStateView, ChainTaskSnapshot, InferReceiptView } from '../types/node';
 import type { SessionFunder, SessionRefundTarget } from '../session/isolated-session';
 import { canonicalAccountAddressBytes } from '../codec/address';
+import { strictHash32 } from '../codec/hash32';
+import { isZero32, validateCanonicalFrBytes } from '../shield/poseidon';
 import { SETTLEMENT_ITEM_KINDS } from './settlement-items';
 import type { SettlementItem, SettlementItemKind, SettlementPlanAmounts, TaskSettlementView } from './settlement-items';
 
@@ -409,6 +411,13 @@ export function parseSessionRefundTargetJson(value: Record<string, unknown>): Se
     }
     const noteCommitment = hash32Field(value, 'note_commitment');
     if (noteCommitment === '') throw malformed('refund_target.note_commitment');
+    try {
+      const rawBytes = strictHash32('refund_target.note_commitment', noteCommitment);
+      validateCanonicalFrBytes(rawBytes);
+      if (isZero32(rawBytes)) throw new Error('zero');
+    } catch {
+      throw malformed('refund_target.note_commitment must be a nonzero canonical BN254 Fr scalar');
+    }
     return { kind: 'SHIELD_NOTE', noteCommitment };
   }
   throw malformed(`refund_target.kind=${kind}`);

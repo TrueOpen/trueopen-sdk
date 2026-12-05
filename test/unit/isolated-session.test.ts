@@ -289,7 +289,7 @@ describe('REST readers and TrueOpenClient.createIsolatedSession', () => {
 
   it('reads isolated session funder and refund_target in RestChainReader.querySession', async () => {
     const sid = `0x${'11'.repeat(32)}`;
-    const note = `0x${'cc'.repeat(32)}`;
+    const note = `0x${'1c'.repeat(32)}`;
     const reader = new RestChainReader({
       baseUrl: 'http://chain.test',
       fetch: async () => ({

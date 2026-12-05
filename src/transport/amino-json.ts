@@ -5,6 +5,12 @@ import { TYPE_URL, sessionKeyAction, validateGrant } from './task-msgs';
 import type { MsgCancelOrder, MsgCreateIsolatedSession, MsgCreateSession, MsgUpdateSessionKey, SessionKeyGrant } from './task-msgs';
 import { SESSION_FUNDING_TYPE_URL, atomicAmount } from './session-funding';
 import type { DepositSessionInput, WithdrawSessionInput } from './session-funding';
+import {
+  SHIELD_TYPE_URL,
+  aminoMsgDepositShield,
+  aminoMsgWithdrawShield,
+} from '../shield/shield-msgs';
+import type { MsgDepositShieldInput, MsgWithdrawShieldInput } from '../shield/shield-msgs';
 
 /**
  * Legacy Amino JSON for the task.v1 user Msgs and the canonical StdSignDoc the node signs
@@ -177,6 +183,10 @@ export function aminoMsgFromEncodeObject(msg: { readonly typeUrl: string; readon
       return aminoMsgDepositSession(msg.value as DepositSessionInput & { signer: string });
     case SESSION_FUNDING_TYPE_URL.withdrawSession:
       return aminoMsgWithdrawSession(msg.value as WithdrawSessionInput & { signer: string });
+    case SHIELD_TYPE_URL.depositShield:
+      return aminoMsgDepositShield(msg.value as MsgDepositShieldInput);
+    case SHIELD_TYPE_URL.withdrawShield:
+      return aminoMsgWithdrawShield(msg.value as MsgWithdrawShieldInput);
     default:
       throw local('SDK_LOCAL_TX_MSG_UNSUPPORTED', `no Amino JSON form for ${msg.typeUrl} on the Web3 path`);
   }

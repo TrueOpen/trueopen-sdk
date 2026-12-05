@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { sha256 } from '../../src/codec/hash';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
@@ -118,6 +119,17 @@ function inputFromVector(v: WireVector): IsolatedSessionOwnerProofInput {
   };
 }
 
+/** [offset, length] of frame `index` (0 = the domain) in an H_FIELDS_V1 preimage of u64be-length-prefixed frames. */
+function frameField(preimage: Uint8Array, index: number): [number, number] {
+  const view = new DataView(preimage.buffer, preimage.byteOffset, preimage.byteLength);
+  let off = 0;
+  for (let i = 0; ; i++) {
+    const len = Number(view.getBigUint64(off));
+    if (i === index) return [off + 8, len];
+    off += 8 + len;
+  }
+}
+
 describe('isolated session owner possession proof wire vectors', () => {
   for (const v of fixture.vectors) {
     it(`matches published vector ${v.name}`, () => {
@@ -140,7 +152,8 @@ describe('isolated session owner possession proof wire vectors', () => {
 
       const signed = signIsolatedSessionOwnerProof(priv, input);
       expect(toHex(signed.digest)).toBe(v.digest_hex);
-      expect(signed.signature.length).toBe(64);
+      // RFC 6979: the same key and digest give the published signature.
+      expect(toHex(signed.signature)).toBe(v.owner_proof_signature_hex);
       expect(verifyIsolatedSessionOwnerProof(input, signed.signature)).toBe(true);
 
       // Cross-chain replay rows
@@ -150,7 +163,16 @@ describe('isolated session owner possession proof wire vectors', () => {
         expect(verifyIsolatedSessionOwnerProof({ ...input, chainId: r.chain_id }, publishedSig)).toBe(false);
       }
 
-      // Tamper rows: verify flipping a single bit in each field produces a distinct digest and fails signature check
+      // Tamper rows: flip `bit` of `byte` (negative counts from the end) of field `field` (0 = the
+      // first field after the domain) in the H_FIELDS_V1 preimage; the SHA-256 is the row's digest.
+      expect(v.tamper.length).toBeGreaterThan(0);
+      for (const t of v.tamper) {
+        const tampered = Uint8Array.from(preimage);
+        const [start, len] = frameField(tampered, t.field + 1);
+        const at = start + (t.byte < 0 ? len + t.byte : t.byte);
+        tampered[at] = tampered[at]! ^ (1 << t.bit);
+        expect(toHex(sha256(tampered)), t.name).toBe(t.digest_hex);
+      }
       const badSig = Uint8Array.from(publishedSig);
       badSig[0] = badSig[0]! ^ 1;
       expect(verifyIsolatedSessionOwnerProof(input, badSig)).toBe(false);
@@ -281,6 +303,28 @@ describe('MsgCreateIsolatedSession protobuf, Amino, and Web3 EIP-712 parity', ()
     const digest = typedDataDigest(typed);
     expect(digest.length).toBe(32);
   });
+
+  it('matches the node\'s Web3 EIP-712 digests (cosmos/evm buildWeb3TypedData + web3TypedDataHash)', () => {
+    // Digests computed by the node's own Go code (feat/isolated-session-base, cosmos/evm v0.6.3,
+    // typed-data chain id 262144) for the same two messages.
+    const base = { funderAddress: addr, ownerPubkey: new Uint8Array(33).fill(2), ownerProofSignature: new Uint8Array(64).fill(0x11), initialBuilder: addr };
+    const cases: [string, Parameters<typeof aminoMsgCreateIsolatedSession>[0], string][] = [
+      ['account refund with a session key and a zero reserve', {
+        ...base, refundTarget: { kind: 'ACCOUNT', accountAddress: addr },
+        sessionKey: { sessionKey: new Uint8Array(20).fill(0xdd), expiryHeight: 50000n, spendCap: '250000' }, initialDeposit: '1000000', adminReserve: '0',
+      }, 'f15614db34bb50b536eb68e067b37f7889baa1e14ab190d4d659a44076df2a51'],
+      ['shield note refund with a zero deposit', {
+        ...base, refundTarget: { kind: 'SHIELD_NOTE', noteCommitment: `0x${'cc'.repeat(32)}` }, initialDeposit: '0', adminReserve: '50000',
+      }, '32280edb4c802f1306d17ba9da6810ccd2ebed04ea0e69f54835ec611b3a6338'],
+    ];
+    for (const [name, m, want] of cases) {
+      const doc = canonicalAminoSignDoc({
+        chainId: 'trueopen-localnet-1', accountNumber: 7n, sequence: 3n,
+        fee: { amount: [{ amount: '1000', denom: 'uusdc' }], gas: '200000' }, memo: '', msgs: [aminoMsgCreateIsolatedSession(m)],
+      });
+      expect(toHex(typedDataDigest(cosmosWeb3TypedData(262144n, doc))), name).toBe(want);
+    }
+  });
 });
 
 describe('REST readers and TrueOpenClient.createIsolatedSession', () => {
@@ -318,6 +362,13 @@ describe('REST readers and TrueOpenClient.createIsolatedSession', () => {
     });
   });
 
+  it('refuses funder and refund_target values outside their oneof branch', () => {
+    expect(() => parseSessionFunderJson({ kind: 'SESSION_FUNDER_KIND_V1_UNSPECIFIED' })).toThrow();
+    expect(() => parseSessionFunderJson({ kind: 'SESSION_FUNDER_KIND_V1_SHIELD_POOL', account_address: funder })).toThrow();
+    expect(() => parseSessionRefundTargetJson({ kind: 'SESSION_REFUND_KIND_V1_ACCOUNT', account_address: funder, note_commitment: `0x${'cc'.repeat(32)}` })).toThrow();
+    expect(() => parseSessionRefundTargetJson({ kind: 'SESSION_REFUND_KIND_V1_SHIELD_NOTE', note_commitment: '0xabcd' })).toThrow();
+  });
+
   it('reads isolated_session params in HubReader.getIsolatedSessionParams', async () => {
     const hub = new HubReader({
       baseUrl: 'http://chain.test',
@@ -341,22 +392,35 @@ describe('REST readers and TrueOpenClient.createIsolatedSession', () => {
       enabled: true,
       funderTypes: ['ACCOUNT', 'SHIELD_POOL'],
       adminReserve: '50000',
+      sessionMinPrefund: '0',
     });
   });
 
-  it('creates an isolated session via TrueOpenClient.createIsolatedSession with verified owner proof', async () => {
+  it('reads session_min_prefund, refuses duplicate funder kinds, and reads absent params as disabled', async () => {
+    const hubWith = (params: unknown) => new HubReader({ baseUrl: 'http://chain.test', fetch: async () => ({ ok: true, status: 200, json: async () => ({ params }) }) });
+    const iso = { isolated_session_enabled: true, isolated_session_funder_types: ['SESSION_FUNDER_KIND_V1_ACCOUNT'], isolated_session_admin_reserve: { atomic_units: '50000' } };
+    await expect(hubWith({ session: { session_min_prefund: { atomic_units: '1000' } }, isolated_session: iso }).getIsolatedSessionParams())
+      .resolves.toMatchObject({ sessionMinPrefund: '1000', adminReserve: '50000' });
+    await expect(hubWith({ isolated_session: { ...iso, isolated_session_funder_types: ['SESSION_FUNDER_KIND_V1_ACCOUNT', 'ACCOUNT'] } }).getIsolatedSessionParams())
+      .rejects.toMatchObject({ code: 'CHAIN_QUERY_MALFORMED' });
+    await expect(hubWith({ session: { session_min_prefund: { atomic_units: '7' } } }).getIsolatedSessionParams())
+      .resolves.toEqual({ enabled: false, funderTypes: [], adminReserve: '0', sessionMinPrefund: '7' });
+  });
+
+  const PARAMS = { enabled: true, funderTypes: ['ACCOUNT'], adminReserve: '50000', sessionMinPrefund: '1000' };
+
+  /** A client whose chain writer broadcasts into `captured` and answers with `owner` (default: the owner key's address). */
+  function creationClient(o: { ownerAddress?: string; params?: Record<string, unknown> | null; userAddress?: string } = {}) {
     const ownerKey = generateIsolatedOwnerKey();
-    const sidBytes = new Uint8Array(32).fill(0x55);
     const responseBytes = toBinary(
       MsgCreateIsolatedSessionResponseSchema,
       create(MsgCreateIsolatedSessionResponseSchema, {
-        sessionId: sidBytes,
-        ownerAddress: ownerKey.address,
+        sessionId: new Uint8Array(32).fill(0x55),
+        ownerAddress: o.ownerAddress ?? ownerKey.address,
         sessionNonce: 1n,
         status: MutationStatusV1.APPLIED,
       }),
     );
-
     const captured: unknown[] = [];
     const broadcaster: TxBroadcaster = {
       signAndBroadcastSync: vi.fn(async (_signer, messages) => {
@@ -364,53 +428,31 @@ describe('REST readers and TrueOpenClient.createIsolatedSession', () => {
         return 'TXHASH1';
       }),
       getTx: vi.fn(async () => ({
-        height: 100,
-        txIndex: 0,
-        hash: 'TXHASH1',
-        code: 0,
-        events: [],
-        rawLog: '',
-        tx: new Uint8Array(),
-        msgResponses: [{ typeUrl: TYPE_URL.createIsolatedSession, value: responseBytes }],
-        gasUsed: 100000n,
-        gasWanted: 200000n,
+        height: 100, txIndex: 0, hash: 'TXHASH1', code: 0, events: [], rawLog: '', tx: new Uint8Array(),
+        msgResponses: [{ typeUrl: TYPE_URL.createIsolatedSession, value: responseBytes }], gasUsed: 100000n, gasWanted: 200000n,
       })),
     };
-
-    const reader = new RestChainReader({
-      baseUrl: 'http://chain.test',
-      fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }),
-    });
+    const reader = new RestChainReader({ baseUrl: 'http://chain.test', fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }) });
     const writer = new CosmjsChainWriter({
-      broadcaster,
-      signerAddress: funder,
-      fee: { amount: [{ denom: 'uusdc', amount: '1000' }], gas: '200000' },
-      inclusion: { attempts: 1, intervalMs: 1 },
+      broadcaster, signerAddress: funder, fee: { amount: [{ denom: 'uusdc', amount: '1000' }], gas: '200000' }, inclusion: { attempts: 1, intervalMs: 1 },
     });
-    const chain = composeChainClient(reader, writer);
-
+    const params = o.params === undefined ? PARAMS : o.params;
     const client = new TrueOpenClient({
       chainId: 'trueopen-localnet-1',
-      userAddress: funder,
+      userAddress: o.userAddress ?? funder,
       wallet: privateKeyTypedDataSigner(new Uint8Array(32).fill(0x01)),
       ingressTransport: {} as never,
-      chain,
-      hub: {
-        getLatestHeight: async () => 100n,
-        getIsolatedSessionParams: async () => ({
-          enabled: true,
-          funderTypes: ['ACCOUNT'],
-          adminReserve: '50000',
-        }),
-      } as never,
+      chain: composeChainClient(reader, writer),
+      hub: (params === null
+        ? { getLatestHeight: async () => 100n, getMaxSessionKeyBlocks: async () => 10000n }
+        : { getLatestHeight: async () => 100n, getMaxSessionKeyBlocks: async () => 10000n, getIsolatedSessionParams: async () => params }) as never,
     });
+    return { client, captured, ownerKey };
+  }
 
-    const handle = await client.createIsolatedSession({
-      label: 'private-run',
-      ownerKey,
-      initialBuilder: builder,
-      initialDeposit: '1000000',
-    });
+  it('creates an isolated session via TrueOpenClient.createIsolatedSession with verified owner proof', async () => {
+    const { client, captured, ownerKey } = creationClient();
+    const handle = await client.createIsolatedSession({ label: 'private-run', ownerKey, initialBuilder: builder, initialDeposit: '1000000' });
 
     expect(handle.sessionId).toBe(`0x${'55'.repeat(32)}`);
     expect(handle.owner).toBe(ownerKey.address);
@@ -419,6 +461,8 @@ describe('REST readers and TrueOpenClient.createIsolatedSession', () => {
     expect(handle.refundTarget).toEqual({ kind: 'ACCOUNT', accountAddress: funder });
     expect(captured).toHaveLength(1);
     const msg = (captured[0] as { typeUrl: string; value: Record<string, unknown> }).value;
+    expect(msg.funderAddress).toBe(funder);
+    expect(msg.refundTarget).toEqual({ kind: 'ACCOUNT', accountAddress: funder });
     expect(
       verifyIsolatedSessionOwnerProof(
         {
@@ -433,5 +477,61 @@ describe('REST readers and TrueOpenClient.createIsolatedSession', () => {
         msg.ownerProofSignature as Uint8Array,
       ),
     ).toBe(true);
+  });
+
+  it('returns a requested session key without loading it into the funder client', async () => {
+    const { client, ownerKey } = creationClient();
+    const handle = await client.createIsolatedSession({ ownerKey, initialBuilder: builder, initialDeposit: '1000000', sessionKey: { expiryBlocks: 1000 } });
+    expect(handle.sessionKey?.privateKey).toHaveLength(32);
+    // Orders of the session carry the one-time owner as user_address, so the funder client must
+    // not sign them with the key.
+    const loaded = (client as unknown as { registeredKeys: { get(sid: string): unknown } }).registeredKeys.get(handle.sessionId);
+    expect(loaded).toBeUndefined();
+  });
+
+  it('checks the parameters, the deposit, the funder and the chain\'s owner before or after signing', async () => {
+    const code = (k: string) => expect.objectContaining({ code: k });
+    const base = { initialBuilder: builder, initialDeposit: '1000000' };
+    {
+      const { client } = creationClient();
+      await expect(client.createIsolatedSession({ ...base } as never)).rejects.toMatchObject({ code: 'SDK_LOCAL_ISOLATED_SESSION_INVALID' });
+    }
+    for (const [params, want] of [
+      [{ ...PARAMS, enabled: false }, 'SDK_LOCAL_ISOLATED_SESSION_UNSUPPORTED'],
+      [{ ...PARAMS, funderTypes: ['SHIELD_POOL'] }, 'SDK_LOCAL_ISOLATED_SESSION_UNSUPPORTED'],
+    ] as const) {
+      const { client, captured, ownerKey } = creationClient({ params });
+      await expect(client.createIsolatedSession({ ...base, ownerKey })).rejects.toThrow(code(want));
+      expect(captured).toHaveLength(0);
+    }
+    {
+      const { client, captured, ownerKey } = creationClient();
+      await expect(client.createIsolatedSession({ ...base, ownerKey, initialDeposit: '999' })).rejects.toThrow(code('SDK_LOCAL_ISOLATED_SESSION_INVALID'));
+      await expect(client.createIsolatedSession({ ...base, ownerKey, adminReserve: '1' })).rejects.toThrow(code('SDK_LOCAL_ISOLATED_SESSION_INVALID'));
+      expect(captured).toHaveLength(0);
+    }
+    {
+      // Without the params reader the reserve must be given; with it the reserve is the parameter.
+      const { client, ownerKey } = creationClient({ params: null });
+      await expect(client.createIsolatedSession({ ...base, ownerKey })).rejects.toThrow(code('SDK_LOCAL_ISOLATED_SESSION_INVALID'));
+      await expect(client.createIsolatedSession({ ...base, ownerKey, adminReserve: '50000' })).resolves.toMatchObject({ adminReserve: '50000' });
+    }
+    {
+      // The proof binds config.userAddress; a writer signing as another account is refused.
+      const other = bech32.encode('trueopen', bech32.toWords(new Uint8Array(20).fill(0x77)));
+      const { client, captured, ownerKey } = creationClient({ userAddress: other });
+      await expect(client.createIsolatedSession({ ...base, ownerKey })).rejects.toThrow(code('SDK_LOCAL_ISOLATED_SESSION_INVALID'));
+      expect(captured).toHaveLength(0);
+    }
+    {
+      const { client, ownerKey } = creationClient({ ownerAddress: bech32.encode('trueopen', bech32.toWords(new Uint8Array(20).fill(0x66))) });
+      await expect(client.createIsolatedSession({ ...base, ownerKey })).rejects.toThrow(code('CHAIN_ISOLATED_SESSION_OWNER_MISMATCH'));
+    }
+  });
+
+  it('refuses an initial_builder that is not a 20-byte address in the owner proof', () => {
+    const v = fixture.vectors[0]!;
+    const long = bech32.encode('trueopen', bech32.toWords(new Uint8Array(32).fill(0x42)));
+    expect(() => isolatedSessionOwnerProofPreimage({ ...inputFromVector(v), initialBuilder: long })).toThrow(/20-byte/);
   });
 });

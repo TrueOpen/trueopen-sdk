@@ -835,6 +835,48 @@ Error codes:
 
 ---
 
+### 6.2 Isolated sessions (wire #68)
+
+```ts
+client.createIsolatedSession({ ownerKey, initialBuilder, initialDeposit, adminReserve?, sessionKey?, label? })
+  : Promise<IsolatedSessionHandle>   // { sessionId, owner, ownerKey, nonce, status, funder, refundTarget, adminReserve, sessionKey? }
+generateIsolatedOwnerKey(): IsolatedOwnerKeyMaterial            // persist before createIsolatedSession
+isolatedOwnerKeyFromPrivateKey(privateKey), deriveIsolatedOwnerAddress(compressedPubkey)
+isolatedSessionOwnerProofPreimage(input), isolatedSessionOwnerProofDigest(input)
+signIsolatedSessionOwnerProof(ownerPrivateKey, input), verifyIsolatedSessionOwnerProof(input, signature)
+hub.getIsolatedSessionParams(): { enabled, funderTypes, adminReserve, sessionMinPrefund }
+StreamStateView.funder?, StreamStateView.refundTarget?    // absent on a public session
+```
+
+An isolated session (`MsgCreateIsolatedSession`) separates the session from the wallet that
+funds it. The funder signs and pays `initial_deposit` into escrow plus `admin_reserve` into a
+fresh one-time owner account, and gets no session rights. The one-time owner is the session's
+stream owner: it signs the orders (as `user_address`) and the management transactions
+(withdraw, close, key updates, order cancellation), and the refund target is fixed at creation.
+
+- **Owner key.** `ownerKey` is required: generate it with `generateIsolatedOwnerKey()` and persist
+  it before calling. A broadcast can fail after the transaction landed, and only this key can
+  withdraw the deposit.
+- **Owner proof.** `TRUEOPEN_ISOLATED_SESSION_OWNER_PROOF_V1` (H_FIELDS_V1, SHA-256, a 64-byte
+  low-S compact secp256k1 signature by the owner key) binds the chain id, the owner public key
+  and address, the funder, the refund target, the 20-byte initial builder, the deposit, the
+  reserve and the optional session key grant. For account funding the refund target is always
+  ACCOUNT = the funder (`msg_session.proto`), so the method takes no refund option.
+- **Checks before signing.** With `config.hub`, `createIsolatedSession` checks that isolated
+  sessions and ACCOUNT funding are enabled, uses the `isolated_session_admin_reserve` parameter
+  (a given `adminReserve` must equal it) and requires `initial_deposit >= session_min_prefund`
+  (`SDK_LOCAL_ISOLATED_SESSION_UNSUPPORTED` / `SDK_LOCAL_ISOLATED_SESSION_INVALID`). Without it,
+  `adminReserve` is required. The chain adapter refuses to sign as another account than the
+  proof's funder, and the owner the chain reports must be the key's
+  (`CHAIN_ISOLATED_SESSION_OWNER_MISMATCH`).
+- **Session key.** A requested `sessionKey` is registered in the same transaction and returned in
+  the handle, but not loaded into the funder's client. To order, build a client whose
+  `userAddress` is `handle.owner` and whose wallet is
+  `privateKeyTypedDataSigner(handle.ownerKey.privateKey)`, and load the key there with
+  `useSessionKey`.
+- **Signing.** Amino JSON and the Web3 EIP-712 form carry the refund target's `kind` as a JSON
+  integer (`int64` in typed data); `canonicalJson` accepts safe integers for this.
+
 ## 7. Task lifecycle enums (re-exported from wire)
 
 ```ts

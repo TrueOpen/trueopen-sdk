@@ -287,6 +287,8 @@ export interface IsolatedSessionParamsView {
   readonly funderTypes: readonly ('ACCOUNT' | 'SHIELD_POOL')[];
   /** Canonical decimal atomic units required as non-refundable admin fee reserve. */
   readonly adminReserve: string;
+  /** `params.session.session_min_prefund`: the smallest initial deposit, canonical decimal atomic units. */
+  readonly sessionMinPrefund: string;
 }
 
 /** `source_tag` of a beacon produced by the block proposer's VRF (the only source dispatch seeds accept). */

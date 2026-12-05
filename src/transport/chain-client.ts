@@ -51,6 +51,11 @@ export interface CreateSessionResult {
 }
 
 export interface CreateIsolatedSessionInput {
+  /**
+   * The funder account the owner proof was signed for; the adapter must sign and pay with it
+   * (it refuses another signer, since the chain would reject the proof after the fee).
+   */
+  readonly funderAddress: string;
   /** 33-byte compressed secp256k1 public key of the one-time owner. */
   readonly ownerPubkey: Uint8Array;
   /** 64-byte strict low-S secp256k1 signature over TRUEOPEN_ISOLATED_SESSION_OWNER_PROOF_V1. */

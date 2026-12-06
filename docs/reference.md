@@ -9,10 +9,10 @@ this page documents the *what* (signatures, semantics, error codes). It tracks `
 | Entry | Runtime | Contents |
 |---|---|---|
 | `trueopen-sdk` | browser / Node / Deno | Everything except the Node-only downloader |
-| `trueopen-sdk/node` | Node only | `createNodeManifestSource`, `createNodeManifestFetcher` |
+| `trueopen-sdk/node` | Node only | `createNodeManifestSource`, `createNodeManifestFetcher`, `shieldRelayTransport`, `shieldRelayTransportOptions` |
 
-The `./node` entry exists so browser bundles never pull in `node:https`, `node:dns` or
-`node:zlib`.
+The `./node` entry exists so browser bundles never pull in `node:https`, `node:dns`,
+`node:zlib` or `node:http2`.
 
 ---
 
@@ -884,6 +884,77 @@ stream owner: it signs the orders (as `user_address`) and the management transac
 - **Signing.** Amino JSON and the Web3 EIP-712 form carry the refund target's `kind` as a JSON
   integer (`int64` in typed data); `canonicalJson` accepts safe integers for this.
 
+### 6.3 Shielded pool (wire #72)
+
+```ts
+// keys, notes, nullifiers
+generateShieldSpendSecret(), generateNoteRandomness(): Uint8Array        // CSPRNG, [1, 2^253 - 1]
+deriveShieldKeys(sk): { sk, pk, nk }
+deriveNoteSecret(pk, rho), deriveOwnerBinding(depositAddress, noteSecret)
+deriveNoteCommitment(amount, ownerBinding, salt?), deriveNullifier(nk, rho, leafIndex)   // 0 <= leafIndex < 2^32
+poseidonHashBigInts(inputs), poseidonHashBytes(...inputs)               // circomlib Poseidon, 1..4 inputs
+// Merkle tree
+class ShieldMerkleTree { insert(cm), proof(leafIndex, atLeafCount?), root, leafCount }
+verifyShieldMerkleProof(proof): boolean, shieldZeroHashes()
+syncShieldMerkleTree(reader, tree, { limit?, signal? }): Promise<{ inserted, leafCount, root }>
+// proof bindings -> { preimage, digest, fr253 }
+shieldCreateSessionBindingV1, shieldDepositSessionBindingV1, shieldMergeSplitBindingV1,
+shieldWithdrawBindingV1, shieldRefundSaltV1(chainId, sessionId, payoutSeq)
+// direct messages
+encodeMsgDepositShield, aminoMsgDepositShield, encodeMsgWithdrawShield, aminoMsgWithdrawShield
+// reads
+new ShieldRestReader({ baseUrl, fetch?, retry? })
+  .getParams() .getPoolStatus() .getNotes(fromLeafIndex, page?) .getCircuit(version) .getCircuits(page?)
+  .getRootHistory(root)
+  .getNote(leafIndex) .getMerkleProof(leafIndex, { atLeafCount? }) .getNullifier(nf) .getDepositorTotal(addr)  // linkable
+// relay
+new ShieldRelayClient(transport)
+  .getPolicy() .relayCreateShieldedSession() .relayDepositShieldedSession() .relayMergeSplitShield() .relayWithdrawShield()
+shieldRelayTransport(uri, tlsPubkeyHash?, policy?): Transport          // trueopen-sdk/node
+```
+
+The client side of `shield.v1` and `nexus.v1.ShieldRelayService`. The SDK derives keys, notes,
+nullifiers, Merkle witnesses and the binding hashes a prover needs; it does not generate
+Groth16 proofs (a 128-byte proof is passed in).
+
+- **Field elements.** Every 32-byte wire value (commitments, roots, nullifiers, refund owner
+  bindings) must be a canonical BN254 Fr scalar (< r); the SDK refuses others before signing or
+  sending (`SDK_LOCAL_SHIELD_INVALID_FR`). This includes a `SHIELD_NOTE` refund target's
+  `noteCommitment` in `MsgCreateIsolatedSession` and the owner proof, which must also be nonzero.
+- **Bounds.** `circuit_version` is an integer in [1, 2^32 - 1] and `chain_id` non-empty in every
+  binding and encoder; `leaf_index` is in [0, 2^32). Merge-split needs at least one nonzero output
+  (memos: none, or one per output, empty for an all-zero output). A withdrawal the recipient signs
+  itself (`signer == recipient`) has `relay_fee` 0. Deposit and withdraw amounts must be positive
+  (they must match a denomination, and denominations are positive). Errors are
+  `SDK_LOCAL_SHIELD_INVALID`.
+- **Privacy of reads.** The REST operator sees every query. `getNote` and `getMerkleProof` name
+  the leaf you own, `getNullifier` names your nullifier and `getDepositorTotal` your address;
+  together they can link a deposit to its spend, often for the same Builder that relays it. Use
+  `syncShieldMerkleTree`, which pages the append-only `Query.Notes` (the same pages for every
+  client) into a local `ShieldMerkleTree`, and take witnesses from `tree.proof(leafIndex,
+  atLeafCount?)`; `atLeafCount` gives a proof against a mature historical root. Compare the
+  synced root with `getPoolStatus().currentRoot` or `getRootHistory`.
+- **Tree.** Completed subtrees are kept per level, so a proof (current or historical) costs
+  O(depth) Poseidon hashes; memory is about two 32-byte nodes per leaf.
+- **REST parsing.** `ShieldRestReader` parses like `RestChainReader`: required fields must be
+  present, field elements canonical, a Merkle path exactly 32 elements, a notes page ascending and
+  contiguous. Errors are `CHAIN_QUERY_UNAVAILABLE` / `CHAIN_QUERY_HTTP_5xx` (retriable, retried by
+  the default policy), `CHAIN_QUERY_NOT_FOUND` and `CHAIN_QUERY_MALFORMED`. `getParams` includes
+  `meta` (`paramsVersion`, `paramsHash`, `updatedHeight`) when the node sends it; `getCircuit`
+  gives a prover `inputCount`, `outputCount`, `publicInputCount` and `status`.
+- **Relay.** `ShieldRelayService` is native gRPC only. On Node, build the transport with
+  `shieldRelayTransport` (see §10): HTTP/2 gRPC with the same TLS pin and plaintext policy as the
+  IngressAPI transport. The client adds no headers or credentials of its own and requests carry no
+  wallet signature; a transport with credential interceptors would undo that, and the client's IP
+  address is outside the contract. It checks inputs like the direct encoders, returns SUBMITTED /
+  COMMITTED answers and throws `SHIELD_RELAY_REJECTED_PRECHECK` (another Builder may accept),
+  `SHIELD_RELAY_REJECTED_CHAIN` or `SHIELD_RELAY_STATUS_INVALID` with the relay's `code`,
+  `reason` and `txHash` in `details`.
+- **Web3 / Amino cross-check.** `MsgDepositShield` and `MsgWithdrawShield` canonical Amino JSON
+  sign docs and EIP-712 typed-data digests (with and without memos, direct and relayed) are
+  cross-checked byte-for-byte against `node`'s `LegacyAmino` and `buildWeb3TypedData` ante path.
+  The protobuf bytes are checked against the generated `shield.v1` schemas.
+
 ## 7. Task lifecycle enums (re-exported from wire)
 
 ```ts
@@ -1721,6 +1792,12 @@ Rules:
   pool, under the same TLS rules. Best effort: resolves with the number that completed, rejects
   only when the endpoint is refused by policy. An unpinned endpoint uses Node's global agent,
   which keeps connections alive only on Node 19+.
+
+`shieldRelayTransport(uri, tlsPubkeyHash?, policy?)` and `shieldRelayTransportOptions` (from
+`trueopen-sdk/node`) build the native gRPC transport for `ShieldRelayService` (§6.3):
+`createGrpcTransport` over HTTP/2 with the same rules as above (pin, CA or `reject` when unpinned,
+plaintext h2c refused unless opted in). The pin is checked before the HTTP/2 preface is written;
+a mismatch fails the call with `NEXUS_TLS_PUBKEY_MISMATCH` in its cause chain.
 
 `IngressClient` wraps the `IngressAPI` (openTask, task status/events, task-data
 metadata/fetch, output stream) and signs each request with the SDK request envelope.

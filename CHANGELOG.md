@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Added: shielded pool client (wire #72)
+
+- **Added:** client side of `shield.v1` and `nexus.v1.ShieldRelayService`: circomlib Poseidon
+  over BN254, shielded keys, notes, nullifiers and refund salts, a depth-32 `ShieldMerkleTree`
+  with O(depth) current and historical proofs, the `H_FIELDS_V1` proof binding helpers,
+  `MsgDepositShield` / `MsgWithdrawShield` (DIRECT and Web3 EIP-712), `ShieldRestReader`
+  (strict parsing, `getCircuit` / `getCircuits`, params `meta`) with `syncShieldMerkleTree`
+  as the private witness source, `ShieldRelayClient` with a pinned native gRPC transport
+  (`shieldRelayTransport`, from `trueopen-sdk/node`), and `groth16` witness builders plus
+  `snarkjs`-to-`gnark-crypto` proof/VK encoders. See reference §6.3.
+- **Changed:** a `SHIELD_NOTE` refund target's `noteCommitment` must be a nonzero canonical
+  BN254 Fr scalar in `MsgCreateIsolatedSession`, its Amino form and the owner proof
+  (`SDK_LOCAL_SHIELD_INVALID_FR`), as the chain requires.
+- wire is pinned to `46dbfdf`, the `main` merge commit of wire #72 (`v0.6.3` plus wire #68 and
+  wire #72). The Amino JSON / EIP-712 encoding of `MsgDepositShield` and `MsgWithdrawShield` is
+  cross-checked against the node's `LegacyAmino` and EIP-712 sign-doc builders.
+
 ### Added: isolated sessions (wire #68)
 
 - **Added:** `client.createIsolatedSession` (`MsgCreateIsolatedSession`): an account-funded session

@@ -3,6 +3,11 @@ import { Registry } from '@cosmjs/proto-signing';
 import type { GeneratedType } from '@cosmjs/proto-signing';
 import { defaultRegistryTypes } from '@cosmjs/stargate';
 import {
+  SHIELD_TYPE_URL,
+  encodeMsgDepositShield,
+  encodeMsgWithdrawShield,
+} from '../shield/shield-msgs';
+import {
   TYPE_URL,
   encodeMsgCreateSession,
   encodeMsgCreateIsolatedSession,
@@ -33,5 +38,7 @@ export function taskRegistry(): Registry {
   registry.register(TYPE_URL.updateSessionKey, outgoingType(encodeMsgUpdateSessionKey));
   registry.register(SESSION_FUNDING_TYPE_URL.depositSession, outgoingType(encodeDepositSession));
   registry.register(SESSION_FUNDING_TYPE_URL.withdrawSession, outgoingType(encodeWithdrawSession));
+  registry.register(SHIELD_TYPE_URL.depositShield, outgoingType(encodeMsgDepositShield));
+  registry.register(SHIELD_TYPE_URL.withdrawShield, outgoingType(encodeMsgWithdrawShield));
   return registry;
 }

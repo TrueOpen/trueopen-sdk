@@ -4,6 +4,7 @@ import { ProtoWriter, ProtoReader } from '../codec/protobuf';
 import { hash32Text, strictHash32 } from '../codec/hash32';
 import { TrueOpenError } from '../errors/errors';
 import type { SessionRefundTarget } from '../session/isolated-session';
+import { nonzeroCanonicalFrHash32 } from '../shield/poseidon';
 
 /**
  * Hand-written proto encoding + response decoding for the task.v1 user Msgs (no codegen
@@ -178,7 +179,7 @@ function encodeRefundTarget(target: SessionRefundTarget): Uint8Array {
     return new ProtoWriter().uint64(1, 1n).string(2, target.accountAddress).finish();
   }
   if (target.kind === 'SHIELD_NOTE') {
-    const commitment = strictHash32('refund_target.note_commitment', target.noteCommitment);
+    const commitment = nonzeroCanonicalFrHash32('refund_target.note_commitment', target.noteCommitment);
     return new ProtoWriter().uint64(1, 2n).bytes(3, commitment).finish();
   }
   throw invalidIsolatedMsg(`unsupported refund_target kind ${JSON.stringify((target as { kind?: unknown }).kind)}`);

@@ -29,3 +29,6 @@ export function createNodeManifestSource(opts: NodeManifestSourceOptions): Manif
     trustedFetcher: createNodeManifestFetcher({ ...fetcherOptions, allowAddress: () => true, allowHttp: true }),
   });
 }
+
+export { shieldRelayTransport, shieldRelayTransportOptions } from './shield/relay-transport';
+export type { ShieldRelayTransportPolicy } from './shield/relay-transport';

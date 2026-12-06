@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { fromHex, toHex } from '../../src/util/bytes';
 import { sha256 } from '../../src/codec/hash';
 import { cosmosWeb3TypedData } from '../../src/codec/cosmos-web3';
+import { eip712Digest } from '../../src/codec/eip712';
 import { ProtoWriter } from '../../src/codec/protobuf';
 import { canonicalAminoSignDoc } from '../../src/transport/amino-json';
 import { encodeTaskMsg } from '../../src/transport/web3-tx';
@@ -727,5 +728,84 @@ describe('shielded pool keys, msgs, REST reader, and unauthenticated relay clien
     );
     expect(proven.proof).toEqual(encoded128);
     expect(proven.publicSignals).toEqual(['1', '2']);
+  });
+
+  it('matches node LegacyAmino sign docs and Web3 EIP-712 digests for MsgDepositShield and MsgWithdrawShield', () => {
+    const addrA = bech32Addr('33'.repeat(20));
+    const addrB = bech32Addr('71'.repeat(20));
+    const noteSecret = new Uint8Array(32).fill(0x11);
+    noteSecret[0] = noteSecret[0]! & 0x1f;
+    const root = new Uint8Array(32).fill(0x12);
+    root[0] = root[0]! & 0x1f;
+    const nf = new Uint8Array(32).fill(0x13);
+    nf[0] = nf[0]! & 0x1f;
+    const changeCm = new Uint8Array(32).fill(0x14);
+    changeCm[0] = changeCm[0]! & 0x1f;
+    const zeroCm = new Uint8Array(32);
+    const proof = new Uint8Array(128).fill(0x80);
+    const memo = new Uint8Array([0x01, 0x02, 0x03, 0x04]);
+
+    const cases = [
+      {
+        msg: aminoMsgDepositShield({
+          depositorAddress: addrA,
+          amount: '1000000',
+          noteSecretCommitment: noteSecret,
+          encryptedMemo: memo,
+        }),
+        wantDigest: '82378c0b007cf2e85f03875a965cbd13dd01a5ef9521bb34ad5c7b24a9706e37',
+      },
+      {
+        msg: aminoMsgDepositShield({
+          depositorAddress: addrA,
+          amount: '1000000',
+          noteSecretCommitment: noteSecret,
+        }),
+        wantDigest: '24f010abb4c57b63494601c605506e8db8c0be8c0685c7916fbbefbbf39ed153',
+      },
+      {
+        msg: aminoMsgWithdrawShield({
+          signerAddress: addrA,
+          recipientAddress: addrA,
+          circuitVersion: 4,
+          proof,
+          merkleRoot: root,
+          nullifiers: [nf],
+          changeCommitment: zeroCm,
+          withdrawAmount: '1000000',
+          relayFee: '0',
+        }),
+        wantDigest: '08da8b511330da2199fbb6bfe5b1e31d6c1f458cf24cf5bbfed8d62cea20e270',
+      },
+      {
+        msg: aminoMsgWithdrawShield({
+          signerAddress: addrB,
+          recipientAddress: addrA,
+          circuitVersion: 4,
+          proof,
+          merkleRoot: root,
+          nullifiers: [nf],
+          changeCommitment: changeCm,
+          withdrawAmount: '1000000',
+          relayFee: '1000',
+          changeEncryptedMemo: memo,
+        }),
+        wantDigest: '875ff8815be7c01a94d88d2c4d43e07a36a3aad40cb23eebbf87cd13ba8796ab',
+      },
+    ];
+
+    for (const c of cases) {
+      const signDoc = canonicalAminoSignDoc({
+        chainId: 'node-simapp',
+        accountNumber: 7n,
+        sequence: 3n,
+        fee: { amount: [{ denom: 'utop', amount: '5000' }], gas: '300000' },
+        memo: '',
+        msgs: [c.msg],
+      });
+      const td = cosmosWeb3TypedData(424242n, signDoc);
+      const digest = eip712Digest(td.types, td.domain, td.primaryType, td.message);
+      expect(toHex(digest)).toBe(c.wantDigest);
+    }
   });
 });

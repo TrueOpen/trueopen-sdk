@@ -2,22 +2,22 @@
 
 ## Unreleased
 
-### Added: shielded pool client (wire #72, unmerged)
+### Added: shielded pool client (wire #72)
 
 - **Added:** client side of `shield.v1` and `nexus.v1.ShieldRelayService`: circomlib Poseidon
   over BN254, shielded keys, notes, nullifiers and refund salts, a depth-32 `ShieldMerkleTree`
   with O(depth) current and historical proofs, the `H_FIELDS_V1` proof binding helpers,
   `MsgDepositShield` / `MsgWithdrawShield` (DIRECT and Web3 EIP-712), `ShieldRestReader`
   (strict parsing, `getCircuit` / `getCircuits`, params `meta`) with `syncShieldMerkleTree`
-  as the private witness source, and `ShieldRelayClient` with a pinned native gRPC transport
-  (`shieldRelayTransport`, from `trueopen-sdk/node`). See reference §6.3.
+  as the private witness source, `ShieldRelayClient` with a pinned native gRPC transport
+  (`shieldRelayTransport`, from `trueopen-sdk/node`), and `groth16` witness builders plus
+  `snarkjs`-to-`gnark-crypto` proof/VK encoders. See reference §6.3.
 - **Changed:** a `SHIELD_NOTE` refund target's `noteCommitment` must be a nonzero canonical
   BN254 Fr scalar in `MsgCreateIsolatedSession`, its Amino form and the owner proof
   (`SDK_LOCAL_SHIELD_INVALID_FR`), as the chain requires.
-- wire is pinned to `7c56869`, the head of wire #72 (`feat/shielded-pool-wire`, not merged; its
-  content is main `6edd8a6` plus the shielded pool contract). The pin must move to the wire main
-  merge commit before this is released. The Amino JSON / EIP-712 encoding of the shield messages
-  is not yet pinned by a wire vector.
+- wire is pinned to `46dbfdf`, the `main` merge commit of wire #72 (`v0.6.3` plus wire #68 and
+  wire #72). The Amino JSON / EIP-712 encoding of `MsgDepositShield` and `MsgWithdrawShield` is
+  cross-checked against the node's `LegacyAmino` and EIP-712 sign-doc builders.
 
 ### Added: isolated sessions (wire #68)
 

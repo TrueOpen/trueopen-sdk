@@ -877,7 +877,7 @@ stream owner: it signs the orders (as `user_address`) and the management transac
 - **Signing.** Amino JSON and the Web3 EIP-712 form carry the refund target's `kind` as a JSON
   integer (`int64` in typed data); `canonicalJson` accepts safe integers for this.
 
-### 6.3 Shielded pool (wire #72, unmerged)
+### 6.3 Shielded pool (wire #72)
 
 ```ts
 // keys, notes, nullifiers (contract SHIELDED_POOL_CONTRACT_V1 §1-§2)
@@ -943,9 +943,10 @@ Groth16 proofs (a 128-byte proof is passed in).
   COMMITTED answers and throws `SHIELD_RELAY_REJECTED_PRECHECK` (another Builder may accept),
   `SHIELD_RELAY_REJECTED_CHAIN` or `SHIELD_RELAY_STATUS_INVALID` with the relay's `code`,
   `reason` and `txHash` in `details`.
-- **Not yet pinned.** wire #72 has no Amino JSON / EIP-712 vector for `MsgDepositShield` and
-  `MsgWithdrawShield`; the Web3 path is tested only for internal consistency. The protobuf bytes
-  are checked against the generated `shield.v1` schemas.
+- **Web3 / Amino cross-check.** `MsgDepositShield` and `MsgWithdrawShield` canonical Amino JSON
+  sign docs and EIP-712 typed-data digests (with and without memos, direct and relayed) are
+  cross-checked byte-for-byte against `node`'s `LegacyAmino` and `buildWeb3TypedData` ante path.
+  The protobuf bytes are checked against the generated `shield.v1` schemas.
 
 ## 7. Task lifecycle enums (re-exported from wire)
 

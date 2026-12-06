@@ -1171,7 +1171,7 @@ Exit codes: 0 on success, 1 on error (with `--json`, errors are printed to stder
 
 ### Phase 1 migration (wire PR #49)
 
-This checkout pins wire at `7c56869`, the head of the unmerged wire #72 (main `6edd8a6`, i.e. `v0.6.3` plus isolated sessions, wire #68, plus the shielded pool contract); it will move to the wire main merge commit once #72 lands. It targets a fresh Phase 1 chain; old sessions,
+This checkout pins wire at `46dbfdf` (wire `main` after wire #72 merged: `v0.6.3` plus isolated sessions, wire #68, plus the shielded pool contract, wire #72). It targets a fresh Phase 1 chain; old sessions,
 output checkpoints and signatures are incompatible. See [the migration guide](docs/phase1-migration.md)
 for funding, recovery and output trust requirements. A Builder acknowledgement or signed Fin
 is provisional; only chain admission and settlement establish the corresponding final facts.

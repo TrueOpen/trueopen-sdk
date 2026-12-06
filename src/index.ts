@@ -55,15 +55,19 @@ export { ProtoWriter, ProtoReader } from './codec/protobuf';
 export {
   TYPE_URL,
   encodeMsgCreateSession,
+  encodeMsgCreateIsolatedSession,
   encodeMsgCancelOrder,
   encodeMsgUpdateSessionKey,
   decodeMsgCreateSessionResponse,
+  decodeMsgCreateIsolatedSessionResponse,
   decodeMsgCancelOrderResponse,
   decodeMsgUpdateSessionKeyResponse,
 } from './transport/task-msgs';
 export type {
   MsgCreateSession,
   MsgCreateSessionResponse,
+  MsgCreateIsolatedSession,
+  MsgCreateIsolatedSessionResponse,
   MsgCancelOrder,
   MsgCancelOrderResponse,
   MsgUpdateSessionKey,
@@ -93,6 +97,7 @@ export type {
 export {
   AMINO_NAME,
   aminoMsgCreateSession,
+  aminoMsgCreateIsolatedSession,
   aminoMsgUpdateSessionKey,
   aminoMsgCancelOrder,
   canonicalAminoSignDoc,
@@ -117,6 +122,32 @@ export type {
 
 export { SessionManager } from './session/session-manager';
 export type { SessionHandle, SessionKeyHandle } from './session/session-manager';
+export {
+  ISOLATED_SESSION_OWNER_PROOF_DOMAIN,
+  ISOLATED_SESSION_OWNER_PROOF_SCHEMA_VERSION,
+  SESSION_FUNDER_KIND_NUM,
+  SESSION_REFUND_KIND_NUM,
+  deriveIsolatedOwnerAddress,
+  generateIsolatedOwnerKey,
+  isolatedOwnerKeyFromPrivateKey,
+  validateSessionFunder,
+  validateSessionRefundTarget,
+  isolatedSessionOwnerProofPreimage,
+  isolatedSessionOwnerProofDigest,
+  signIsolatedSessionOwnerProof,
+  verifyIsolatedSessionOwnerProof,
+} from './session/isolated-session';
+export type {
+  SessionFunder,
+  SessionRefundTarget,
+  IsolatedOwnerKeyMaterial,
+  IsolatedSessionOwnerProofInput,
+  SignedIsolatedSessionOwnerProof,
+} from './session/isolated-session';
+export { parseSessionFunderJson, parseSessionRefundTargetJson } from './transport/rest-chain-reader';
+export type { IsolatedSessionParamsView } from './types/hub';
+export type { CreateIsolatedSessionInput, CreateIsolatedSessionResult } from './transport/chain-client';
+export type { CreateIsolatedSessionOptions, IsolatedSessionHandle } from './client';
 export {
   SessionKeyManager,
   SESSION_GRANT_EIP712_TYPES,

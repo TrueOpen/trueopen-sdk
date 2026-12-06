@@ -1,7 +1,9 @@
+import { canonicalAccountAddressBytes } from '../codec/address';
 import { atomicAmount, validateInitialBuilder } from './session-funding';
 import { ProtoWriter, ProtoReader } from '../codec/protobuf';
 import { hash32Text, strictHash32 } from '../codec/hash32';
 import { TrueOpenError } from '../errors/errors';
+import type { SessionRefundTarget } from '../session/isolated-session';
 
 /**
  * Hand-written proto encoding + response decoding for the task.v1 user Msgs (no codegen
@@ -32,6 +34,7 @@ function mutationStatus(value: bigint): string {
 
 export const TYPE_URL = {
   createSession: '/task.v1.MsgCreateSession',
+  createIsolatedSession: '/task.v1.MsgCreateIsolatedSession',
   cancelOrder: '/task.v1.MsgCancelOrder',
   updateSessionKey: '/task.v1.MsgUpdateSessionKey',
 } as const;
@@ -142,6 +145,114 @@ export function decodeMsgCreateSessionResponse(bytes: Uint8Array): MsgCreateSess
     }
   }
   return { sessionId, sessionNonce, status };
+}
+
+// ---- MsgCreateIsolatedSession (funder_address=1, owner_pubkey=2, owner_proof_signature=3,
+//      refund_target=4, session_key=5, initial_deposit=6, admin_reserve=7, initial_builder=8) ----
+export interface MsgCreateIsolatedSession {
+  /** Canonical Bech32 account address paying initial_deposit + admin_reserve. */
+  readonly funderAddress: string;
+  /** 33-byte compressed secp256k1 public key of the fresh one-time session owner. */
+  readonly ownerPubkey: Uint8Array;
+  /** 64-byte strict low-S secp256k1 signature over TRUEOPEN_ISOLATED_SESSION_OWNER_PROOF_V1. */
+  readonly ownerProofSignature: Uint8Array;
+  /** Fixed refund destination for withdrawals and close payouts. */
+  readonly refundTarget: SessionRefundTarget;
+  /** Optional session key grant registered atomically at session creation. */
+  readonly sessionKey?: SessionKeyGrant;
+  /** Canonical unsigned decimal atomic units fitting in uint64. */
+  readonly initialDeposit: string;
+  /** Canonical unsigned decimal atomic units fitting in uint64. */
+  readonly adminReserve: string;
+  /** Canonical Bech32 operator address of the initial dispatching Builder. */
+  readonly initialBuilder: string;
+}
+
+function invalidIsolatedMsg(why: string): TrueOpenError {
+  return new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_ISOLATED_SESSION_INVALID', `MsgCreateIsolatedSession: ${why}`);
+}
+
+function encodeRefundTarget(target: SessionRefundTarget): Uint8Array {
+  if (target.kind === 'ACCOUNT') {
+    canonicalAccountAddressBytes('refund_target.account_address', target.accountAddress);
+    return new ProtoWriter().uint64(1, 1n).string(2, target.accountAddress).finish();
+  }
+  if (target.kind === 'SHIELD_NOTE') {
+    const commitment = strictHash32('refund_target.note_commitment', target.noteCommitment);
+    return new ProtoWriter().uint64(1, 2n).bytes(3, commitment).finish();
+  }
+  throw invalidIsolatedMsg(`unsupported refund_target kind ${JSON.stringify((target as { kind?: unknown }).kind)}`);
+}
+
+function checkU64Amount(field: string, value: string): string {
+  const canonical = atomicAmount(value).atomicUnits;
+  if (BigInt(canonical) > U64_MAX) {
+    throw invalidIsolatedMsg(`${field} exceeds uint64 max (${U64_MAX}), got ${value}`);
+  }
+  return canonical;
+}
+
+export function encodeMsgCreateIsolatedSession(m: MsgCreateIsolatedSession): Uint8Array {
+  canonicalAccountAddressBytes('funder_address', m.funderAddress);
+  if (!(m.ownerPubkey instanceof Uint8Array) || m.ownerPubkey.length !== 33) {
+    throw invalidIsolatedMsg(`owner_pubkey must be 33 bytes, got ${m.ownerPubkey instanceof Uint8Array ? m.ownerPubkey.length : typeof m.ownerPubkey}`);
+  }
+  if (m.ownerPubkey[0] !== 0x02 && m.ownerPubkey[0] !== 0x03) {
+    throw invalidIsolatedMsg('owner_pubkey must be a compressed secp256k1 point (0x02 or 0x03)');
+  }
+  if (!(m.ownerProofSignature instanceof Uint8Array) || m.ownerProofSignature.length !== 64) {
+    throw invalidIsolatedMsg(`owner_proof_signature must be 64 bytes, got ${m.ownerProofSignature instanceof Uint8Array ? m.ownerProofSignature.length : typeof m.ownerProofSignature}`);
+  }
+  if (m.initialBuilder === '') {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SESSION_INITIAL_BUILDER_REQUIRED', 'MsgCreateIsolatedSession requires initial_builder');
+  }
+  validateInitialBuilder(m.initialBuilder);
+  const initialDeposit = checkU64Amount('initial_deposit', m.initialDeposit);
+  const adminReserve = checkU64Amount('admin_reserve', m.adminReserve);
+
+  const w = new ProtoWriter()
+    .string(1, m.funderAddress)
+    .bytes(2, m.ownerPubkey)
+    .bytes(3, m.ownerProofSignature)
+    .message(4, encodeRefundTarget(m.refundTarget));
+  if (m.sessionKey !== undefined) w.message(5, encodeGrant(m.sessionKey));
+  w.message(6, encodeAmount(initialDeposit));
+  w.message(7, encodeAmount(adminReserve));
+  w.string(8, m.initialBuilder);
+  return w.finish();
+}
+
+/**
+ * MsgCreateIsolatedSessionResponse (msg_session.proto):
+ *   bytes session_id = 1; string owner_address = 2;
+ *   uint64 session_nonce = 3; shared.v1.MutationStatusV1 status = 4;
+ */
+export interface MsgCreateIsolatedSessionResponse {
+  /** Hash32 text, `0x` + 64 lowercase hex. */
+  readonly sessionId: string;
+  /** Canonical Bech32 address of the fresh one-time session owner. */
+  readonly owner: string;
+  readonly sessionNonce: bigint;
+  readonly status: string;
+}
+
+export function decodeMsgCreateIsolatedSessionResponse(bytes: Uint8Array): MsgCreateIsolatedSessionResponse {
+  const r = new ProtoReader(bytes);
+  let sessionId = '';
+  let owner = '';
+  let sessionNonce = 0n;
+  let status = mutationStatus(0n);
+  while (!r.eof) {
+    const { field, wire } = r.tag();
+    switch (field) {
+      case 1: sessionId = hash32Text(r.bytes()); break;
+      case 2: owner = r.string(); break;
+      case 3: sessionNonce = r.uint64(); break;
+      case 4: status = mutationStatus(r.uint64()); break;
+      default: r.skip(wire);
+    }
+  }
+  return { sessionId, owner, sessionNonce, status };
 }
 
 /**

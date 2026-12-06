@@ -15,7 +15,7 @@ import { file_shared_v1_common } from "../../shared/v1/common_pb.js";
 import { file_shared_v1_rest_encoding } from "../../shared/v1/rest_encoding_pb.js";
 import type { TaskParamsV1 } from "./params_pb.js";
 import { file_task_v1_params } from "./params_pb.js";
-import type { ClearSessionKeyV1, PendingSessionKeyChangeV1, SessionKeyGrantV1 } from "./session_pb.js";
+import type { ClearSessionKeyV1, PendingSessionKeyChangeV1, SessionKeyGrantV1, SessionRefundTargetV1 } from "./session_pb.js";
 import { file_task_v1_session } from "./session_pb.js";
 import type { Message } from "@bufbuild/protobuf";
 
@@ -23,7 +23,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file task/v1/msg_session.proto.
  */
 export const file_task_v1_msg_session: GenFile = /*@__PURE__*/
-  fileDesc("Chl0YXNrL3YxL21zZ19zZXNzaW9uLnByb3RvEgd0YXNrLnYxIsYBChNNc2dVcGRhdGVUYXNrUGFyYW1zEhgKEGV4cGVjdGVkX3ZlcnNpb24YASABKAQSMAoGcGFyYW1zGAIgASgLMhUudGFzay52MS5UYXNrUGFyYW1zVjFCCcjeHwCo57AqARIrCglhdXRob3JpdHkYAyABKAlCGNK0LRRjb3Ntb3MuQWRkcmVzc1N0cmluZzo2guewKglhdXRob3JpdHmK57AqI3RydWVvcGVuL3gvdGFzay9Nc2dVcGRhdGVUYXNrUGFyYW1zInoKG01zZ1VwZGF0ZVRhc2tQYXJhbXNSZXNwb25zZRITCgtuZXdfdmVyc2lvbhgBIAEoBBIZCgtwYXJhbXNfaGFzaBgCIAEoDEIEyPMYAhIrCgZzdGF0dXMYAyABKA4yGy5zaGFyZWQudjEuTXV0YXRpb25TdGF0dXNWMSKUAgoQTXNnQ3JlYXRlU2Vzc2lvbhIwCg5zaWduZXJfYWRkcmVzcxgBIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEi8KC3Nlc3Npb25fa2V5GAIgASgLMhoudGFzay52MS5TZXNzaW9uS2V5R3JhbnRWMRIwCg9pbml0aWFsX2RlcG9zaXQYAyABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEjEKD2luaXRpYWxfYnVpbGRlchgEIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nOjiC57AqDnNpZ25lcl9hZGRyZXNziuewKiB0cnVlb3Blbi94L3Rhc2svTXNnQ3JlYXRlU2Vzc2lvbiKAAgoTTXNnVXBkYXRlU2Vzc2lvbktleRIwCg5zaWduZXJfYWRkcmVzcxgBIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEhgKCnNlc3Npb25faWQYAiABKAxCBMjzGAISKQoDc2V0GAMgASgLMhoudGFzay52MS5TZXNzaW9uS2V5R3JhbnRWMUgAEisKBWNsZWFyGAQgASgLMhoudGFzay52MS5DbGVhclNlc3Npb25LZXlWMUgAOjuC57AqDnNpZ25lcl9hZGRyZXNziuewKiN0cnVlb3Blbi94L3Rhc2svTXNnVXBkYXRlU2Vzc2lvbktleUIICgZhY3Rpb24ikwMKG01zZ1VwZGF0ZVNlc3Npb25LZXlSZXNwb25zZRInChRzZXNzaW9uX2tleV9vcl9lbXB0eRgBIAEoDEIEyPMYAUgAiAEBEhUKDWV4cGlyeV9oZWlnaHQYAiABKAQSKgoJc3BlbmRfY2FwGAMgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABImCgVzcGVudBgEIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASEgoKc2V0X2hlaWdodBgFIAEoBBIrCgZzdGF0dXMYBiABKA4yGy5zaGFyZWQudjEuTXV0YXRpb25TdGF0dXNWMRIdChBlZmZlY3RpdmVfaGVpZ2h0GAcgASgESAGIAQESPwoOcGVuZGluZ19jaGFuZ2UYCCABKAsyIi50YXNrLnYxLlBlbmRpbmdTZXNzaW9uS2V5Q2hhbmdlVjFIAogBAUIXChVfc2Vzc2lvbl9rZXlfb3JfZW1wdHlCEwoRX2VmZmVjdGl2ZV9oZWlnaHRCEQoPX3BlbmRpbmdfY2hhbmdlIngKGE1zZ0NyZWF0ZVNlc3Npb25SZXNwb25zZRIYCgpzZXNzaW9uX2lkGAEgASgMQgTI8xgCEhUKDXNlc3Npb25fbm9uY2UYAiABKAQSKwoGc3RhdHVzGAMgASgOMhsuc2hhcmVkLnYxLk11dGF0aW9uU3RhdHVzVjEirAEKDk1zZ0NhbmNlbE9yZGVyEhgKCnNlc3Npb25faWQYASABKAxCBMjzGAISFgoOb3JkZXJfc2VxdWVuY2UYAiABKAQSMAoOc2lnbmVyX2FkZHJlc3MYAyABKAlCGNK0LRRjb3Ntb3MuQWRkcmVzc1N0cmluZzo2guewKg5zaWduZXJfYWRkcmVzc4rnsCoedHJ1ZW9wZW4veC90YXNrL01zZ0NhbmNlbE9yZGVyIrkBChZNc2dDYW5jZWxPcmRlclJlc3BvbnNlEhUKB3Rhc2tfaWQYASABKAxCBMjzGAISGgoSY2FuY2VsbGVkX3NlcXVlbmNlGAIgASgEEh4KFm5leHRfZXhwZWN0ZWRfc2VxdWVuY2UYAyABKAQSKwoGc3RhdHVzGAQgASgOMhsuc2hhcmVkLnYxLk11dGF0aW9uU3RhdHVzVjESHwoXY2FuY2VsX2VmZmVjdGl2ZV9oZWlnaHQYBSABKAQiwwEKEU1zZ0RlcG9zaXRTZXNzaW9uEhgKCnNlc3Npb25faWQYASABKAxCBMjzGAISJwoGYW1vdW50GAIgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIwCg5zaWduZXJfYWRkcmVzcxgDIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nOjmC57AqDnNpZ25lcl9hZGRyZXNziuewKiF0cnVlb3Blbi94L3Rhc2svTXNnRGVwb3NpdFNlc3Npb24icgoZTXNnRGVwb3NpdFNlc3Npb25SZXNwb25zZRIoCgdiYWxhbmNlGAEgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIrCgZzdGF0dXMYAiABKA4yGy5zaGFyZWQudjEuTXV0YXRpb25TdGF0dXNWMSI7ChBXaXRoZHJhd0Ftb3VudFYxEicKBmFtb3VudBgBIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwAiEAoOQ2xvc2VTZXNzaW9uVjEi/QEKEk1zZ1dpdGhkcmF3U2Vzc2lvbhIYCgpzZXNzaW9uX2lkGAEgASgMQgTI8xgCEjAKDnNpZ25lcl9hZGRyZXNzGAIgASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmcSKwoGYW1vdW50GAMgASgLMhkudGFzay52MS5XaXRoZHJhd0Ftb3VudFYxSAASKAoFY2xvc2UYBCABKAsyFy50YXNrLnYxLkNsb3NlU2Vzc2lvblYxSAA6OoLnsCoOc2lnbmVyX2FkZHJlc3OK57AqInRydWVvcGVuL3gvdGFzay9Nc2dXaXRoZHJhd1Nlc3Npb25CCAoGYWN0aW9uIpQBChpNc2dXaXRoZHJhd1Nlc3Npb25SZXNwb25zZRIYChBlZmZlY3RpdmVfaGVpZ2h0GAEgASgEEi8KDnBlbmRpbmdfYW1vdW50GAIgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIrCgZzdGF0dXMYAyABKA4yGy5zaGFyZWQudjEuTXV0YXRpb25TdGF0dXNWMUInWiVnaXRodWIuY29tL1RydWVPcGVuL25vZGUveC90YXNrL3R5cGVzYgZwcm90bzM", [file_amino_amino, file_cosmos_msg_v1_msg, file_cosmos_proto_cosmos, file_gogoproto_gogo, file_shared_v1_amount, file_shared_v1_common, file_shared_v1_rest_encoding, file_task_v1_params, file_task_v1_session]);
+  fileDesc("Chl0YXNrL3YxL21zZ19zZXNzaW9uLnByb3RvEgd0YXNrLnYxIsYBChNNc2dVcGRhdGVUYXNrUGFyYW1zEhgKEGV4cGVjdGVkX3ZlcnNpb24YASABKAQSMAoGcGFyYW1zGAIgASgLMhUudGFzay52MS5UYXNrUGFyYW1zVjFCCcjeHwCo57AqARIrCglhdXRob3JpdHkYAyABKAlCGNK0LRRjb3Ntb3MuQWRkcmVzc1N0cmluZzo2guewKglhdXRob3JpdHmK57AqI3RydWVvcGVuL3gvdGFzay9Nc2dVcGRhdGVUYXNrUGFyYW1zInoKG01zZ1VwZGF0ZVRhc2tQYXJhbXNSZXNwb25zZRITCgtuZXdfdmVyc2lvbhgBIAEoBBIZCgtwYXJhbXNfaGFzaBgCIAEoDEIEyPMYAhIrCgZzdGF0dXMYAyABKA4yGy5zaGFyZWQudjEuTXV0YXRpb25TdGF0dXNWMSKUAgoQTXNnQ3JlYXRlU2Vzc2lvbhIwCg5zaWduZXJfYWRkcmVzcxgBIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEi8KC3Nlc3Npb25fa2V5GAIgASgLMhoudGFzay52MS5TZXNzaW9uS2V5R3JhbnRWMRIwCg9pbml0aWFsX2RlcG9zaXQYAyABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEjEKD2luaXRpYWxfYnVpbGRlchgEIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nOjiC57AqDnNpZ25lcl9hZGRyZXNziuewKiB0cnVlb3Blbi94L3Rhc2svTXNnQ3JlYXRlU2Vzc2lvbiKAAgoTTXNnVXBkYXRlU2Vzc2lvbktleRIwCg5zaWduZXJfYWRkcmVzcxgBIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEhgKCnNlc3Npb25faWQYAiABKAxCBMjzGAISKQoDc2V0GAMgASgLMhoudGFzay52MS5TZXNzaW9uS2V5R3JhbnRWMUgAEisKBWNsZWFyGAQgASgLMhoudGFzay52MS5DbGVhclNlc3Npb25LZXlWMUgAOjuC57AqDnNpZ25lcl9hZGRyZXNziuewKiN0cnVlb3Blbi94L3Rhc2svTXNnVXBkYXRlU2Vzc2lvbktleUIICgZhY3Rpb24ikwMKG01zZ1VwZGF0ZVNlc3Npb25LZXlSZXNwb25zZRInChRzZXNzaW9uX2tleV9vcl9lbXB0eRgBIAEoDEIEyPMYAUgAiAEBEhUKDWV4cGlyeV9oZWlnaHQYAiABKAQSKgoJc3BlbmRfY2FwGAMgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABImCgVzcGVudBgEIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASEgoKc2V0X2hlaWdodBgFIAEoBBIrCgZzdGF0dXMYBiABKA4yGy5zaGFyZWQudjEuTXV0YXRpb25TdGF0dXNWMRIdChBlZmZlY3RpdmVfaGVpZ2h0GAcgASgESAGIAQESPwoOcGVuZGluZ19jaGFuZ2UYCCABKAsyIi50YXNrLnYxLlBlbmRpbmdTZXNzaW9uS2V5Q2hhbmdlVjFIAogBAUIXChVfc2Vzc2lvbl9rZXlfb3JfZW1wdHlCEwoRX2VmZmVjdGl2ZV9oZWlnaHRCEQoPX3BlbmRpbmdfY2hhbmdlIngKGE1zZ0NyZWF0ZVNlc3Npb25SZXNwb25zZRIYCgpzZXNzaW9uX2lkGAEgASgMQgTI8xgCEhUKDXNlc3Npb25fbm9uY2UYAiABKAQSKwoGc3RhdHVzGAMgASgOMhsuc2hhcmVkLnYxLk11dGF0aW9uU3RhdHVzVjEirAEKDk1zZ0NhbmNlbE9yZGVyEhgKCnNlc3Npb25faWQYASABKAxCBMjzGAISFgoOb3JkZXJfc2VxdWVuY2UYAiABKAQSMAoOc2lnbmVyX2FkZHJlc3MYAyABKAlCGNK0LRRjb3Ntb3MuQWRkcmVzc1N0cmluZzo2guewKg5zaWduZXJfYWRkcmVzc4rnsCoedHJ1ZW9wZW4veC90YXNrL01zZ0NhbmNlbE9yZGVyIrkBChZNc2dDYW5jZWxPcmRlclJlc3BvbnNlEhUKB3Rhc2tfaWQYASABKAxCBMjzGAISGgoSY2FuY2VsbGVkX3NlcXVlbmNlGAIgASgEEh4KFm5leHRfZXhwZWN0ZWRfc2VxdWVuY2UYAyABKAQSKwoGc3RhdHVzGAQgASgOMhsuc2hhcmVkLnYxLk11dGF0aW9uU3RhdHVzVjESHwoXY2FuY2VsX2VmZmVjdGl2ZV9oZWlnaHQYBSABKAQiwwEKEU1zZ0RlcG9zaXRTZXNzaW9uEhgKCnNlc3Npb25faWQYASABKAxCBMjzGAISJwoGYW1vdW50GAIgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIwCg5zaWduZXJfYWRkcmVzcxgDIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nOjmC57AqDnNpZ25lcl9hZGRyZXNziuewKiF0cnVlb3Blbi94L3Rhc2svTXNnRGVwb3NpdFNlc3Npb24icgoZTXNnRGVwb3NpdFNlc3Npb25SZXNwb25zZRIoCgdiYWxhbmNlGAEgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIrCgZzdGF0dXMYAiABKA4yGy5zaGFyZWQudjEuTXV0YXRpb25TdGF0dXNWMSI7ChBXaXRoZHJhd0Ftb3VudFYxEicKBmFtb3VudBgBIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwAiEAoOQ2xvc2VTZXNzaW9uVjEi/QEKEk1zZ1dpdGhkcmF3U2Vzc2lvbhIYCgpzZXNzaW9uX2lkGAEgASgMQgTI8xgCEjAKDnNpZ25lcl9hZGRyZXNzGAIgASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmcSKwoGYW1vdW50GAMgASgLMhkudGFzay52MS5XaXRoZHJhd0Ftb3VudFYxSAASKAoFY2xvc2UYBCABKAsyFy50YXNrLnYxLkNsb3NlU2Vzc2lvblYxSAA6OoLnsCoOc2lnbmVyX2FkZHJlc3OK57AqInRydWVvcGVuL3gvdGFzay9Nc2dXaXRoZHJhd1Nlc3Npb25CCAoGYWN0aW9uIpQBChpNc2dXaXRoZHJhd1Nlc3Npb25SZXNwb25zZRIYChBlZmZlY3RpdmVfaGVpZ2h0GAEgASgEEi8KDnBlbmRpbmdfYW1vdW50GAIgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIrCgZzdGF0dXMYAyABKA4yGy5zaGFyZWQudjEuTXV0YXRpb25TdGF0dXNWMSLSAwoYTXNnQ3JlYXRlSXNvbGF0ZWRTZXNzaW9uEjAKDmZ1bmRlcl9hZGRyZXNzGAEgASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmcSGgoMb3duZXJfcHVia2V5GAIgASgMQgTI8xgBEiMKFW93bmVyX3Byb29mX3NpZ25hdHVyZRgDIAEoDEIEyPMYARI7Cg1yZWZ1bmRfdGFyZ2V0GAQgASgLMh4udGFzay52MS5TZXNzaW9uUmVmdW5kVGFyZ2V0VjFCBMjeHwASLwoLc2Vzc2lvbl9rZXkYBSABKAsyGi50YXNrLnYxLlNlc3Npb25LZXlHcmFudFYxEjAKD2luaXRpYWxfZGVwb3NpdBgGIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASLgoNYWRtaW5fcmVzZXJ2ZRgHIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASMQoPaW5pdGlhbF9idWlsZGVyGAggASgJQhjStC0UY29zbW9zLkFkZHJlc3NTdHJpbmc6QILnsCoOZnVuZGVyX2FkZHJlc3OK57AqKHRydWVvcGVuL3gvdGFzay9Nc2dDcmVhdGVJc29sYXRlZFNlc3Npb24isQEKIE1zZ0NyZWF0ZUlzb2xhdGVkU2Vzc2lvblJlc3BvbnNlEhgKCnNlc3Npb25faWQYASABKAxCBMjzGAISLwoNb3duZXJfYWRkcmVzcxgCIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEhUKDXNlc3Npb25fbm9uY2UYAyABKAQSKwoGc3RhdHVzGAQgASgOMhsuc2hhcmVkLnYxLk11dGF0aW9uU3RhdHVzVjFCJ1olZ2l0aHViLmNvbS9UcnVlT3Blbi9ub2RlL3gvdGFzay90eXBlc2IGcHJvdG8z", [file_amino_amino, file_cosmos_msg_v1_msg, file_cosmos_proto_cosmos, file_gogoproto_gogo, file_shared_v1_amount, file_shared_v1_common, file_shared_v1_rest_encoding, file_task_v1_params, file_task_v1_session]);
 
 /**
  * MsgUpdateTaskParams updates the Task module parameters.
@@ -500,4 +500,122 @@ export type MsgWithdrawSessionResponse = Message<"task.v1.MsgWithdrawSessionResp
  */
 export const MsgWithdrawSessionResponseSchema: GenMessage<MsgWithdrawSessionResponse> = /*@__PURE__*/
   messageDesc(file_task_v1_msg_session, 13);
+
+/**
+ * MsgCreateIsolatedSession opens an isolated session funded by funder_address
+ * whose owner is a fresh one-time secp256k1 key unrelated to the funder wallet.
+ * The funder signs this transaction and pays initial_deposit into task escrow
+ * plus admin_reserve into the newly created one-time owner account. The funder
+ * acquires no session permissions; only the one-time owner (or its registered
+ * session key) can sign orders, and only the one-time owner can sign management
+ * transactions (withdraw, close, key updates, order cancellation).
+ *
+ * Anti-replay and one-time owner rules:
+ * - owner_address is derived from owner_pubkey as keccak256(uncompressed[1:])[12:].
+ * - Creation is atomically rejected if owner_address is already in
+ *   isolated_owner_accounts (which persists across session close, history pruning,
+ *   and genesis export/import), or if an existing account already holds a public
+ *   key or nonzero sequence.
+ * - owner_proof_signature binds the full creation parameters, including the
+ *   optional session_key grant, so the funder cannot substitute or alter delegation.
+ * - initial_deposit, admin_reserve, and session_key.spend_cap (when present) must
+ *   be canonical non-negative base-10 integers fitting in uint64; values above
+ *   2^64-1 are rejected.
+ *
+ * @generated from message task.v1.MsgCreateIsolatedSession
+ */
+export type MsgCreateIsolatedSession = Message<"task.v1.MsgCreateIsolatedSession"> & {
+  /**
+   * @generated from field: string funder_address = 1;
+   */
+  funderAddress: string;
+
+  /**
+   * 33-byte compressed secp256k1 public key of the one-time session owner.
+   *
+   * @generated from field: bytes owner_pubkey = 2;
+   */
+  ownerPubkey: Uint8Array;
+
+  /**
+   * 64-byte strict low-S secp256k1 signature by owner_pubkey over the
+   * TRUEOPEN_ISOLATED_SESSION_OWNER_PROOF_V1 digest.
+   *
+   * @generated from field: bytes owner_proof_signature = 3;
+   */
+  ownerProofSignature: Uint8Array;
+
+  /**
+   * Fixed refund destination for withdrawals and close payouts. For account-funded
+   * isolated sessions, kind must be ACCOUNT and account_address must equal funder_address.
+   *
+   * @generated from field: task.v1.SessionRefundTargetV1 refund_target = 4;
+   */
+  refundTarget?: SessionRefundTargetV1 | undefined;
+
+  /**
+   * @generated from field: task.v1.SessionKeyGrantV1 session_key = 5;
+   */
+  sessionKey?: SessionKeyGrantV1 | undefined;
+
+  /**
+   * @generated from field: shared.v1.Amount initial_deposit = 6;
+   */
+  initialDeposit?: Amount | undefined;
+
+  /**
+   * Non-refundable fee reserve transferred to the one-time owner account; must equal
+   * IsolatedSessionParamsV1.isolated_session_admin_reserve.
+   *
+   * @generated from field: shared.v1.Amount admin_reserve = 7;
+   */
+  adminReserve?: Amount | undefined;
+
+  /**
+   * @generated from field: string initial_builder = 8;
+   */
+  initialBuilder: string;
+};
+
+/**
+ * Describes the message task.v1.MsgCreateIsolatedSession.
+ * Use `create(MsgCreateIsolatedSessionSchema)` to create a new message.
+ */
+export const MsgCreateIsolatedSessionSchema: GenMessage<MsgCreateIsolatedSession> = /*@__PURE__*/
+  messageDesc(file_task_v1_msg_session, 14);
+
+/**
+ * MsgCreateIsolatedSessionResponse returns the created isolated session identity
+ * and the derived canonical address of its one-time owner account.
+ *
+ * @generated from message task.v1.MsgCreateIsolatedSessionResponse
+ */
+export type MsgCreateIsolatedSessionResponse = Message<"task.v1.MsgCreateIsolatedSessionResponse"> & {
+  /**
+   * @generated from field: bytes session_id = 1;
+   */
+  sessionId: Uint8Array;
+
+  /**
+   * @generated from field: string owner_address = 2;
+   */
+  ownerAddress: string;
+
+  /**
+   * @generated from field: uint64 session_nonce = 3;
+   */
+  sessionNonce: bigint;
+
+  /**
+   * @generated from field: shared.v1.MutationStatusV1 status = 4;
+   */
+  status: MutationStatusV1;
+};
+
+/**
+ * Describes the message task.v1.MsgCreateIsolatedSessionResponse.
+ * Use `create(MsgCreateIsolatedSessionResponseSchema)` to create a new message.
+ */
+export const MsgCreateIsolatedSessionResponseSchema: GenMessage<MsgCreateIsolatedSessionResponse> = /*@__PURE__*/
+  messageDesc(file_task_v1_msg_session, 15);
 

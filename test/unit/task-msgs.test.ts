@@ -21,9 +21,10 @@ const TASK_ID = `0x${TASK_HEX}`;
 describe('typeUrls', () => {
   it('matches the proto package names', () => {
     expect(TYPE_URL.createSession).toBe('/task.v1.MsgCreateSession');
+    expect(TYPE_URL.createIsolatedSession).toBe('/task.v1.MsgCreateIsolatedSession');
     expect(TYPE_URL.cancelOrder).toBe('/task.v1.MsgCancelOrder');
     expect(TYPE_URL.updateSessionKey).toBe('/task.v1.MsgUpdateSessionKey');
-    expect(Object.keys(TYPE_URL)).toEqual(['createSession', 'cancelOrder', 'updateSessionKey']);
+    expect(Object.keys(TYPE_URL)).toEqual(['createSession', 'createIsolatedSession', 'cancelOrder', 'updateSessionKey']);
   });
 });
 

@@ -2,6 +2,8 @@ import { stringToU64, restHash32, base64ToBytes, bytesToBase64 } from '../codec/
 import { TrueOpenError } from '../errors/errors';
 import type { ChainReader } from './chain-client';
 import type { StreamStateView, ChainTaskSnapshot, InferReceiptView } from '../types/node';
+import type { SessionFunder, SessionRefundTarget } from '../session/isolated-session';
+import { canonicalAccountAddressBytes } from '../codec/address';
 import { SETTLEMENT_ITEM_KINDS } from './settlement-items';
 import type { SettlementItem, SettlementItemKind, SettlementPlanAmounts, TaskSettlementView } from './settlement-items';
 
@@ -355,7 +357,70 @@ function toStreamState(s: Record<string, unknown>): StreamStateView {
     sessionKeySpendCap: amountField(s, 'session_key_spend_cap'),
     sessionKeySpent: amountField(s, 'session_key_spent'),
     sessionKeySetHeight: optU64Field(s, 'session_key_set_height'),
+    ...optIsolatedSessionFields(s),
   };
+}
+
+/** Parses optional StreamState.funder and StreamState.refund_target on isolated sessions. */
+export function parseSessionFunderJson(value: Record<string, unknown>): SessionFunder {
+  const kind = enumField(value, 'kind', 'SESSION_FUNDER_KIND_V1_');
+  if (kind === 'ACCOUNT') {
+    const accountAddress = field(value, 'account_address');
+    try {
+      canonicalAccountAddressBytes('funder.account_address', accountAddress);
+    } catch {
+      throw malformed('funder.account_address');
+    }
+    return { kind: 'ACCOUNT', accountAddress };
+  }
+  if (kind === 'SHIELD_POOL') {
+    const account = raw(value, 'account_address');
+    if (account !== undefined && account !== null && account !== '') {
+      throw malformed('funder.account_address must be empty for SHIELD_POOL');
+    }
+    return { kind: 'SHIELD_POOL' };
+  }
+  throw malformed(`funder.kind=${kind}`);
+}
+
+/**
+ * Parses SessionRefundTargetV1 JSON from REST responses.
+ * Rejects malformed or short HASH32 note commitments (must be 32 bytes).
+ */
+export function parseSessionRefundTargetJson(value: Record<string, unknown>): SessionRefundTarget {
+  const kind = enumField(value, 'kind', 'SESSION_REFUND_KIND_V1_');
+  const acctRaw = raw(value, 'account_address');
+  const noteRaw = raw(value, 'note_commitment');
+  if (kind === 'ACCOUNT') {
+    if (noteRaw !== undefined && noteRaw !== null && noteRaw !== '') {
+      throw malformed('refund_target.note_commitment must be absent for ACCOUNT');
+    }
+    const accountAddress = field(value, 'account_address');
+    try {
+      canonicalAccountAddressBytes('refund_target.account_address', accountAddress);
+    } catch {
+      throw malformed('refund_target.account_address');
+    }
+    return { kind: 'ACCOUNT', accountAddress };
+  }
+  if (kind === 'SHIELD_NOTE') {
+    if (acctRaw !== undefined && acctRaw !== null && acctRaw !== '') {
+      throw malformed('refund_target.account_address must be absent for SHIELD_NOTE');
+    }
+    const noteCommitment = hash32Field(value, 'note_commitment');
+    if (noteCommitment === '') throw malformed('refund_target.note_commitment');
+    return { kind: 'SHIELD_NOTE', noteCommitment };
+  }
+  throw malformed(`refund_target.kind=${kind}`);
+}
+
+function optIsolatedSessionFields(s: Record<string, unknown>): Partial<Pick<StreamStateView, 'funder' | 'refundTarget'>> {
+  const out: { funder?: SessionFunder; refundTarget?: SessionRefundTarget } = {};
+  const funder = optObj(s, 'funder');
+  if (funder !== undefined) out.funder = parseSessionFunderJson(funder);
+  const refundTarget = optObj(s, 'refund_target');
+  if (refundTarget !== undefined) out.refundTarget = parseSessionRefundTargetJson(refundTarget);
+  return out;
 }
 
 /** session_key is ProtoJSON Base64; absent/null = no key, present must be exactly 20 bytes. */

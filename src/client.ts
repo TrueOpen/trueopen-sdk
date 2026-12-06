@@ -1,6 +1,6 @@
 import { dispatchRetryHeight, recoverDispatch, type DispatchRecoveryPolicy } from './transport/dispatch-recovery';
 import { ChainReadCache, hubOrderReads } from './transport/chain-read-cache';
-import type { BuilderSetSnapshot } from './types/hub';
+import type { BuilderSetSnapshot, IsolatedSessionParamsView } from './types/hub';
 import { MAX_ORDER_LIFETIME_BLOCKS_V1, validateOrderLifetime } from './order/order-lifetime';
 import type { CreateSessionInput, DepositSessionInput, WithdrawSessionInput } from './transport/session-funding';
 import { Code, ConnectError } from '@connectrpc/connect';
@@ -23,6 +23,16 @@ import { SessionManager } from './session/session-manager';
 import type { SessionHandle, SessionKeyHandle } from './session/session-manager';
 import { generateSessionKey, registeredSessionKey, RegisteredSessionKeys, sessionKeyAddressHex, sessionKeyFromPrivateKey } from './session/registered-session-key';
 import type { RegisteredSessionKey, SessionKeyMaterial } from './session/registered-session-key';
+import {
+  isolatedOwnerKeyFromPrivateKey,
+  parseU64Decimal,
+  signIsolatedSessionOwnerProof,
+} from './session/isolated-session';
+import type {
+  IsolatedOwnerKeyMaterial,
+  SessionFunder,
+  SessionRefundTarget,
+} from './session/isolated-session';
 import type { MsgUpdateSessionKeyResponse } from './transport/task-msgs';
 import type { StreamStateView } from './types/node';
 import { canonicalAccountAddressBytes } from './codec/address';
@@ -319,6 +329,8 @@ export type FacadeHubReader = TaskBuilderReader &
     getAnchorFreshnessWindowBlocks?(): Promise<bigint>;
     /** Task params session.max_session_key_blocks (0 = session keys unsupported); required to register a key. */
     getMaxSessionKeyBlocks?(): Promise<bigint>;
+    /** Task params isolated_session (enabled, funder_types, admin_reserve). */
+    getIsolatedSessionParams?(): Promise<IsolatedSessionParamsView>;
   };
 
 /** On-chain task reads needed to derive the output trust anchors (RestChainReader satisfies it). */
@@ -691,6 +703,52 @@ export interface CreateSessionOptions {
   readonly initialDeposit?: string;
   /** Registers a session key (freshly generated, or `key`) in the same MsgCreateSession. */
   readonly sessionKey?: RegisterSessionKeyOptions;
+}
+
+export interface CreateIsolatedSessionOptions {
+  readonly label?: string;
+  /** Operator address of the initial dispatching Builder. Required by the chain. */
+  readonly initialBuilder: string;
+  /** Prefunded balance in canonical atomic units (uint64). */
+  readonly initialDeposit: string;
+  /**
+   * Non-refundable fee reserve transferred to the one-time owner account; must equal
+   * `params.isolated_session.isolated_session_admin_reserve`. When omitted, the SDK reads it from
+   * config.hub. With config.hub, the SDK also checks that isolated sessions and ACCOUNT funding
+   * are enabled, that a given reserve equals the parameter, and that the deposit meets
+   * `session_min_prefund`, before anything is signed.
+   */
+  readonly adminReserve?: string;
+  /**
+   * The one-time owner key, from generateIsolatedOwnerKey(). Required: persist it before calling.
+   * Only this key can manage the session and withdraw its funds (the funder gets no session
+   * rights), and a broadcast can fail after the transaction landed, so a key generated inside
+   * the call could be lost together with the deposit.
+   */
+  readonly ownerKey: IsolatedOwnerKeyMaterial;
+  /** Optional registered session key grant bound into the owner possession proof. */
+  readonly sessionKey?: RegisterSessionKeyOptions;
+}
+
+export interface IsolatedSessionHandle {
+  readonly sessionId: string;
+  /** Fresh one-time session owner address (the session's stream owner). */
+  readonly owner: string;
+  /** One-time owner key material: the caller's ownerKey, which signs orders and management txs. */
+  readonly ownerKey: IsolatedOwnerKeyMaterial;
+  readonly nonce: bigint;
+  readonly status: string;
+  readonly funder: SessionFunder;
+  readonly refundTarget: SessionRefundTarget;
+  readonly adminReserve: string;
+  readonly label?: string;
+  /**
+   * The registered session key, when one was requested. It is not loaded into this (the
+   * funder's) client: orders of an isolated session must carry the one-time owner as
+   * user_address. Load it into a client whose userAddress is `owner` and whose wallet signs
+   * with `ownerKey` (privateKeyTypedDataSigner), with useSessionKey.
+   */
+  readonly sessionKey?: SessionKeyHandle;
 }
 
 /** See TrueOpenClient.updateSessionKey. */
@@ -1338,6 +1396,112 @@ export class TrueOpenClient {
     const handle = await this.sessionManager.create(o.label, { ...funding, sessionKey: { sessionKey: key.address, expiryHeight, spendCap } });
     this.registeredKeys.set(registeredSessionKey(handle.sessionId, key.privateKey), expiryHeight, await this.keyChangeHeight(latest + 1n));
     return { ...handle, sessionKey: keyHandle(key, expiryHeight, spendCap) };
+  }
+
+  /**
+   * Creates an account-funded isolated session (MsgCreateIsolatedSession), signed and paid by the
+   * funder wallet (config.userAddress).
+   *
+   * Signs the TRUEOPEN_ISOLATED_SESSION_OWNER_PROOF_V1 possession proof with the caller's
+   * one-time owner key, binding the chain id, the funder, the refund target (for account funding
+   * always ACCOUNT = the funder), the initial builder, the deposit, the admin reserve and the
+   * optional session_key grant, then broadcasts. The funder gets no session rights: the session's
+   * owner is the one-time key, which signs its orders (as user_address) and management txs. A
+   * requested session key is returned, not loaded here (see IsolatedSessionHandle.sessionKey).
+   *
+   * On a broadcast error the transaction may still have landed; the caller already holds the
+   * owner key, so it can look the session up instead of creating another.
+   */
+  async createIsolatedSession(opts: CreateIsolatedSessionOptions): Promise<IsolatedSessionHandle> {
+    const invalidInput = (why: string): TrueOpenError => new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_ISOLATED_SESSION_INVALID', why);
+    if (!this.cfg.chain.createIsolatedSession) {
+      throw new TrueOpenError(
+        'SDK_LOCAL',
+        'SDK_LOCAL_ISOLATED_SESSION_UNSUPPORTED',
+        'Chain adapter does not support creating isolated sessions',
+      );
+    }
+    if (opts.ownerKey === undefined) throw invalidInput('ownerKey is required: generate it with generateIsolatedOwnerKey() and persist it first');
+    const ownerKey = isolatedOwnerKeyFromPrivateKey(opts.ownerKey.privateKey);
+    if (ownerKey.address !== opts.ownerKey.address) {
+      throw invalidInput('caller-supplied ownerKey address does not match its privateKey');
+    }
+    parseU64Decimal('initial_deposit', opts.initialDeposit);
+
+    let adminReserve = opts.adminReserve;
+    if (this.cfg.hub?.getIsolatedSessionParams !== undefined) {
+      const isoParams = await this.cfg.hub.getIsolatedSessionParams();
+      if (!isoParams.enabled) {
+        throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_ISOLATED_SESSION_UNSUPPORTED', 'isolated sessions are disabled in task module params');
+      }
+      if (!isoParams.funderTypes.includes('ACCOUNT')) {
+        throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_ISOLATED_SESSION_UNSUPPORTED', 'account-funded isolated sessions are not enabled in task module params');
+      }
+      if (adminReserve !== undefined && parseU64Decimal('admin_reserve', adminReserve) !== BigInt(isoParams.adminReserve)) {
+        throw invalidInput(`admin_reserve ${adminReserve} must equal the isolated_session_admin_reserve parameter ${isoParams.adminReserve}`);
+      }
+      adminReserve = isoParams.adminReserve;
+      if (BigInt(opts.initialDeposit) < BigInt(isoParams.sessionMinPrefund)) {
+        throw invalidInput(`initial_deposit ${opts.initialDeposit} is below session_min_prefund ${isoParams.sessionMinPrefund}`);
+      }
+    } else if (adminReserve === undefined) {
+      throw invalidInput('adminReserve is required when hub.getIsolatedSessionParams is unavailable');
+    }
+
+    const funderAddress = toAccountAddress(this.cfg.userAddress);
+    const funder: SessionFunder = { kind: 'ACCOUNT', accountAddress: funderAddress };
+    // msg_session.proto: for an account-funded isolated session the refund target must be
+    // ACCOUNT and equal funder_address.
+    const refundTarget: SessionRefundTarget = { kind: 'ACCOUNT', accountAddress: funderAddress };
+
+    let key: SessionKeyMaterial | undefined;
+    let expiryHeight = 0n;
+    let spendCap = '0';
+    if (opts.sessionKey !== undefined) {
+      key = this.newSessionKey(opts.sessionKey.key);
+      const terms = await this.sessionKeyTerms(opts.sessionKey, async () => '0');
+      expiryHeight = terms.expiryHeight;
+      spendCap = terms.spendCap;
+    }
+
+    const sessionKeyGrant = key !== undefined ? { sessionKey: key.address, expiryHeight, spendCap } : undefined;
+    const proof = signIsolatedSessionOwnerProof(ownerKey.privateKey, {
+      chainId: this.cfg.chainId,
+      funder,
+      refundTarget,
+      initialBuilder: opts.initialBuilder,
+      initialDeposit: opts.initialDeposit,
+      adminReserve,
+      ...(sessionKeyGrant !== undefined ? { sessionKey: sessionKeyGrant } : {}),
+    });
+
+    const res = await this.cfg.chain.createIsolatedSession({
+      funderAddress,
+      ownerPubkey: proof.ownerPubkey,
+      ownerProofSignature: proof.signature,
+      refundTarget,
+      ...(sessionKeyGrant !== undefined ? { sessionKey: sessionKeyGrant } : {}),
+      initialDeposit: opts.initialDeposit,
+      adminReserve,
+      initialBuilder: opts.initialBuilder,
+    });
+    if (res.owner !== ownerKey.address) {
+      throw new TrueOpenError('CHAIN_REJECT', 'CHAIN_ISOLATED_SESSION_OWNER_MISMATCH',
+        `the chain reports owner ${res.owner || '(none)'} for session ${res.sessionId}, the one-time key is ${ownerKey.address}`);
+    }
+
+    return {
+      sessionId: res.sessionId,
+      owner: res.owner,
+      ownerKey,
+      nonce: res.nonce,
+      status: res.status,
+      funder: res.funder,
+      refundTarget: res.refundTarget,
+      adminReserve,
+      ...(opts.label !== undefined ? { label: opts.label } : {}),
+      ...(key !== undefined ? { sessionKey: keyHandle(key, expiryHeight, spendCap) } : {}),
+    };
   }
 
   /** Adds funds to a Session (MsgDepositSession, signed by the wallet). */

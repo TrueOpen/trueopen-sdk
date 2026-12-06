@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added: isolated sessions (wire #68)
+
+- **Added:** `client.createIsolatedSession` (`MsgCreateIsolatedSession`): an account-funded session
+  owned by a one-time key, with the funder's refund fixed at creation. The caller passes the
+  one-time owner key (`generateIsolatedOwnerKey`, persisted first); the SDK signs the
+  `TRUEOPEN_ISOLATED_SESSION_OWNER_PROOF_V1` possession proof
+  (`signIsolatedSessionOwnerProof`, `verifyIsolatedSessionOwnerProof`, preimage and digest
+  helpers) and, with `config.hub`, checks the parameters (`hub.getIsolatedSessionParams`: enabled,
+  funder kinds, admin reserve, `session_min_prefund`) before signing. A requested session key is
+  returned, not loaded into the funder's client.
+- `StreamStateView.funder` / `refundTarget` are read from the session; Amino JSON and EIP-712 now
+  allow safe-integer JSON numbers (the refund target `kind`).
+- wire is pinned to main `6edd8a6` (v0.6.3 plus wire #68; not yet a tagged release).
+
 ### Fixed: an order that was not dispatched no longer waits out the timeout (issues #37, #38)
 
 - **Fixed (#37):** `waitForOutputTrustAnchors` (and `streamOutput` with `waitForAnchors`) watched

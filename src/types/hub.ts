@@ -278,6 +278,19 @@ export interface TaskFeeRates {
   readonly modelRevenueBps: bigint;
 }
 
+/**
+ * Isolated session governance parameters from `/TrueOpen/task/v1/params` (`params.isolated_session`).
+ * On chains running schema_version 1, the submessage is absent and reads as disabled with zero reserve.
+ */
+export interface IsolatedSessionParamsView {
+  readonly enabled: boolean;
+  readonly funderTypes: readonly ('ACCOUNT' | 'SHIELD_POOL')[];
+  /** Canonical decimal atomic units required as non-refundable admin fee reserve. */
+  readonly adminReserve: string;
+  /** `params.session.session_min_prefund`: the smallest initial deposit, canonical decimal atomic units. */
+  readonly sessionMinPrefund: string;
+}
+
 /** `source_tag` of a beacon produced by the block proposer's VRF (the only source dispatch seeds accept). */
 export const BEACON_SOURCE_PROPOSER_VRF_V1 = 'proposer_vrf_v1';
 

@@ -808,4 +808,55 @@ describe('shielded pool keys, msgs, REST reader, and unauthenticated relay clien
       expect(toHex(digest)).toBe(c.wantDigest);
     }
   });
+
+  it('rejects non-compressed ownerPubkey in bindings and invalid sk/leafIndex in Groth16 witnesses', () => {
+    const badPubkey = new Uint8Array(33).fill(0x04);
+    const frOne = fromHex(`${'00'.repeat(31)}01`);
+    const addr = bech32Addr('11'.repeat(20));
+    expect(() =>
+      shieldCreateSessionBindingV1({
+        chainId: 'trueopen-test-1',
+        circuitVersion: 1,
+        relayerAddress: addr,
+        ownerPubkey: badPubkey,
+        initialBuilder: bech32Addr('22'.repeat(20)),
+        refundOwnerBinding: frOne,
+        initialDeposit: '1000000',
+        adminReserve: '10000',
+        relayFee: '1000',
+        changeCommitment: new Uint8Array(32),
+      }),
+    ).toThrow(/compressed secp256k1/);
+
+    const zeroPath = Array.from({ length: 32 }, () => new Uint8Array(32));
+    expect(() =>
+      buildWithdrawWitness({
+        sk: new Uint8Array(32),
+        depositAddress: addr,
+        merkleRoot: frOne,
+        inputs: [{ amount: 1000n, rho: frOne, leafIndex: 0n, pathElements: zeroPath, nullifier: frOne }],
+        withdrawAmount: 1000n,
+        relayFee: 0n,
+        changeAmount: 0n,
+        changeRho: frOne,
+        changeCommitment: new Uint8Array(32),
+        bindingHashFr: frOne,
+      }),
+    ).toThrow(/nonzero/);
+
+    expect(() =>
+      buildWithdrawWitness({
+        sk: frOne,
+        depositAddress: addr,
+        merkleRoot: frOne,
+        inputs: [{ amount: 1000n, rho: frOne, leafIndex: 1n << 32n, pathElements: zeroPath, nullifier: frOne }],
+        withdrawAmount: 1000n,
+        relayFee: 0n,
+        changeAmount: 0n,
+        changeRho: frOne,
+        changeCommitment: new Uint8Array(32),
+        bindingHashFr: frOne,
+      }),
+    ).toThrow(/4294967296/);
+  });
 });

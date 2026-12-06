@@ -4,10 +4,10 @@ This directory contains the canonical Circom 2.2 circuits for the TrueOpen shiel
 
 | Circuit | File | Inputs | Outputs | Public Inputs | Non-linear Constraints |
 | --- | --- | --- | --- | --- | --- |
-| `CREATE_SESSION` v1 | `create_session_v1.circom` | 1 | 1 (change) | 8 | 11,193 |
-| `DEPOSIT_SESSION` v1 | `deposit_session_v1.circom` | 1 | 1 (change) | 7 | 11,129 |
-| `MERGE_SPLIT` v1 | `merge_split_v1.circom` | 2 (slot 1 optional dummy) | 2 | 7 | 20,406 |
-| `WITHDRAW` v1 | `withdraw_v1.circom` | 1 | 1 (change) | 7 | 10,622 |
+| `CREATE_SESSION` v1 | `create_session_v1.circom` | 1 | 1 (change) | 8 | 11,225 |
+| `DEPOSIT_SESSION` v1 | `deposit_session_v1.circom` | 1 | 1 (change) | 7 | 11,161 |
+| `MERGE_SPLIT` v1 | `merge_split_v1.circom` | 2 (slot 1 optional dummy) | 2 | 7 | 20,471 |
+| `WITHDRAW` v1 | `withdraw_v1.circom` | 1 | 1 (change) | 7 | 10,654 |
 
 ## Security Properties
 

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { sha256 } from '../../src/codec/hash';
 import { ShieldMerkleTree, ShieldRestReader, frToBytes32, syncShieldMerkleTree } from '../../src/shield/index';
 import { toHex } from '../../src/util/bytes';
 
@@ -141,19 +142,22 @@ describe('ShieldRestReader strict parsing', () => {
     await expect(reader(() => ({ params: { ...params, shield_denominations: [{ atomic_units: 1000000 }] } })).getParams()).rejects.toThrow(code('CHAIN_QUERY_MALFORMED'));
   });
 
-  it('getCircuit / getCircuits read ShieldCircuitRecordV1', async () => {
+  it('getCircuit / getCircuits read ShieldCircuitRecordV1 and verify verifying_key_hash', async () => {
+    const vkBytes = new Uint8Array([1, 2, 3, 4]);
+    const vkHash = `0x${toHex(sha256(vkBytes))}`;
     const rec = {
       circuit_version: 4, kind: 'SHIELD_CIRCUIT_KIND_V1_WITHDRAW', proof_system: 'SHIELD_PROOF_SYSTEM_V1_GROTH16_BN254', input_count: 2,
       output_count: 1, public_input_count: 8, status: 'SHIELD_CIRCUIT_STATUS_V1_WITHDRAW_ONLY', verifying_key: 'AQIDBA==',
-      verifying_key_hash: `0x${'9f'.repeat(32)}`, activated_height: '1200',
+      verifying_key_hash: vkHash, activated_height: '1200',
     };
     const calls: string[] = [];
     const c = await reader(() => ({ circuit: rec }), calls).getCircuit(4);
     expect(calls[0]).toBe('https://rest.invalid/TrueOpen/shield/v1/circuit/4');
     expect(c).toEqual({
       circuitVersion: 4, kind: 'WITHDRAW', proofSystem: 'GROTH16_BN254', inputCount: 2, outputCount: 1, publicInputCount: 8,
-      status: 'WITHDRAW_ONLY', verifyingKey: new Uint8Array([1, 2, 3, 4]), verifyingKeyHash: `0x${'9f'.repeat(32)}`, activatedHeight: 1200n,
+      status: 'WITHDRAW_ONLY', verifyingKey: vkBytes, verifyingKeyHash: vkHash, activatedHeight: 1200n,
     });
+    await expect(reader(() => ({ circuit: { ...rec, verifying_key_hash: `0x${'9f'.repeat(32)}` } })).getCircuit(4)).rejects.toThrow(code('CHAIN_QUERY_MALFORMED'));
     await expect(reader(() => ({ circuit: rec })).getCircuit(5)).rejects.toThrow(code('CHAIN_QUERY_MALFORMED'));
     await expect(reader(() => ({ circuit: { ...rec, kind: 'SHIELD_CIRCUIT_KIND_V1_UNSPECIFIED' } })).getCircuit(4)).rejects.toThrow(code('CHAIN_QUERY_MALFORMED'));
     await expect(reader(() => ({ circuit: rec })).getCircuit(0)).rejects.toThrow(code('SDK_LOCAL_SHIELD_INVALID'));
@@ -166,17 +170,21 @@ describe('ShieldRestReader strict parsing', () => {
 });
 
 describe('syncShieldMerkleTree', () => {
-  it('pages Query.Notes into a local tree with a fixed from_leaf_index, matching the reference root', async () => {
+  it('pages Query.Notes by advancing from_leaf_index without page_token, matching the reference root', async () => {
     const calls: string[] = [];
+    const seenFrom: string[] = [];
     const r = reader((url) => {
-      const token = url.searchParams.get('page.page_token');
-      expect(url.searchParams.get('from_leaf_index')).toBe('0');
-      if (token === null) return { notes: [0, 1, 2, 3].map((i) => note(i)), page: { next_page_token: 'Ag==' } };
+      expect(url.searchParams.get('page.page_token')).toBeNull();
+      const from = url.searchParams.get('from_leaf_index')!;
+      seenFrom.push(from);
+      if (from === '0') return { notes: [0, 1, 2, 3].map((i) => note(i)), page: { next_page_token: 'Ag==' } };
+      expect(from).toBe('4');
       return { notes: [4, 5, 6, 7, 8].map((i) => note(i)), page: { next_page_token: '' } };
     }, calls);
     const tree = new ShieldMerkleTree();
     const res = await syncShieldMerkleTree(r, tree, { limit: 4 });
     expect(calls).toHaveLength(2);
+    expect(seenFrom).toEqual(['0', '4']);
     expect(res.inserted).toBe(9);
     expect(res.leafCount).toBe(9n);
     expect(`0x${toHex(res.root)}`).toBe(hex(V.merkle.roots[8]!));

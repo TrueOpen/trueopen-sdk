@@ -6,8 +6,8 @@ plugins:
       - target=ts
       - import_extension=js
 inputs:
-  # wire @ 7c56869, the head of the unmerged wire #72 (main 6edd8a6 = v0.6.3 plus isolated sessions,
-  # wire #68, plus the shielded pool; see README). nexus/v1/shield_relay.proto and its shield/v1
+  # wire @ 46dbfdf, merged main of wire#72 (v0.6.3 plus isolated sessions wire#68 and shielded pool;
+  # see README). nexus/v1/shield_relay.proto and its shield/v1
   # imports (msg, params, shield) are generated for ShieldRelayClient, which needs the
   # ShieldRelayService descriptor and the relayed Msg types; the rest of shield.v1 (query, events,
   # genesis) is read through REST and hand-encoded, so it stays out. Only the transitive closure the SDK needs is generated,

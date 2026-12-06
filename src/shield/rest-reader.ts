@@ -1,7 +1,9 @@
 import { canonicalAccountAddressBytes } from '../codec/address';
+import { sha256 } from '../codec/hash';
 import { strictHash32 } from '../codec/hash32';
 import { base64ToBytes, restHash32 } from '../codec/wire';
 import { TrueOpenError } from '../errors/errors';
+import { bytesEqual } from '../util/bytes';
 import {
   DEFAULT_QUERY_RETRY,
   enumField,
@@ -362,14 +364,13 @@ export async function syncShieldMerkleTree(
   tree: ShieldMerkleTree,
   options?: { readonly limit?: number; readonly signal?: AbortSignal },
 ): Promise<{ readonly inserted: number; readonly leafCount: bigint; readonly root: Uint8Array }> {
-  // The page token is bound to the request selector, so from_leaf_index stays fixed across pages.
-  const from = tree.leafCount;
-  let token = '';
+  // Advance from_leaf_index directly instead of passing page_token across requests:
+  // QueryPageRequestV1 page tokens are bound to a single query height, so long syncs
+  // across block boundaries would fail if they relied on page_token continuation.
   let inserted = 0;
   for (;;) {
-    const page = await reader.getNotes(from, {
+    const page = await reader.getNotes(tree.leafCount, {
       ...(options?.limit !== undefined ? { limit: options.limit } : {}),
-      ...(token !== '' ? { pageTokenBase64: token } : {}),
       ...(options?.signal !== undefined ? { signal: options.signal } : {}),
     });
     for (const note of page.notes) {
@@ -379,8 +380,7 @@ export async function syncShieldMerkleTree(
       tree.insert(strictHash32('note_commitment', note.noteCommitment));
       inserted++;
     }
-    token = page.nextPageTokenBase64;
-    if (token === '') break;
+    if (page.nextPageTokenBase64 === '') break;
     if (page.notes.length === 0) throw malformed('notes page with no notes but a next_page_token');
   }
   return { inserted, leafCount: tree.leafCount, root: tree.root };
@@ -515,6 +515,11 @@ function parseCircuit(c: Record<string, unknown>, label: string): ShieldCircuitV
   if (proofSystem === 'UNSPECIFIED' || proofSystem === '') throw malformed(`field ${label}.proof_system`);
   const circuitVersion = u32Field(c, 'circuit_version');
   if (circuitVersion === 0) throw malformed(`field ${label}.circuit_version`);
+  const verifyingKey = base64Field(field(c, 'verifying_key'), `${label}.verifying_key`);
+  const verifyingKeyHash = requiredHash32(c, 'verifying_key_hash', `${label}.verifying_key_hash`);
+  if (!bytesEqual(sha256(verifyingKey), strictHash32(`${label}.verifying_key_hash`, verifyingKeyHash))) {
+    throw malformed(`field ${label}.verifying_key_hash does not match sha256(verifying_key)`);
+  }
   return {
     circuitVersion,
     kind: kind as ShieldCircuitKind,
@@ -523,8 +528,8 @@ function parseCircuit(c: Record<string, unknown>, label: string): ShieldCircuitV
     outputCount: u32Field(c, 'output_count'),
     publicInputCount: u32Field(c, 'public_input_count'),
     status: status as ShieldCircuitStatus,
-    verifyingKey: base64Field(field(c, 'verifying_key'), `${label}.verifying_key`),
-    verifyingKeyHash: requiredHash32(c, 'verifying_key_hash', `${label}.verifying_key_hash`),
+    verifyingKey,
+    verifyingKeyHash,
     activatedHeight: u64Field(c, 'activated_height'),
   };
 }

@@ -95,6 +95,9 @@ template MerkleRootCalculator(DEPTH) {
     component hashers[DEPTH];
 
     for (var d = 0; d < DEPTH; d++) {
+        // Enforce path_bits[d] is boolean locally so MerkleRootCalculator is self-sound.
+        path_bits[d] * (1 - path_bits[d]) === 0;
+
         mux[d] = MultiMux1(2);
         mux[d].c[0][0] <== cur[d];
         mux[d].c[0][1] <== path_elements[d];

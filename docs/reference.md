@@ -880,17 +880,17 @@ stream owner: it signs the orders (as `user_address`) and the management transac
 ### 6.3 Shielded pool (wire #72)
 
 ```ts
-// keys, notes, nullifiers (contract SHIELDED_POOL_CONTRACT_V1 §1-§2)
+// keys, notes, nullifiers
 generateShieldSpendSecret(), generateNoteRandomness(): Uint8Array        // CSPRNG, [1, 2^253 - 1]
 deriveShieldKeys(sk): { sk, pk, nk }
 deriveNoteSecret(pk, rho), deriveOwnerBinding(depositAddress, noteSecret)
 deriveNoteCommitment(amount, ownerBinding, salt?), deriveNullifier(nk, rho, leafIndex)   // 0 <= leafIndex < 2^32
 poseidonHashBigInts(inputs), poseidonHashBytes(...inputs)               // circomlib Poseidon, 1..4 inputs
-// tree (§3)
+// Merkle tree
 class ShieldMerkleTree { insert(cm), proof(leafIndex, atLeafCount?), root, leafCount }
 verifyShieldMerkleProof(proof): boolean, shieldZeroHashes()
 syncShieldMerkleTree(reader, tree, { limit?, signal? }): Promise<{ inserted, leafCount, root }>
-// proof bindings (§5) -> { preimage, digest, fr253 }
+// proof bindings -> { preimage, digest, fr253 }
 shieldCreateSessionBindingV1, shieldDepositSessionBindingV1, shieldMergeSplitBindingV1,
 shieldWithdrawBindingV1, shieldRefundSaltV1(chainId, sessionId, payoutSeq)
 // direct messages

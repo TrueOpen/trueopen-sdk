@@ -57,6 +57,21 @@ template MergeSplitShield(DEPTH, N_IN, N_OUT) {
         sumIn[i + 1] <== sumIn[i] + in_amount[i];
     }
 
+    // Enforce pairwise-distinct nullifiers inside the circuit so the circuit is
+    // self-sound even without external duplicate-nullifier admission checks.
+    var pairCount = (N_IN * (N_IN - 1)) \ 2;
+    component nfEq[pairCount];
+    var pairIdx = 0;
+    for (var i = 0; i < N_IN; i++) {
+        for (var j = i + 1; j < N_IN; j++) {
+            nfEq[pairIdx] = IsEqual();
+            nfEq[pairIdx].in[0] <== nullifiers[i];
+            nfEq[pairIdx].in[1] <== nullifiers[j];
+            nfEq[pairIdx].out === 0;
+            pairIdx++;
+        }
+    }
+
     component outputs[N_OUT];
     signal sumOut[N_OUT + 1];
     sumOut[0] <== 0;

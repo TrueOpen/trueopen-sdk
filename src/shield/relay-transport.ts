@@ -2,7 +2,7 @@
  * Native gRPC (HTTP/2) transport for nexus.v1.ShieldRelayService, with the same endpoint policy
  * as the IngressAPI transport in transport/nexus-tls.ts.
  *
- * ShieldRelayService is native gRPC only (contract §6, shield_relay.proto): the Connect
+ * ShieldRelayService is native gRPC only (shield_relay.proto): the Connect
  * protocol over HTTP/1.1 that nexusIngressTransport speaks is not served for it. This builds
  * `createGrpcTransport` over HTTP/2 instead and keeps the TLS rules:
  * - https with the on-chain tls_pubkey_hash: CA validation is off (the nexus certificate is

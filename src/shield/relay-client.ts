@@ -177,7 +177,7 @@ export class ShieldRelayClient {
             })
           : undefined,
       initialDeposit: amount('initial_deposit', params.initialDeposit, true),
-      adminReserve: amount('admin_reserve', params.adminReserve),
+      adminReserve: amount('admin_reserve', params.adminReserve, true),
       relayFee: amount('relay_fee', params.relayFee),
       initialBuilder: params.initialBuilder,
       changeEncryptedMemo: params.changeEncryptedMemo ?? new Uint8Array(0),

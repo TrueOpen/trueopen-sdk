@@ -149,7 +149,7 @@ export interface MsgWithdrawShieldResult {
 }
 
 /**
- * Fields every spend message shares (contract §4): a 128-byte proof, a canonical root and
+ * Fields every spend message shares: a 128-byte proof, a canonical root and
  * pairwise-distinct canonical nullifiers, and a circuit_version in [1, 2^32 - 1].
  */
 export function validateShieldSpendCommon(
@@ -189,7 +189,7 @@ export function validateMsgWithdrawShield(m: MsgWithdrawShieldInput): { readonly
   validateShieldChange(m.changeCommitment, m.changeEncryptedMemo);
   const withdrawAmount = parseShieldAmount('withdraw_amount', m.withdrawAmount, true);
   const relayFee = parseShieldAmount('relay_fee', m.relayFee);
-  // Contract §4.7 / §6: the recipient signing its own withdrawal pays no relay fee.
+  // The recipient signing its own withdrawal pays no relay fee.
   if (bytesEqual(signer, recipient) && relayFee !== '0') {
     throw invalidShieldMsg('relay_fee must be 0 when signer_address equals recipient_address');
   }

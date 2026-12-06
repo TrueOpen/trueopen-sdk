@@ -44,6 +44,7 @@ const BUILD_DIR = path.join(ROOT, 'build');
 const TESTDATA_DIR = path.join(ROOT, 'testdata');
 const PTAU_CACHE = '/tmp/trueopen_ppot_0080_16.ptau';
 const PTAU_URL = 'https://pse-trusted-setup-ppot.s3.eu-central-1.amazonaws.com/pot28_0080/ppot_0080_16.ptau';
+const PTAU_SHA256 = 'ed3622a7c79b0b49aadd134ebbc5b77df8c8c59bccebdfd0d9bf2c1a51561cf9';
 
 const CIRCUITS = [
   { name: 'create_session_v1', version: 1, kind: 'CREATE_SESSION', inputCount: 1, outputCount: 1, publicInputCount: 8 },
@@ -90,22 +91,39 @@ function deriveSessionIdV1(ownerAddr20, nonce) {
   return hFieldsV1('TRUEOPEN_SESSION_V1', [ownerAddr20, nonceBuf]);
 }
 
+function sha256File(filePath) {
+  const h = crypto.createHash('sha256');
+  h.update(fs.readFileSync(filePath));
+  return h.digest('hex');
+}
+
 function ensurePtau() {
-  if (fs.existsSync(PTAU_CACHE) && fs.statSync(PTAU_CACHE).size > 1_000_000) {
+  if (!fs.existsSync(PTAU_CACHE) || fs.statSync(PTAU_CACHE).size <= 1_000_000) {
+    console.log(`[ptau] downloading ${PTAU_URL} -> ${PTAU_CACHE}`);
+    execFileSync('curl', ['-fsSL', PTAU_URL, '-o', PTAU_CACHE], { stdio: 'inherit' });
+  } else {
     console.log(`[ptau] reusing cached ${PTAU_CACHE}`);
-    return PTAU_CACHE;
   }
-  console.log(`[ptau] downloading ${PTAU_URL} -> ${PTAU_CACHE}`);
-  execFileSync('curl', ['-fsSL', PTAU_URL, '-o', PTAU_CACHE], { stdio: 'inherit' });
+  const actual = sha256File(PTAU_CACHE);
+  if (actual !== PTAU_SHA256) {
+    throw new Error(`ptau SHA-256 mismatch: got ${actual}, want ${PTAU_SHA256}`);
+  }
   return PTAU_CACHE;
+}
+
+function newestSourceMtimeMs(name) {
+  const commonMtime = fs.statSync(path.join(ROOT, 'shield_common.circom')).mtimeMs;
+  const selfMtime = fs.statSync(path.join(ROOT, `${name}.circom`)).mtimeMs;
+  return Math.max(commonMtime, selfMtime);
 }
 
 function compileCircuit(name) {
   const r1cs = path.join(BUILD_DIR, `${name}.r1cs`);
   const wasm = path.join(BUILD_DIR, `${name}_js`, `${name}.wasm`);
-  if (fs.existsSync(r1cs) && fs.existsSync(wasm)) {
+  const srcMtime = newestSourceMtimeMs(name);
+  if (fs.existsSync(r1cs) && fs.existsSync(wasm) && fs.statSync(r1cs).mtimeMs >= srcMtime) {
     console.log(`[circom] reusing compiled ${name}`);
-    return { r1cs, wasm };
+    return { r1cs, wasm, recompiled: false };
   }
   const circomBin = process.env.CIRCOM_BIN || path.join(process.env.HOME || '', '.local', 'bin', 'circom');
   console.log(`[circom] compiling ${name}.circom`);
@@ -114,17 +132,17 @@ function compileCircuit(name) {
     [`${name}.circom`, '--r1cs', '--wasm', '--sym', '-l', 'node_modules', '-o', BUILD_DIR],
     { cwd: ROOT, stdio: 'inherit' },
   );
-  return { r1cs, wasm };
+  return { r1cs, wasm, recompiled: true };
 }
 
 async function setupCircuit(c, ptauPath) {
-  const { r1cs, wasm } = compileCircuit(c.name);
+  const { r1cs, wasm, recompiled } = compileCircuit(c.name);
   const zkey0 = path.join(BUILD_DIR, `${c.name}_0000.zkey`);
   const zkeyFinal = path.join(BUILD_DIR, `${c.name}_final.zkey`);
   const vkJsonPath = path.join(BUILD_DIR, `${c.name}_vk.json`);
   const vkBinPath = path.join(BUILD_DIR, `${c.name}.vk.bin`);
 
-  if (!fs.existsSync(zkeyFinal)) {
+  if (recompiled || !fs.existsSync(zkeyFinal) || fs.statSync(zkeyFinal).mtimeMs < fs.statSync(r1cs).mtimeMs) {
     console.log(`[setup] Groth16 Phase 2 dev setup for ${c.name}...`);
     await snarkjs.zKey.newZKey(r1cs, ptauPath, zkey0);
     await snarkjs.zKey.contribute(

@@ -45,7 +45,7 @@ export type SessionRefundTarget =
       readonly kind: 'SHIELD_NOTE';
       /**
        * Hash32 text (`0x` + 64 lowercase hex). For a shield-funded session it carries the
-       * refund_owner_binding (contract §4.4) that refund notes are committed to, so it must be a
+       * refund_owner_binding that refund notes are committed to, so it must be a
        * nonzero canonical BN254 Fr scalar (< r); zero and values >= r are refused before signing.
        */
       readonly noteCommitment: string;

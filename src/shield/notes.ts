@@ -22,7 +22,7 @@ import {
 
 export const SHIELD_MERKLE_DEPTH = 32;
 export const SHIELD_PROOF_BYTES = 128;
-/** Tree capacity and the exclusive upper bound of a leaf_index (contract §2, §3). */
+/** Tree capacity and the exclusive upper bound of a leaf_index (2^32). */
 export const SHIELD_MAX_LEAVES = 1n << 32n;
 
 export const DOMAIN_SPEND_PK = 1n;
@@ -270,7 +270,8 @@ export class ShieldMerkleTree {
     const pathElements: Uint8Array[] = [];
     let idx = Number(leafIndex);
     for (let d = 0; d < SHIELD_MERKLE_DEPTH; d++) {
-      pathElements.push(new Uint8Array(this.nodeAt(d, idx ^ 1, n, edge)));
+      const sibling = idx % 2 === 0 ? idx + 1 : idx - 1;
+      pathElements.push(new Uint8Array(this.nodeAt(d, sibling, n, edge)));
       idx = Math.floor(idx / 2);
     }
     return {
@@ -369,7 +370,12 @@ export interface ShieldCreateSessionBindingInput {
 export function shieldCreateSessionBindingV1(input: ShieldCreateSessionBindingInput): ShieldHashAndFr {
   const schemaVersion = input.schemaVersion ?? 1;
   if (schemaVersion !== 1) throw invalidShield(`schemaVersion must be 1, got ${schemaVersion}`);
-  if (input.ownerPubkey.length !== 33) throw invalidShield('owner_pubkey must be 33 bytes');
+  if (
+    input.ownerPubkey.length !== 33 ||
+    (input.ownerPubkey[0] !== 0x02 && input.ownerPubkey[0] !== 0x03)
+  ) {
+    throw invalidShield('owner_pubkey must be a 33-byte compressed secp256k1 public key');
+  }
   validateCanonicalFrBytes(input.refundOwnerBinding);
   validateCanonicalFrBytes(input.changeCommitment);
 
@@ -469,7 +475,7 @@ export function shieldMergeSplitBindingV1(input: ShieldMergeSplitBindingInput): 
       throw invalidShield(`encrypted_memos[${i}] must be empty for an all-zero output commitment`);
     }
   });
-  // Contract §4.7: at least one output commitment must be nonzero.
+  // At least one output commitment must be nonzero.
   if (nonzeroOutputs === 0) throw invalidShield('at least one output commitment must be nonzero');
   const cmFrame = canonicalFrameBytes(
     uint32BE(input.outputCommitments.length),
@@ -510,7 +516,7 @@ export function shieldWithdrawBindingV1(input: ShieldWithdrawBindingInput): Shie
   const signer = parseAddress20('signer_address', input.signerAddress);
   const recipient = parseAddress20('recipient_address', input.recipientAddress);
   const relayFee = parseU64('relay_fee', input.relayFee);
-  // Contract §4.7 / §6: a withdrawal the recipient signs directly carries no relay fee.
+  // A withdrawal the recipient signs directly carries no relay fee.
   if (bytesEqual(signer, recipient) && relayFee !== 0n) {
     throw invalidShield('relay_fee must be 0 when signer_address equals recipient_address');
   }

@@ -93,6 +93,7 @@ describe('ShieldRelayClient input checks', () => {
       { ownerProofSignature: new Uint8Array(65) },
       { refundOwnerBinding: ZERO },
       { initialDeposit: '0' },
+      { adminReserve: '0' },
       { adminReserve: '-1' },
       { relayFee: '18446744073709551616' },
       { sessionKey: { sessionKey: new Uint8Array(20), expiryHeight: 10n, spendCap: '0' } },

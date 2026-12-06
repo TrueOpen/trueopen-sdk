@@ -6,9 +6,10 @@ import {
   SHIELD_FIELD_BYTES,
   addressToFrBytes,
   bytesToCanonicalFr,
+  isZero32,
   validateCanonicalFrBytes,
 } from './poseidon';
-import { SHIELD_MERKLE_DEPTH, SHIELD_PROOF_BYTES } from './notes';
+import { SHIELD_MAX_LEAVES, SHIELD_MERKLE_DEPTH, SHIELD_PROOF_BYTES } from './notes';
 
 /** BN254 base field prime p. */
 export const BN254_FP_MODULUS =
@@ -255,6 +256,22 @@ function frBytesToDecimal(label: string, b: Uint8Array): string {
   return bytesToCanonicalFr(b).toString(10);
 }
 
+function nonzeroFrBytesToDecimal(label: string, b: Uint8Array): string {
+  validateCanonicalFrBytes(b);
+  if (isZero32(b)) {
+    throw invalidGroth16(`${label} must be nonzero`);
+  }
+  return bytesToCanonicalFr(b).toString(10);
+}
+
+function leafIndexToDecimal(label: string, value: bigint | number | string): string {
+  const dec = u64ToDecimal(label, value);
+  if (BigInt(dec) >= SHIELD_MAX_LEAVES) {
+    throw invalidGroth16(`${label} must be < ${SHIELD_MAX_LEAVES.toString(10)}`);
+  }
+  return dec;
+}
+
 function u64ToDecimal(label: string, value: bigint | number | string): string {
   let v: bigint;
   if (typeof value === 'bigint') {
@@ -323,7 +340,7 @@ function encodeInputNotes(notes: readonly ShieldWitnessInputNote[]): {
     in_amount.push(u64ToDecimal(`input[${i}].amount`, n.amount));
     in_rho.push(frBytesToDecimal(`input[${i}].rho`, n.rho));
     in_salt.push(n.salt ? frBytesToDecimal(`input[${i}].salt`, n.salt) : '0');
-    in_leaf_index.push(u64ToDecimal(`input[${i}].leafIndex`, n.leafIndex));
+    in_leaf_index.push(leafIndexToDecimal(`input[${i}].leafIndex`, n.leafIndex));
     in_path_elements.push(n.pathElements.map((el, d) => frBytesToDecimal(`input[${i}].path[${d}]`, el)));
   }
   return { nullifiers, in_amount, in_rho, in_salt, in_leaf_index, in_path_elements };
@@ -359,7 +376,7 @@ export function buildCreateSessionWitness(
     change_commitment: frBytesToDecimal('changeCommitment', params.changeCommitment),
     refund_owner_binding: frBytesToDecimal('refundOwnerBinding', params.refundOwnerBinding),
     binding_hash_fr: frBytesToDecimal('bindingHashFr', params.bindingHashFr),
-    sk: frBytesToDecimal('sk', params.sk),
+    sk: nonzeroFrBytesToDecimal('sk', params.sk),
     deposit_addr: addressToDecimal(params.depositAddress),
     in_amount: ins.in_amount,
     in_rho: ins.in_rho,
@@ -400,7 +417,7 @@ export function buildDepositSessionWitness(
     change_commitment: frBytesToDecimal('changeCommitment', params.changeCommitment),
     refund_owner_binding: frBytesToDecimal('refundOwnerBinding', params.refundOwnerBinding),
     binding_hash_fr: frBytesToDecimal('bindingHashFr', params.bindingHashFr),
-    sk: frBytesToDecimal('sk', params.sk),
+    sk: nonzeroFrBytesToDecimal('sk', params.sk),
     deposit_addr: addressToDecimal(params.depositAddress),
     in_amount: ins.in_amount,
     in_rho: ins.in_rho,
@@ -440,7 +457,7 @@ export function buildMergeSplitWitness(
     output_commitments,
     relay_fee: u64ToDecimal('relayFee', params.relayFee),
     binding_hash_fr: frBytesToDecimal('bindingHashFr', params.bindingHashFr),
-    sk: frBytesToDecimal('sk', params.sk),
+    sk: nonzeroFrBytesToDecimal('sk', params.sk),
     deposit_addr: addressToDecimal(params.depositAddress),
     in_amount: ins.in_amount,
     in_rho: ins.in_rho,
@@ -479,7 +496,7 @@ export function buildWithdrawWitness(
     relay_fee: u64ToDecimal('relayFee', params.relayFee),
     change_commitment: frBytesToDecimal('changeCommitment', params.changeCommitment),
     binding_hash_fr: frBytesToDecimal('bindingHashFr', params.bindingHashFr),
-    sk: frBytesToDecimal('sk', params.sk),
+    sk: nonzeroFrBytesToDecimal('sk', params.sk),
     deposit_addr: addrDec,
     in_amount: ins.in_amount,
     in_rho: ins.in_rho,

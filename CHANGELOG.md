@@ -33,6 +33,30 @@
   allow safe-integer JSON numbers (the refund target `kind`).
 - wire is pinned to main `6edd8a6` (v0.6.3 plus wire #68; not yet a tagged release).
 
+### Fixed: an order that was not dispatched no longer waits out the timeout (issues #37, #38)
+
+- **Fixed (#37):** `waitForOutputTrustAnchors` (and `streamOutput` with `waitForAnchors`) watched
+  the Builder event stream only for `DISPATCH_RECORDED`, so an order the Builder reported as
+  `NO_CAPACITY`, `RECORD_REJECTED`, `ASSIGN_TIMEOUT` or `ORDER_EXPIRED` waited until
+  `OUTPUT_TRUST_ANCHOR_TIMEOUT`. Such a report (after the last `ORDER_RECEIVED`), or a NotFound
+  event stream, now starts a chain read, and when it finds no winner the wait ends with the new
+  `OUTPUT_TRUST_ANCHOR_NOT_DISPATCHED` (`details.eventCode`, `ABANDONED` for NotFound).
+- **Added (#38):** after a Builder refuses a sequence with a retry height
+  (`details.dispatchAvailableHeight` of `NO_CAPACITY` / `DISPATCH_NOT_READY`), `openTask` for the
+  same sequence to that Builder before the height is refused locally with
+  `SDK_LOCAL_DISPATCH_RETRY_TOO_EARLY` and nothing is sent; within the epoch the Builder would
+  refuse it again. Recovery to another Builder, and any send from the height on, are unaffected.
+  The height itself was already read from the structured OpenTask error detail.
+
+### Changed: the dispatch draw check requires the target's frozen weight inputs
+
+- **Changed:** `verifyDispatchDraw` refuses a target that is in the snapshot but whose member view
+  has no `weight_inputs` (`DATA_OUTPUT_DISPATCH_TARGET_NOT_IN_POOL`): PHASE1_CONTRACT calls such a
+  snapshot invalid. `CandidatePoolSnapshotMember.weightInputsPresent` reports it (HubReader always
+  sets it; a reader that leaves it undefined is not checked). The non-zero `candidate_weight` check
+  stays the eligibility check: under both weight rules of wire #67 the view's weight is 0 exactly
+  for an ineligible member.
+
 ### Added: image/video orders (wire#69, ANCHOR_DIFFUSION_STEP_SAMPLING_V1)
 
 - **Added:** diffusion profiles end to end on the client side:

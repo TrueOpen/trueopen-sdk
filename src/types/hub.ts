@@ -327,6 +327,17 @@ export interface CandidatePoolSnapshotMember {
   readonly inPool: boolean;
   readonly slot: number;
   readonly slotVersion: bigint;
-  /** The frozen draw weight for the requested model profile; 0 when it has none. */
+  /**
+   * The frozen draw weight for the requested model profile; 0 when it has none. Under both weight
+   * rules it is 0 exactly when the member is not eligible for the profile (unbonding, tombstoned,
+   * not inference-capable or not fresh for it, below its min stake without stakeless admission,
+   * jailed under rule 1, or no matching profile entry), and at least 1 otherwise.
+   */
   readonly candidateWeight: bigint;
+  /**
+   * Whether the view carries the member's frozen weight_inputs. An in-pool member without them is
+   * an invalid snapshot (PHASE1_CONTRACT). HubReader always sets it; left undefined, it is not
+   * checked.
+   */
+  readonly weightInputsPresent?: boolean;
 }

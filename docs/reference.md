@@ -147,6 +147,13 @@ not try a Builder again before the height it named; when no other Builder is lef
 the earliest named height (within `maxPolls`, stopping when the sequence is recorded, the Session
 closes or the signal aborts) and re-signs for that Builder.
 
+The client remembers that height per session, sequence and Builder. Before it, `openTask` for the
+same sequence to the same Builder -- a re-signed order under a new key, or the exact resend under
+the recorded key -- is refused locally with `SDK_LOCAL_DISPATCH_RETRY_TOO_EARLY` (retriable;
+`details` `{ dispatchAvailableHeight, latestHeight, orderSequence, builderAddress }`) and nothing
+is sent: within the epoch the Builder would refuse it again. From the height, or after a success,
+the entry is dropped. Another Builder is not affected, so recovery still moves on at once.
+
 #### Retries and idempotency
 
 Before the first byte of an order is sent, `openTask` records it under `idempotencyKey` in
@@ -1027,7 +1034,7 @@ in parallel with an already open subscription (§8.3).
 
 | Option | Notes |
 |---|---|
-| `sessionId?` | Also watch this client's Builder event stream: the first `DISPATCH_RECORDED` triggers one immediate chain read, started at once even if a read is already in flight (the first read to find the winner wins; an older read's "not yet" never overrides a newer read). The event is only a hint; without it, or if the event stream fails, the wait just polls. |
+| `sessionId?` | Also watch this client's Builder event stream: the first `DISPATCH_RECORDED` triggers one immediate chain read, started at once even if a read is already in flight (the first read to find the winner wins; an older read's "not yet" never overrides a newer read). A report that the order was not dispatched -- `RECORD_REJECTED`, `NO_CAPACITY`, `ASSIGN_TIMEOUT` or `ORDER_EXPIRED` after the last `ORDER_RECEIVED` (a retry clears it), or the stream answering NotFound (`ABANDONED`) -- starts a chain read too, and when that read still finds no winner the wait ends with `OUTPUT_TRUST_ANCHOR_NOT_DISPATCHED` (`details.eventCode`) instead of polling to the timeout. The chain stays the authority: a read that finds the winner wins. Without the stream, or if it fails otherwise, the wait just polls. |
 | `pollIntervalMs?` | Chain read interval, default `DEFAULT_TRUST_ANCHOR_POLL_MS` (1000, about one block). |
 | `timeoutMs?` | Bound on the whole wait, default `DEFAULT_TRUST_ANCHOR_WAIT_MS` (60000); then `OUTPUT_TRUST_ANCHOR_TIMEOUT`. |
 | `signal?` | Abort the wait at once: `OUTPUT_TRUST_ANCHOR_WAIT_ABORTED`. |
@@ -1118,9 +1125,11 @@ ticket:
   output. Non-canonical or small-order public keys, a non-canonical Gamma and `s` at or above the
   group order are refused (`DATA_OUTPUT_DISPATCH_VRF_INVALID`);
 - the ticket's target is in the ticket's candidate pool snapshot with the same `slot` and
-  `slot_version` and a non-zero `candidate_weight` for the order's `model_id` and
-  `profile_version`, and the snapshot is of the order's epoch
-  (`DATA_OUTPUT_DISPATCH_TARGET_NOT_IN_POOL`).
+  `slot_version`, its frozen `weight_inputs` (an in-pool member without them is an invalid
+  snapshot) and a non-zero `candidate_weight` for the order's `model_id` and `profile_version`,
+  and the snapshot is of the order's epoch (`DATA_OUTPUT_DISPATCH_TARGET_NOT_IN_POOL`). Under both
+  weight rules (wire #67) the view's `candidate_weight` is 0 exactly when the member is not
+  eligible for the profile and at least 1 otherwise, so the non-zero check is the eligibility check.
 
 Without `earliestSubmitHeight`, `orderSequence`, `modelId` and `profileVersion` the draw cannot be
 checked and the ticket is refused (`DATA_OUTPUT_DISPATCH_DRAW_UNVERIFIABLE`). Not verified: the

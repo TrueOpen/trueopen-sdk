@@ -47,6 +47,8 @@ import type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './imgvid
 import { randomImgvidSeed } from './imgvid/assemble';
 import { speechOrderParts } from './imgvid/speech';
 import type { SpeechOrderParts, SpeechRegistration } from './imgvid/speech';
+import { isSpeechTextForm, speechTextOrderParts } from './imgvid/speech-qwen';
+import type { SpeechTextOrderParts, SpeechVoicePrompt } from './imgvid/speech-qwen';
 import { isTLSPubkeyMismatch } from './transport/nexus-tls';
 import type { DescriptorDocFetch } from './hub/builder-discovery';
 import { buildTaskOrder, orderAdmissionCosts, resolveTaskOrderContextWithBuilderSet } from './order/task-order-input';
@@ -4955,27 +4957,59 @@ export class TrueOpenClient {
    * Without `seed` one is drawn; the result's `input` carries it. A voice or phoneme outside the
    * registration, or an input longer than every open tier, is SDK_LOCAL_SPEECH_REQUEST_INVALID
    * (`details.reason`). `quote` is as for prepareImgvidOrder.
+   *
+   * A profile whose entry registers a Qwen3-TTS text form takes `text` and `language` instead of
+   * `phonemes`: `voice` and an optional `instruct` for qwen-custom, a required `instruct` (the voice
+   * description) for qwen-design, and a `voicePrompt` (the voice profile, from the platform's voice
+   * upload or encodeVoicePrompt) for qwen-clone. W is then that of the smallest open tier that fits
+   * the text's weighted length. An input of the wrong form is SDK_LOCAL_SPEECH_INPUT_INVALID.
    */
   async prepareSpeechOrder(p: {
     readonly modelId: string;
     readonly profileVersion: bigint;
-    readonly phonemes: string;
-    readonly voice: string;
+    readonly phonemes?: string;
+    readonly voice?: string;
+    readonly text?: string;
+    readonly language?: string;
+    readonly instruct?: string;
+    readonly voicePrompt?: SpeechVoicePrompt;
     readonly seed?: bigint;
     readonly workUnits?: number | bigint;
     /** The price per million work units to quote; defaults to the profile's reference price (initial_output_price). */
     readonly priceBid?: bigint;
-  }): Promise<SpeechOrderParts & { readonly registration: SpeechRegistration; readonly quote: ImgvidQuote }> {
+  }): Promise<(SpeechOrderParts | SpeechTextOrderParts) & { readonly registration: SpeechRegistration; readonly quote: ImgvidQuote }> {
     const registration = await this.speechRegistration(p.modelId, p.profileVersion);
     if (!registration.taskTypes.includes('SPEECH_GENERATION')) {
       throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SPEECH_REQUEST_INVALID',
         `profile ${p.modelId}/${p.profileVersion} does not declare task type SPEECH_GENERATION`, { details: { reason: 'spec_does_not_match_task_type' } });
     }
-    const parts = speechOrderParts({
-      registered: registration.registered,
-      input: { phonemes: p.phonemes, voice: p.voice, seed: p.seed ?? randomImgvidSeed() },
-      ...(p.workUnits !== undefined ? { workUnits: p.workUnits } : {}),
-    });
+    const form = registration.registered.model.input;
+    const wrongForm = (what: string): TrueOpenError => new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SPEECH_INPUT_INVALID',
+      `profile ${p.modelId}/${p.profileVersion} takes ${form} input: ${what}`, { details: { reason: 'unknown_key' } });
+    const seed = p.seed ?? randomImgvidSeed();
+    let parts: SpeechOrderParts | SpeechTextOrderParts;
+    if (isSpeechTextForm(form)) {
+      if (p.phonemes !== undefined || p.text === undefined || p.language === undefined) throw wrongForm('give text and language, not phonemes');
+      parts = speechTextOrderParts({
+        registered: registration.registered,
+        input: {
+          text: p.text, language: p.language, seed,
+          ...(p.voice !== undefined ? { voice: p.voice } : {}),
+          ...(p.instruct !== undefined ? { instruct: p.instruct } : {}),
+          ...(p.voicePrompt !== undefined ? { voicePrompt: p.voicePrompt } : {}),
+        },
+        ...(p.workUnits !== undefined ? { workUnits: p.workUnits } : {}),
+      });
+    } else {
+      if (p.phonemes === undefined || p.voice === undefined || p.text !== undefined || p.instruct !== undefined || p.voicePrompt !== undefined) {
+        throw wrongForm('give phonemes and voice');
+      }
+      parts = speechOrderParts({
+        registered: registration.registered,
+        input: { phonemes: p.phonemes, voice: p.voice, seed },
+        ...(p.workUnits !== undefined ? { workUnits: p.workUnits } : {}),
+      });
+    }
     const w = BigInt(parts.spec.workUnits!);
     const pricing = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
     const priceBid = p.priceBid ?? (pricing['initial_output_price'] as bigint);

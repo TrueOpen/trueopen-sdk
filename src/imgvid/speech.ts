@@ -29,18 +29,42 @@ export interface SpeechSpec {
   readonly workUnits?: number;
 }
 
+/** The input forms of a speech entry (§2): phonemes, or a Qwen3-TTS text form. */
+export type SpeechInputForm = 'phonemes' | 'qwen-custom' | 'qwen-design' | 'qwen-clone';
+
+/** The voice profile shape and bounds a qwen-clone entry registers. A reference frame is 16 codes. */
+export interface SpeechVoiceProfileLimits {
+  /** Values of the speaker embedding (bf16 each). */
+  readonly spkEmbDim: number;
+  /** Every embedding value has |x| at most this. */
+  readonly spkEmbAbsMax: number;
+  /** Every reference code is below this. */
+  readonly codebookSize: number;
+  /** [min, max] reference frames, inclusive. */
+  readonly refFrames: readonly [number, number];
+  /** The longest reference transcript, in weighted units. */
+  readonly refTextMaxUnits: number;
+}
+
 /** A speech entry of the registry, as far as a client needs it (§2). */
 export interface SpeechModel {
   readonly kind: 'speech';
-  readonly input: 'phonemes';
+  readonly input: SpeechInputForm;
   readonly sampleRate: number;
   readonly channels: number;
   /** Sample frames one PCM chunk leaf commits to. */
   readonly chunkSamples: number;
+  /** The voices an order may name: phonemes and qwen-custom; empty for the other forms. */
   readonly voices: readonly string[];
-  /** The code points an order's phonemes may contain. */
+  /** The code points an order's phonemes may contain; empty for a text form. */
   readonly alphabet: string;
   readonly specs: readonly SpeechSpec[];
+  /** Text forms: the languages an order may name. */
+  readonly languages?: readonly string[];
+  /** qwen-custom and qwen-design: the longest instruct, in weighted units. */
+  readonly instructMax?: number;
+  /** qwen-clone: the voice profile's shape and bounds. */
+  readonly voiceProfile?: SpeechVoiceProfileLimits;
 }
 
 /** The speech entry a profile's registration_hash pins, with its model id recomputed. */
@@ -119,13 +143,44 @@ export function speechModelFromEntry(name: string, entry: unknown): SpeechModel 
   if (typeof sp !== 'object' || sp === null) throw registryInvalid(`models.${name}.speech is not an object`);
   const s = sp as Record<string, unknown>;
   const where = `models.${name}.speech`;
-  if (s['input'] !== 'phonemes') throw registryInvalid(`${where}.input ${JSON.stringify(s['input'])} is not phonemes`);
-  const voices = s['voices'];
-  if (!Array.isArray(voices) || voices.length === 0 || !voices.every((v) => typeof v === 'string' && v !== '' && isWellFormedUtf16(v)) || new Set(voices).size !== voices.length) {
-    throw registryInvalid(`${where}.voices is not a non-empty list of distinct non-empty strings`);
+  const form = s['input'];
+  if (form !== 'phonemes' && form !== 'qwen-custom' && form !== 'qwen-design' && form !== 'qwen-clone') {
+    throw registryInvalid(`${where}.input ${JSON.stringify(form)} is not phonemes, qwen-custom, qwen-design or qwen-clone`);
   }
-  const alphabet = s['alphabet'];
-  if (typeof alphabet !== 'string' || alphabet === '' || !isWellFormedUtf16(alphabet)) throw registryInvalid(`${where}.alphabet is not a non-empty string`);
+  const strList = (key: string, required: boolean): string[] => {
+    const v = s[key];
+    if (v === undefined || v === null) {
+      if (required) throw registryInvalid(`${where}.${key} is not a non-empty list of distinct non-empty strings`);
+      return [];
+    }
+    if (!Array.isArray(v) || (required && v.length === 0) || !v.every((x) => typeof x === 'string' && x !== '' && isWellFormedUtf16(x)) || new Set(v).size !== v.length) {
+      throw registryInvalid(`${where}.${key} is not a non-empty list of distinct non-empty strings`);
+    }
+    return v as string[];
+  };
+  const voices = strList('voices', form === 'phonemes' || form === 'qwen-custom');
+  if ((form === 'qwen-design' || form === 'qwen-clone') && voices.length !== 0) throw registryInvalid(`${where}.voices is registered for input ${form}`);
+  const alphabet = form === 'phonemes' ? s['alphabet'] : (s['alphabet'] ?? '');
+  if (typeof alphabet !== 'string' || (form === 'phonemes' && (alphabet === '' || !isWellFormedUtf16(alphabet)))) throw registryInvalid(`${where}.alphabet is not a non-empty string`);
+  if (form !== 'phonemes' && alphabet !== '') throw registryInvalid(`${where}.alphabet is registered for input ${form}`);
+  const extra: { languages?: readonly string[]; instructMax?: number; voiceProfile?: SpeechVoiceProfileLimits } = {};
+  if (form !== 'phonemes') {
+    if (s['units'] !== 'weighted-v1') throw registryInvalid(`${where}.units ${JSON.stringify(s['units'])} is not weighted-v1`);
+    extra.languages = strList('languages', true);
+    if (form === 'qwen-clone') {
+      const rf = s['ref_frames'];
+      if (!Array.isArray(rf) || rf.length !== 2 || !rf.every((x) => typeof x === 'number' && Number.isSafeInteger(x) && x >= 1) || rf[0] > rf[1]) {
+        throw registryInvalid(`${where}.ref_frames is not [min, max] with 0 < min <= max`);
+      }
+      extra.voiceProfile = {
+        spkEmbDim: positiveInt(s, 'spk_emb_dim', where), spkEmbAbsMax: positiveInt(s, 'spk_emb_abs_max', where),
+        codebookSize: positiveInt(s, 'codebook_size', where), refFrames: [rf[0] as number, rf[1] as number],
+        refTextMaxUnits: positiveInt(s, 'ref_text_max_units', where),
+      };
+    } else {
+      extra.instructMax = positiveInt(s, 'instruct_max_units', where);
+    }
+  }
   const specsRaw = m['specs'];
   if (!Array.isArray(specsRaw) || specsRaw.length === 0) throw registryInvalid(`models.${name}.specs is not a non-empty list`);
   const seenUnits = new Set<number>();
@@ -148,13 +203,14 @@ export function speechModelFromEntry(name: string, entry: unknown): SpeechModel 
   });
   return {
     kind: 'speech',
-    input: 'phonemes',
+    input: form,
     sampleRate: positiveInt(s, 'sample_rate', where),
     channels: positiveInt(s, 'channels', where),
     chunkSamples: positiveInt(s, 'chunk_samples', where),
-    voices: voices as string[],
+    voices,
     alphabet,
     specs,
+    ...extra,
   };
 }
 
@@ -165,7 +221,7 @@ function hex64(field: string, v: string): string {
 }
 
 /** The raw entry of a registry (format ivc-registry-1) whose recomputed model id is `registrationHash`. */
-function entryForRegistration(registryJson: unknown, registrationHash: string): { envClassId: string; name: string; entry: Record<string, unknown>; modelId: string } {
+export function entryForRegistration(registryJson: unknown, registrationHash: string): { envClassId: string; name: string; entry: Record<string, unknown>; modelId: string } {
   if (typeof registryJson !== 'object' || registryJson === null) throw registryInvalid('not an object');
   const r = registryJson as Record<string, unknown>;
   if (r['format'] !== 'ivc-registry-1') throw registryInvalid(`format ${JSON.stringify(r['format'])} is not ivc-registry-1`);
@@ -298,7 +354,7 @@ export function speechSpecForPhonemes(model: SpeechModel, phonemes: string): Spe
   return best;
 }
 
-function taskTypeNumber(t: number | string): number | undefined {
+export function taskTypeNumber(t: number | string): number | undefined {
   if (typeof t === 'number') return t;
   const names: Record<string, number> = { IMAGE_GENERATION: 5, VIDEO_GENERATION: 7, SPEECH_GENERATION: SPEECH_TASK_TYPE };
   return names[t.startsWith('TASK_TYPE_') ? t.slice('TASK_TYPE_'.length) : t];

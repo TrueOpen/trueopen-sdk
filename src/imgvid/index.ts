@@ -59,4 +59,32 @@ export type {
   SpeechRequest,
   SpeechOrderParts,
   SpeechRegistration,
+  SpeechInputForm,
+  SpeechVoiceProfileLimits,
 } from './speech';
+export {
+  isSpeechTextForm,
+  base64Encode,
+  base64DecodeCanonical,
+  bf16Bits,
+  encodeVoicePrompt,
+  decodeVoicePrompt,
+  speechTextUnits,
+  parseSpeechTextOrderInput,
+  speechTextOrderInputJson,
+  speechVoicePromptRefusal,
+  speechTextInputRefusal,
+  speechSpecForText,
+  speechTextRequestFor,
+  speechTextRequestJson,
+  speechTextOrderParts,
+} from './speech-qwen';
+export type {
+  SpeechTextForm,
+  SpeechVoicePrompt,
+  SpeechTextOrderInput,
+  SpeechTextInputRejection,
+  SpeechTextRequestRefusal,
+  SpeechTextRequest,
+  SpeechTextOrderParts,
+} from './speech-qwen';

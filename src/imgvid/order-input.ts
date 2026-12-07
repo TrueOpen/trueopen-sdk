@@ -61,7 +61,8 @@ export interface JObj {
   readonly kind: 'object';
   readonly members: readonly (readonly [string, JValue])[];
 }
-export type JValue = JStr | JNum | JObj | { readonly kind: 'other' };
+/** `items` holds an array's elements; true, false and null carry none. */
+export type JValue = JStr | JNum | JObj | { readonly kind: 'other'; readonly items?: readonly JValue[] };
 
 /**
  * RFC 8259 over a decoded string: whitespace is space, tab, LF and CR only (so a byte order mark is
@@ -107,13 +108,14 @@ export class JsonParser {
       this.space();
       if (this.s[this.pos] === ']') {
         this.pos++;
-        return { kind: 'other' };
+        return { kind: 'other', items: [] };
       }
+      const items: JValue[] = [];
       for (;;) {
-        this.value();
+        items.push(this.value());
         this.space();
         const d = this.s[this.pos++];
-        if (d === ']') return { kind: 'other' };
+        if (d === ']') return { kind: 'other', items };
         if (d !== ',') throw new NotJson();
       }
     }

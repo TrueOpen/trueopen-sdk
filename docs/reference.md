@@ -1693,6 +1693,32 @@ manifest kind, order shape, receipt and whole-file delivery as §8.10) whose reg
   exact 44-byte header for the entry's channels and sample rate, and the `AUD1` file leaf's audit
   path in a tree of `ceil(frames / chunk_samples) + 2` leaves.
 
+#### Qwen3-TTS text forms
+
+```ts
+client.prepareSpeechOrder({ modelId, profileVersion, text, language, voice?, instruct?, voicePrompt?, seed?, workUnits?, priceBid? })
+speechTextOrderParts({ registered, input, workUnits? }): SpeechTextOrderParts        // { ..., input, form }
+parseSpeechTextOrderInput(bytes, form), speechTextOrderInputJson(input, form)       // §3
+speechTextRequestFor({ registryJson, registrationHash, taskType, workUnits, taskId, inputBytes }), speechTextRequestJson(req)   // §4
+speechTextUnits(text), speechSpecForText(model, text), speechVoicePromptRefusal(model, prompt)
+encodeVoicePrompt({ mode, spkEmb | spkEmbBf16Bits, refCodes?, refText? }), decodeVoicePrompt(prompt), bf16Bits(x)
+```
+
+An entry may register a text form instead of phonemes: `qwen-custom` (CustomVoice: `text`,
+`language`, a registered `voice`, optional `instruct`), `qwen-design` (VoiceDesign: `text`,
+`language`, required `instruct`, the voice description) or `qwen-clone` (Base: `text`, `language`,
+`voice_prompt`). The entry's `speech` block then carries `units: "weighted-v1"`, `languages`, `instruct_max_units`, and for
+cloning the voice profile limits (`spk_emb_dim`, `spk_emb_abs_max`,
+`codebook_size`, `ref_frames`, `ref_text_max_units`; a frame is 16 codes); `SpeechModel.input` names the form. A text input
+is tiered by its weighted length (`speechTextUnits`: Han ideographs and digits 3, kana and Hangul
+2, other code points 1). The voice profile is signed as is: `spk_emb` is standard padded base64 of
+little-endian bf16 values and, in `icl` mode, `ref_codes` of little-endian u16 codes, frame-major,
+with `ref_text` the reference transcript. The SDK carries no encoder: the profile comes from the
+platform's voice upload or the caller's own tooling. Additional refusals: input
+`text_empty`, `voice_empty`, `instruct_empty`, `control_character`, `reserved_sequence`, `voice_prompt_malformed`, `ref_text_empty`, `spk_emb_encoding`, `spk_emb_not_finite`, `ref_codes_encoding`;
+request `language_not_registered`, `voice_not_registered`, `instruct_too_long`, `spk_emb_dim`, `spk_emb_out_of_range`,
+`ref_text_too_long`, `ref_frames_out_of_range`, `ref_codes_out_of_range`.
+
 ## 9. Chain access
 
 ### 9.1 Types

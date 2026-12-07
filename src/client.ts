@@ -5013,8 +5013,17 @@ export class TrueOpenClient {
     readonly prompt: string;
     readonly negativePrompt?: string;
     readonly seed?: bigint;
-    /** guidance x 1000, an integer in (1000, 20000]. */
-    readonly guidanceMilli: number;
+    /**
+     * guidance x 1000, an integer in (1000, 20000]; for an entry with an order_input block, in its
+     * range (defaults to the range's lower end, 1000 for a guidance-distilled model).
+     */
+    readonly guidanceMilli?: number;
+    /**
+     * PNG files of the reference images (wire ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1): exactly the
+     * number the spec of `workUnits` takes, each 8-bit RGB of the registered size. Only for an entry
+     * with an order_input block.
+     */
+    readonly referenceImages?: readonly Uint8Array[];
     /** The price per million work units to quote; defaults to the profile's reference price (initial_output_price). */
     readonly priceBid?: bigint;
   }): Promise<ImgvidOrderParts & { readonly registration: ImgvidRegistration; readonly quote: ImgvidQuote }> {
@@ -5035,8 +5044,17 @@ export class TrueOpenClient {
       registered: registration.registered,
       taskType,
       workUnits: w,
-      input: { prompt: p.prompt, negativePrompt: p.negativePrompt ?? '', seed: p.seed ?? randomImgvidSeed(), guidanceMilli: p.guidanceMilli },
+      input: {
+        prompt: p.prompt, negativePrompt: p.negativePrompt ?? '', seed: p.seed ?? randomImgvidSeed(),
+        guidanceMilli: p.guidanceMilli ?? registration.registered.model.orderInput?.guidanceMilliMin ?? Number.NaN,
+        ...(p.referenceImages !== undefined ? { referenceImages: p.referenceImages } : {}),
+      },
     });
+    if (registration.registered.model.orderInput !== undefined && (p.referenceImages?.length ?? 0) !== (spec.references ?? 0)) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
+        `the spec with work units ${w} takes ${spec.references ?? 0} reference images, got ${p.referenceImages?.length ?? 0}`,
+        { details: { errors: ['reference_count'] } });
+    }
     // The profile's pricing, from the verified manifest (its projection matched the chain).
     const raw = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
     const pricing = { initialOutputPrice: raw['initial_output_price'] as bigint, minOrderValue: raw['min_order_value'] as bigint, verifyRatioBps: raw['verify_ratio_bps'] as bigint };

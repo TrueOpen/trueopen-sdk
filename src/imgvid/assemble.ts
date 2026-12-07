@@ -5,6 +5,7 @@ import { toHex } from '../util/bytes';
 import { imgvidOrderInputJson } from './order-input';
 import type { ImgvidOrderInput } from './order-input';
 import { checkImgvidRequest, imgvidRegistryFromJson } from './request';
+import { imgvidBase64 } from './reference';
 import type { ImgvidModel, ImgvidRegistry, ImgvidRequest, ImgvidSpec } from './request';
 
 /**
@@ -150,8 +151,9 @@ export function assembleImgvidRequest(p: {
   readonly taskId: string;
   readonly input: ImgvidOrderInput;
 }): { readonly request: ImgvidRequest; readonly model: ImgvidRegisteredModel } {
-  imgvidOrderInputJson(p.input); // the input rules
   const model = imgvidModelForRegistration(p.registryJson, p.registrationHash);
+  const form = model.model.orderInput;
+  imgvidOrderInputJson(p.input, form); // the input rules
   const spec = imgvidSpecForWorkUnits(model.model, p.workUnits, p.taskType);
   const request: ImgvidRequest = {
     requestId: imgvidRequestId(p.taskId),
@@ -164,7 +166,13 @@ export function assembleImgvidRequest(p: {
     height: spec.height,
     frames: spec.frames,
     guidance: p.input.guidanceMilli / 1000,
+    ...(form !== undefined ? { referenceImages: (p.input.referenceImages ?? []).map(imgvidBase64) } : {}),
   };
+  if (form !== undefined && (spec.references ?? 0) !== request.referenceImages!.length) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
+      `image/video request: reference_count: the spec with work units ${p.workUnits} takes ${spec.references ?? 0} reference images`,
+      { details: { errors: ['reference_count'] } });
+  }
   const errors = checkImgvidRequest(model.registry, request);
   if (errors.length > 0) {
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID', `image/video request: ${errors.join('; ')}`, { details: { errors } });
@@ -193,5 +201,8 @@ export function imgvidRequestJson(req: ImgvidRequest): string {
     ['steps', String(req.steps)],
     ['width', String(req.width)],
   ];
+  if (req.referenceImages !== undefined) {
+    fields.splice(6, 0, ['reference_images', `[${req.referenceImages.map((r) => JSON.stringify(r)).join(',')}]`]);
+  }
   return `{${fields.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join(',')}}`;
 }

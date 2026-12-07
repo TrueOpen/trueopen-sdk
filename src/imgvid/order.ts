@@ -4,6 +4,7 @@ import type { GenerationParamsV1 } from '../order/task-order';
 import { IMGVID_TASK_TYPE, imgvidSpecForWorkUnits } from './assemble';
 import type { ImgvidRegisteredModel, ImgvidTaskType } from './assemble';
 import { imgvidOrderInputJson } from './order-input';
+import { imgvidBase64 } from './reference';
 import type { ImgvidOrderInput } from './order-input';
 import { checkImgvidRequest } from './request';
 import type { ImgvidSpec } from './request';
@@ -67,7 +68,8 @@ export function imgvidOrderParts(p: {
   readonly input: ImgvidOrderInput;
 }): ImgvidOrderParts {
   const spec = imgvidSpecForWorkUnits(p.registered.model, p.workUnits, p.taskType);
-  const json = imgvidOrderInputJson(p.input);
+  const form = p.registered.model.orderInput;
+  const json = imgvidOrderInputJson(p.input, form);
   const errors = checkImgvidRequest(p.registered.registry, {
     requestId: PLACEHOLDER_REQUEST_ID,
     model: p.registered.name,
@@ -79,6 +81,7 @@ export function imgvidOrderParts(p: {
     height: spec.height,
     frames: spec.frames,
     guidance: p.input.guidanceMilli / 1000,
+    ...(form !== undefined ? { referenceImages: (p.input.referenceImages ?? []).map(imgvidBase64) } : {}),
   });
   if (errors.length > 0) {
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID', `image/video request: ${errors.join('; ')}`, { details: { errors } });

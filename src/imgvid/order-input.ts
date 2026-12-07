@@ -2,6 +2,8 @@ import { TrueOpenError } from '../errors/errors';
 import { isWellFormedUtf16 } from './request';
 import { checkImgvidReferencePng, imgvidBase64 } from './reference';
 import type { ImgvidOrderInputForm } from './reference';
+import { imgvidLoraRejection, imgvidLorasJson, imgvidLorasWellTyped } from './lora';
+import type { ImgvidLora, ImgvidLoraRejection } from './lora';
 
 /**
  * The order input of an image/video task (TrueOpen/wire#69, docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md
@@ -26,6 +28,11 @@ export interface ImgvidOrderInput {
   readonly guidanceMilli: number;
   /** PNG files of the reference images, for an entry with an order_input block (wire ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1). */
   readonly referenceImages?: readonly Uint8Array[];
+  /**
+   * The LoRAs, in application order (never sorted), for an entry whose order_input has a lora
+   * block (wire ANCHOR_DIFFUSION_LORA_V1); absent means none.
+   */
+  readonly loras?: readonly ImgvidLora[];
 }
 
 /** The input rules, in the order a reader applies them. */
@@ -43,7 +50,8 @@ export type ImgvidOrderInputRejection =
   | 'guidance_range'
   | 'negative_prompt_not_empty'
   | 'reference_encoding'
-  | 'reference_png';
+  | 'reference_png'
+  | ImgvidLoraRejection;
 
 const SEED_LIMIT = 1n << 63n;
 const KEYS = ['prompt', 'negative_prompt', 'seed', 'guidance_milli'] as const;
@@ -264,6 +272,10 @@ export function imgvidOrderInputJson(input: ImgvidOrderInput, form?: ImgvidOrder
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', 'image/video order input: this model takes no reference images',
       { details: { reason: 'unknown_key' } });
   }
+  if (input.loras !== undefined && input.loras.length > 0) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', 'image/video order input: this model takes no LoRA',
+      { details: { reason: 'unknown_key' } });
+  }
   const reason = inputRejection(input);
   if (reason !== undefined) {
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', `image/video order input: ${reason}`, { details: { reason } });
@@ -276,6 +288,11 @@ export function imgvidOrderInputJson(input: ImgvidOrderInput, form?: ImgvidOrder
  * section 2): compact JSON, members in sorted order, references as standard base64. Throws
  * SDK_LOCAL_IMGVID_INPUT_INVALID (`details.reason`) for an input a reader would refuse. The PNG rules
  * that need decompression are left to the dispatch Builder.
+ *
+ * With a lora block in the form (wire ANCHOR_DIFFUSION_LORA_V1 section 2) the input has a sixth
+ * member, `loras`, written in the caller's order (application order) with each element's members
+ * sorted; its rules come after the reference images: hash format, strength range, duplicate file,
+ * count. Without the block a non-empty `loras` is refused (`unknown_key`).
  */
 export function imgvidRefOrderInputJson(input: ImgvidOrderInput, form: ImgvidOrderInputForm): string {
   const fail = (reason: ImgvidOrderInputRejection, detail = ''): never => {
@@ -283,8 +300,12 @@ export function imgvidRefOrderInputJson(input: ImgvidOrderInput, form: ImgvidOrd
       { details: { reason } });
   };
   const refs = input.referenceImages ?? [];
+  const lb = form.lora;
+  const loras: unknown = input.loras === undefined ? [] : input.loras;
+  if (lb === undefined && Array.isArray(loras) && loras.length > 0) fail('unknown_key', 'this model takes no LoRA');
   if (typeof input.prompt !== 'string' || typeof input.negativePrompt !== 'string' || typeof input.seed !== 'bigint' ||
-      !Number.isSafeInteger(input.guidanceMilli) || !Array.isArray(refs) || refs.some((r) => !(r instanceof Uint8Array))) fail('wrong_type');
+      !Number.isSafeInteger(input.guidanceMilli) || !Array.isArray(refs) || refs.some((r) => !(r instanceof Uint8Array)) ||
+      !imgvidLorasWellTyped(loras)) fail('wrong_type');
   if (!isWellFormedUtf16(input.prompt) || !isWellFormedUtf16(input.negativePrompt)) fail('invalid_utf8');
   if (input.prompt === '') fail('prompt_empty');
   if (input.seed < 0n || input.seed >= SEED_LIMIT) fail('seed_range');
@@ -294,6 +315,11 @@ export function imgvidRefOrderInputJson(input: ImgvidOrderInput, form: ImgvidOrd
     const why = checkImgvidReferencePng(png, form);
     if (why !== undefined) fail('reference_png', `reference_images[${i}]: ${why}`);
   });
+  if (lb !== undefined) {
+    const why = imgvidLoraRejection(loras as readonly ImgvidLora[], lb);
+    if (why !== undefined) fail(why);
+  }
   const b64 = refs.map((r) => `"${imgvidBase64(r)}"`).join(',');
-  return `{"guidance_milli":${input.guidanceMilli},"negative_prompt":${JSON.stringify(input.negativePrompt)},"prompt":${JSON.stringify(input.prompt)},"reference_images":[${b64}],"seed":"${input.seed}"}`;
+  const lorasMember = lb !== undefined ? `"loras":${imgvidLorasJson(loras as readonly ImgvidLora[])},` : '';
+  return `{"guidance_milli":${input.guidanceMilli},${lorasMember}"negative_prompt":${JSON.stringify(input.negativePrompt)},"prompt":${JSON.stringify(input.prompt)},"reference_images":[${b64}],"seed":"${input.seed}"}`;
 }

@@ -82,6 +82,7 @@ export function imgvidOrderParts(p: {
     frames: spec.frames,
     guidance: p.input.guidanceMilli / 1000,
     ...(form !== undefined ? { referenceImages: (p.input.referenceImages ?? []).map(imgvidBase64) } : {}),
+    ...(form?.lora !== undefined ? { loras: p.input.loras ?? [] } : {}),
   });
   if (errors.length > 0) {
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID', `image/video request: ${errors.join('; ')}`, { details: { errors } });

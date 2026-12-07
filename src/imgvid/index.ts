@@ -38,3 +38,14 @@ export {
 } from './reference';
 export type { ImgvidOrderInputForm } from './reference';
 export { imgvidRefOrderInputJson } from './order-input';
+export {
+  IMGVID_LORA_FORM,
+  IMGVID_LORA_FILE_FORMAT,
+  imgvidLoraFormFromJson,
+  imgvidLorasWellTyped,
+  imgvidLoraRejection,
+  imgvidLorasJson,
+  imgvidLoraSha256,
+  uploadImgvidLora,
+} from './lora';
+export type { ImgvidLoraForm, ImgvidLora, ImgvidLoraRejection, ImgvidLoraStoreMeta, ImgvidUploadedLora } from './lora';

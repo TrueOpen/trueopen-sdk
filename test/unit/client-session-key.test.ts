@@ -88,7 +88,7 @@ function makeHub(state: HubState): FacadeHubReader {
       stopSequenceMaxBytesEach: 128n, stopSequenceMaxTotalBytes: 1024n, stopTokenMaxItems: 64n,
     }),
     getParameterBucket: async (kind: string): Promise<ParameterBucketView> => ({
-      bucketKind: kind, bucketKey: 'default', version: 1n, currentVersion: 1n, effectiveHeight: 0n,
+      bucketKind: kind, bucketKey: 'default', version: 1n, currentVersion: 1n, effectiveHeight: 0n, timeoutEntries: [],
     }),
     getBusinessDenom: async (): Promise<string> => 'utrueopen',
     getProfile: async () => ({ pricing: PRICING }),

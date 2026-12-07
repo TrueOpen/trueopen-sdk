@@ -103,7 +103,10 @@ describe('TrueOpenClient.prepareImgvidOrder', () => {
     expect(parseImgvidOrderInput(parts.payload)).toEqual({ ok: true, input: parts.input });
     // Quoted at the profile's reference price (2000 per million work units, verify 10%).
     const fee = (BigInt(w) * 2000n) / 1_000_000n;
-    expect(parts.quote).toEqual({ workUnits: BigInt(w), priceBid: 2000n, inferenceFee: fee, verifyFee: fee / 10n, orderValue: fee + fee / 10n, minOrderValue: 100000n });
+    expect(parts.quote).toEqual({
+      workUnits: BigInt(w), maxOutputTokens: BigInt(w), priceBid: 2000n, referencePrice: 2000n, inferenceFee: fee, verifyFee: fee / 10n,
+      orderValue: fee + fee / 10n, minOrderValue: 100000n, routingFeeMax: 0n, modelRevenueMax: 0n, txFeeReserve: 0n, requiredMaxFee: fee + fee / 10n,
+    });
     const at = await client.prepareImgvidOrder({ modelId: PROJ.model_id, profileVersion: 1n, workUnits: w, prompt: 'p', guidanceMilli: 7500, priceBid: 300_000_000n });
     expect(at.quote.inferenceFee).toBe((BigInt(w) * 300_000_000n) / 1_000_000n);
   });

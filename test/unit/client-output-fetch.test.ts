@@ -53,7 +53,7 @@ const TICKET_HEX = `0x${'33'.repeat(32)}`;
 const TICKET = fromHex(TICKET_HEX.slice(2));
 
 function receiptFor(root: string, size: bigint, leaves: bigint): InferReceiptView {
-  return { taskId: TASK, winnerWorker: WINNER, inferReceiptHash: `0x${'e'.repeat(64)}`, outputHash: root, outputSizeBytes: size, outputLeafCount: leaves };
+  return { taskId: TASK, winnerWorker: WINNER, inferReceiptHash: `0x${'e'.repeat(64)}`, outputHash: root, outputSizeBytes: size, outputLeafCount: leaves, generatedTokenCount: 0n };
 }
 
 function taskReader(over: { task?: Partial<ChainTaskSnapshot>; receipt?: InferReceiptView | null } = {}): OutputTaskReader & { receiptReads: number } {
@@ -802,10 +802,12 @@ describe('fetchGeneratedFile (wire#69 §4.4: a delivered file checked by SHA-256
 
   it('fetches the whole file in ranges and checks it against the accepted receipt', async () => {
     const log = newLog();
-    const got = await makeClient(png(log), taskReader({ receipt: fileReceipt() })).fetchGeneratedFile({
+    const got = await makeClient(png(log), taskReader({ receipt: fileReceipt({ generatedTokenCount: 260n }) })).fetchGeneratedFile({
       sessionId: SESSION, taskId: TASK, builderAddress: BUILDER, maxRangeBytes: 16, taskType: 5,
     });
     expect(got.bytes).toEqual(FILE);
+    // The receipt's count is the order's work units W.
+    expect(got.workUnits).toBe(260n);
     expect(got.outputHash).toBe(FILE_HASH);
     expect(got.mediaType).toBe('image/png');
     expect(got.sizeBytes).toBe(37n);

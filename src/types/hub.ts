@@ -193,6 +193,14 @@ export interface ParameterBucketView {
   /** The currently effective version -- this is the one signed into the order. */
   readonly currentVersion: bigint;
   readonly effectiveHeight: bigint;
+  /** The TIMEOUT bucket's steps (hub.v1 TimeoutBucketEntriesV1); see inferTimeoutBlocks. */
+  readonly timeoutEntries: readonly TimeoutBucketEntry[];
+}
+
+/** One step of a TIMEOUT bucket: orders up to `upperWorkUnitsInclusive` output units get `timeoutBlocks`. */
+export interface TimeoutBucketEntry {
+  readonly upperWorkUnitsInclusive: bigint;
+  readonly timeoutBlocks: bigint;
 }
 
 /** SDK view of node hub.v1 BuilderSetSnapshot (a term-frozen snapshot). */

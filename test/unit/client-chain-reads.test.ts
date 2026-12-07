@@ -89,7 +89,7 @@ function fakes(state: ChainState, meter: Meter) {
     getLatestHeight: () => meter.read('height', () => state.height),
     getBuilderSetAtHeight: (h: bigint) => meter.read('builderSet', () => (h >= state.set.effectiveHeight ? state.set : SET_A)),
     getParameterBucket: (kind: string) =>
-      meter.read('timeoutBucket', (): ParameterBucketView => ({ bucketKind: kind, bucketKey: 'default', version: state.bucketVersion, currentVersion: state.bucketVersion, effectiveHeight: 0n })),
+      meter.read('timeoutBucket', (): ParameterBucketView => ({ bucketKind: kind, bucketKey: 'default', version: state.bucketVersion, currentVersion: state.bucketVersion, effectiveHeight: 0n, timeoutEntries: [] })),
     getTaskGenerationLimits: () =>
       meter.read('generationLimits', () => ({
         maxOutputTokens: 131_072n, topKMax: 1000n, stopSequenceMaxItems: 16n,

@@ -18,6 +18,7 @@ import type {
   ServiceKeyBinding,
   BeaconView,
   ParameterBucketView,
+  TimeoutBucketEntry,
   BuilderVrfKey,
   CandidatePoolSnapshotHeader,
   CandidatePoolSnapshotMember,
@@ -404,6 +405,7 @@ export class HubReader {
       // current_version is at the top level of the response, not inside bucket.
       currentVersion: u64(body, 'current_version'),
       effectiveHeight: u64opt(bucket, 'effective_height'),
+      timeoutEntries: timeoutEntries(bucket),
     };
   }
 
@@ -588,6 +590,19 @@ function toParserRef(raw: unknown): ParserRefV1 {
   if (raw === undefined || raw === null) return { name: '', version: 0 };
   const o = asObject(raw);
   return { name: strOpt(o, 'name'), version: Number(u32(o, 'version')) };
+}
+
+/** The steps of a TIMEOUT bucket (`timeout_entries.entries`), each with both bounds present. */
+function timeoutEntries(bucket: Record<string, unknown>): TimeoutBucketEntry[] {
+  const wrap = bucket['timeout_entries'] ?? bucket['timeoutEntries'];
+  if (wrap === undefined || wrap === null) return [];
+  const entries = asObject(wrap)['entries'];
+  if (entries === undefined || entries === null) return [];
+  if (!Array.isArray(entries)) throw malformed('field timeout_entries.entries');
+  return entries.map((e) => {
+    const o = asObject(e);
+    return { upperWorkUnitsInclusive: uintFlex(o, 'upper_work_units_inclusive'), timeoutBlocks: uintFlex(o, 'timeout_blocks') };
+  });
 }
 
 /**

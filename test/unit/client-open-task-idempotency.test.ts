@@ -89,7 +89,7 @@ function world(opts: { store?: OpenTaskStore; taskReader?: boolean } = {}) {
       stopSequenceMaxBytesEach: 128n, stopSequenceMaxTotalBytes: 1024n, stopTokenMaxItems: 64n,
     }),
     getParameterBucket: async (kind: string): Promise<ParameterBucketView> => ({
-      bucketKind: kind, bucketKey: 'default', version: 1n, currentVersion: 1n, effectiveHeight: 0n,
+      bucketKind: kind, bucketKey: 'default', version: 1n, currentVersion: 1n, effectiveHeight: 0n, timeoutEntries: [],
     }),
     getBusinessDenom: async (): Promise<string> => 'utrueopen',
     getProfile: async () => ({ pricing: { minOrderValue: 0n, verifyRatioBps: 0n, initialOutputPrice: 0n } }),

@@ -51,6 +51,7 @@ new TrueOpenClient(cfg: TrueOpenClientConfig)
 | `fetchDescriptor` | `DescriptorDocFetch` | For builder descriptor hash verification. |
 | `ingressTransportFactory` | `(endpoint, tlsPubkeyHash?) => Transport` | Per-builder transport factory used by `openTask` routing. |
 | `openTaskStore` | `OpenTaskStore` | Where `openTask` records each order it sends, by idempotency key, before the first byte goes out (§1.3, *Retries and idempotency*). Default `memoryOpenTaskStore()`, one per client (process lifetime). A failed write aborts the send (`SDK_LOCAL_OPEN_TASK_STORE_FAILED`, nothing sent). |
+| `features` | `ClientFeature[]` | The features the client will be used for (`CLIENT_FEATURES`: `order`, `admission`, `output`, `builder-routing`, `pre-record-stream`, `session-key`, `settlement`, `manifest`, `imgvid`, `tx-resume`). The constructor refuses a configuration that cannot serve one (`SDK_LOCAL_CONFIG_INCOMPLETE`), naming every missing reader method or option (`config.hub.getCurrentServiceKey`, `config.manifestSource`, ...), instead of the feature failing with an `*_UNCONFIGURED` error when it runs. `client.missingConfigFor(feature)` and the pure `missingClientConfig(cfg, feature)` report the same list. |
 | `chainReadCache` | `boolean \| { ttlMs? }` | Opt-in, off by default. Reuses the order's slow-changing chain reads (business denom, profile pricing, timeout bucket, generation limits, BuilderSet, Builder descriptors) for at most `ttlMs` (default and maximum `MAX_CHAIN_READ_CACHE_TTL_MS`, 60000). A `ttlMs` outside `(0, 60000]` throws `SDK_LOCAL_CONFIG_INVALID`. See §1.3a. |
 
 ### 1.2 Sessions
@@ -1411,7 +1412,7 @@ reference and checked against vectors generated from it (`test/fixtures/vectors/
   the Basic Multilingual Plane is refused (`SDK_LOCAL_IMGVID_REGISTRY_INVALID`), since JavaScript
   would not write the same bytes. No match is `SDK_LOCAL_IMGVID_MODEL_NOT_REGISTERED`. Width,
   height, frames and steps come from the spec whose `work_units` equals the order's W
-  (`max_output_tokens`) and which matches the task type (`IMGVID_TASK_TYPE`: frames null for
+  (`max_output_tokens`) and which matches the task type (`TASK_TYPE.IMAGE_GENERATION` / `VIDEO_GENERATION`: frames null for
   IMAGE_GENERATION, not null for VIDEO_GENERATION); none is `SDK_LOCAL_IMGVID_SPEC_NOT_OPEN`, the
   task has no request. request_id is the task id as 64 lowercase hex without `0x`; guidance is
   `guidance_milli / 1000`. The result must pass the request check. `imgvidRequestJson` writes the
@@ -1705,6 +1706,9 @@ compacted `terminal` arm, not `""`.
 class HubReader        // hub.v1.Query over the gRPC-gateway REST API
 class RestChainReader  // task.v1.Query (session / task / infer receipt)
 ```
+
+`ProfileInfo.taskTypes` and `ProfileManifestState.taskTypes` both carry the enum names without
+their prefix (`TEXT_GENERATION`, `CHAT`, `IMAGE_GENERATION`, `VIDEO_GENERATION`).
 
 `HubReader` (`baseUrl`, `fetch?`, `retry?`; `fetch` defaults to the platform `fetch`, bound by
 `platformFetch()`, and `SDK_LOCAL_FETCH_UNAVAILABLE` names the gap where there is none) reads: models (`listModels`), profiles

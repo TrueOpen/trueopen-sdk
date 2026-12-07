@@ -209,6 +209,8 @@ export type {
 } from './order/task-order';
 export { DEFAULT_SIGNATURE_CHAIN_ID, signatureChainIdBigInt } from './signature-chain-id';
 export { orderQuote, inferTimeoutBlocks } from './order/order-quote';
+export { CLIENT_FEATURES, missingClientConfig } from './client-features';
+export type { ClientFeature, FeatureConfigView } from './client-features';
 export type { OrderQuote } from './order/order-quote';
 export {
   buildTaskOrder,

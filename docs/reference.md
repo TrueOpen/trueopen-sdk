@@ -376,6 +376,31 @@ it prewarms through `config.ingressPrewarm`. It never rejects for a failed read 
 `errors`); it needs `config.hub` (`SDK_LOCAL_ROUTING_UNCONFIGURED`). Without the cache only the
 connection prewarm lasts. Call it again within the TTL to stay warm.
 
+### 1.3b The quote: price and timeout before signing
+
+```ts
+quoteOrder({ modelId?, profileVersion?, pricing?, maxOutputTokens, priceBid?, txFeeReserve? }): Promise<OrderQuote>
+orderQuote({ pricing, maxOutputTokens, priceBid?, txFeeReserve?, feeRates?, timeoutEntries? }): OrderQuote   // pure
+inferTimeoutBlocks(entries: TimeoutBucketEntry[], maxOutputTokens): bigint | undefined
+// OrderQuote: { maxOutputTokens, priceBid, referencePrice, inferenceFee, verifyFee, orderValue, minOrderValue,
+//               routingFeeMax, modelRevenueMax, txFeeReserve, requiredMaxFee, feeRates?, inferTimeoutBlocks? }
+```
+
+What the user signs for, before anything is signed. Prices are per million output units:
+tokens for a text profile, work units W for an image/video one, so `maxOutputTokens` is the unit
+count in both cases and `priceBid` defaults to the profile's reference price
+(`initial_output_price`). `inferenceFee` = floor(maxOutputTokens × price_bid / 1e6) is the
+Worker's maximum; `verifyFee` the Verifier share; their sum `orderValue` must reach the profile's
+`minOrderValue`; `routingFeeMax` and `modelRevenueMax` are the fee rule 3 maxima at the rates in
+force (`config.hub.getTaskFeeRates`); `requiredMaxFee` is the smallest `max_fee` admission
+accepts (what `buildTaskOrder` checks, §2). `quoteOrder` reads the profile's pricing (or takes
+`pricing`), the rates and the TIMEOUT bucket (`getParameterBucket`); `inferTimeoutBlocks` is the
+inference timeout the chain gives the order: the `timeout_blocks` of the first step of the bucket
+(ascending `upper_work_units_inclusive`) that covers the count, absent when none does (the chain
+refuses such an order) or when the bucket was not read. `prepareImgvidOrder`'s `quote` is the
+same, with `workUnits`. `inputBucket` and `outputBudgetBucket` are opaque to the SDK: the chain
+only requires `outputBudgetBucket > 0` and looks the timeout up by the unit count.
+
 ### 1.4 Task status and events
 
 ```ts
@@ -1609,7 +1634,7 @@ client.imgvidRegistration(modelId, profileVersion): Promise<ImgvidRegistration> 
 client.prepareImgvidOrder({ modelId, profileVersion, workUnits, prompt, negativePrompt?, seed?, guidanceMilli, priceBid? })
   : Promise<ImgvidOrderParts & { registration, quote }>                            // { taskType, payload, generationParams, inputMediaType, spec, input }
 client.fetchGeneratedFile({ sessionId, taskId, builderAddress?, taskType?, ... })
-  : Promise<{ bytes, mediaType, outputHash, sizeBytes, builderAddress, receipt? }>
+  : Promise<{ bytes, mediaType, outputHash, sizeBytes, builderAddress, receipt?, workUnits? }>   // workUnits: the receipt's count
 imgvidOrderParts({ registered, taskType, workUnits, input }): ImgvidOrderParts    // the same without the client
 diffusionGenerationParams(workUnits: bigint): GenerationParamsV1
 ManifestSource.fetchIvcRegistry(manifest: DiffusionModelManifestV1): Promise<IvcRegistryFetchResult>
@@ -1667,7 +1692,7 @@ An image/video profile has runtime class `DIFFUSION_STEP_SAMPLE_V1`
 ```ts
 interface StreamStateView    // { sessionId, owner, nextExpectedSequence, lastActiveHeight, openPendingCount, status }
 interface ChainTaskSnapshot  // { view: 'active'|'terminal', terminalPhase?, taskId, acceptedTaskHash, acceptedInputHash?, winnerWorker, receiptStatus?, assignmentStatus?, modelId, profileVersion, orderSequence }
-interface InferReceiptView   // { taskId, winnerWorker, inferReceiptHash, outputHash, outputSizeBytes, outputLeafCount }
+interface InferReceiptView   // { taskId, winnerWorker, inferReceiptHash, outputHash, outputSizeBytes, outputLeafCount, generatedTokenCount }
 ```
 
 `ChainTaskSnapshot` has a `view` discriminator. **Branch on `view`** before reading

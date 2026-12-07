@@ -44,6 +44,8 @@ import type { ManifestSource } from './manifest/manifest-source';
 import { toolCallIdFormatOf, isDiffusionManifest, RUNTIME_CLASS_DIFFUSION, type ToolCallIdFormat } from './manifest/model-manifest';
 import { imgvidOrderParts, imgvidTaskTypeOf } from './imgvid/order';
 import type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './imgvid/order';
+import { orderQuote } from './order/order-quote';
+import type { OrderQuote } from './order/order-quote';
 import { randomImgvidSeed } from './imgvid/assemble';
 import { isTLSPubkeyMismatch } from './transport/nexus-tls';
 import type { DescriptorDocFetch } from './hub/builder-discovery';
@@ -71,6 +73,7 @@ import type { ConfirmedOutputEvent } from './output/output-confirmation';
 import type { FinishReasonV1 } from './gen/task/v1/evidence_pb.js';
 import type { InferReceiptView, ChainTaskSnapshot } from './types/node';
 import type { BuilderVrfKey, CandidatePoolSnapshotHeader, CandidatePoolSnapshotMember, ProfileInfo, ProfilePricing, ServiceKeyBinding, ParticipantTypeName } from './types/hub';
+import { BUCKET_KIND } from './types/hub';
 import { PARTICIPANT_TYPE } from './types/hub';
 import { resolveFeeDenom } from './order/fee-denom';
 import type { TaskBuilderEndpoint } from './hub/stage1-routing';
@@ -3620,6 +3623,8 @@ export class TrueOpenClient {
     builderAddress: string;
     /** The accepted InferReceipt the file was checked against, when it was read. */
     receipt?: InferReceiptView;
+    /** The work units W the task is charged for (the receipt's count), when the receipt was read. */
+    workUnits?: bigint;
   }> {
     const maxRange = BigInt(p.maxRangeBytes ?? DEFAULT_MAX_RANGE_BYTES);
     if (maxRange <= 0n) throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_RANGE_INVALID', 'maxRangeBytes must be positive');
@@ -3713,7 +3718,7 @@ export class TrueOpenClient {
         const file = bytes!;
         return {
           bytes: file, mediaType, outputHash, taskHash, sizeBytes: BigInt(file.length), builderAddress: address,
-          ...(receipt !== undefined ? { receipt } : {}),
+          ...(receipt !== undefined ? { receipt, workUnits: receipt.generatedTokenCount } : {}),
         };
       } catch (error) {
         if (addresses.length === 1) throw error;
@@ -4912,6 +4917,53 @@ export class TrueOpenClient {
   }
 
   /**
+   * What an order costs and how long its inference may take, before anything is signed: the
+   * inference charge floor(maxOutputTokens x price_bid / 1e6) and the Verifier share (the order
+   * value, which the chain requires to be at least the profile's min_order_value), the fee rule 3
+   * maxima at the rates in force, and the smallest max_fee admission accepts. `maxOutputTokens`
+   * counts tokens for a text profile and work units W for an image/video one; the prices are per
+   * million of them. `priceBid` defaults to the profile's reference price.
+   *
+   * Reads the profile's pricing (or takes `pricing`), the fee rates (config.hub.getTaskFeeRates,
+   * when it has it) and the TIMEOUT bucket (getParameterBucket, when it has it) for
+   * `inferTimeoutBlocks`, the inference timeout the chain gives the order; absent when no step of
+   * the bucket covers the count, which the chain refuses.
+   */
+  async quoteOrder(p: {
+    readonly modelId?: string;
+    readonly profileVersion?: bigint;
+    /** The profile's pricing, when the caller holds it; else read from modelId / profileVersion. */
+    readonly pricing?: ProfilePricing;
+    readonly maxOutputTokens: bigint | number;
+    readonly priceBid?: bigint;
+    readonly txFeeReserve?: bigint;
+  }): Promise<OrderQuote> {
+    const hub = this.cfg.hub;
+    let pricing = p.pricing;
+    if (pricing === undefined) {
+      if (p.modelId === undefined || p.profileVersion === undefined) {
+        throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_PROFILE_UNREADABLE', 'quoteOrder needs the profile (modelId and profileVersion) or its pricing');
+      }
+      if (hub?.getProfile === undefined) {
+        throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_PROFILE_UNREADABLE', 'reading the profile pricing needs config.hub with getProfile; or pass pricing');
+      }
+      pricing = (await hub.getProfile(p.modelId, p.profileVersion)).pricing;
+    }
+    const [feeRates, bucket] = await Promise.all([
+      hub?.getTaskFeeRates === undefined ? undefined : hub.getTaskFeeRates(),
+      hub?.getParameterBucket === undefined ? undefined : hub.getParameterBucket(BUCKET_KIND.TIMEOUT),
+    ]);
+    return orderQuote({
+      pricing,
+      maxOutputTokens: p.maxOutputTokens,
+      ...(p.priceBid !== undefined ? { priceBid: p.priceBid } : {}),
+      ...(p.txFeeReserve !== undefined ? { txFeeReserve: p.txFeeReserve } : {}),
+      ...(feeRates !== undefined ? { feeRates } : {}),
+      ...(bucket !== undefined ? { timeoutEntries: bucket.timeoutEntries } : {}),
+    });
+  }
+
+  /**
    * An image/video (diffusion) profile's step checker registration: the verified manifest, the
    * registry it names (SHA-256 checked) and the entry the profile pins, with its open specs (those
    * with work units W). Needs config.manifestSource. A profile of another runtime class is
@@ -4986,17 +5038,9 @@ export class TrueOpenClient {
       input: { prompt: p.prompt, negativePrompt: p.negativePrompt ?? '', seed: p.seed ?? randomImgvidSeed(), guidanceMilli: p.guidanceMilli },
     });
     // The profile's pricing, from the verified manifest (its projection matched the chain).
-    const pricing = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
-    const priceBid = p.priceBid ?? (pricing['initial_output_price'] as bigint);
-    const costs = orderAdmissionCosts({ maxOutputTokens: w, priceBid, verifyRatioBps: pricing['verify_ratio_bps'] as bigint, txFeeReserve: 0n });
-    const quote: ImgvidQuote = {
-      workUnits: w,
-      priceBid,
-      inferenceFee: costs.workerMax,
-      verifyFee: costs.verifyMax,
-      orderValue: costs.orderValue,
-      minOrderValue: pricing['min_order_value'] as bigint,
-    };
+    const raw = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
+    const pricing = { initialOutputPrice: raw['initial_output_price'] as bigint, minOrderValue: raw['min_order_value'] as bigint, verifyRatioBps: raw['verify_ratio_bps'] as bigint };
+    const quote: ImgvidQuote = { ...(await this.quoteOrder({ pricing, maxOutputTokens: w, ...(p.priceBid !== undefined ? { priceBid: p.priceBid } : {}) })), workUnits: w };
     return { ...parts, registration, quote };
   }
 

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added: the quote before signing, the receipt's count, the timeout bucket's steps
+
+- **Added:** `client.quoteOrder` and the pure `orderQuote`: the inference charge, the Verifier
+  share, the order value against the profile's `min_order_value`, the fee rule 3 maxima at the
+  rates in force and the smallest admissible `max_fee`, for a token or work-unit count at a bid
+  (default: the profile's reference price). `prepareImgvidOrder`'s `quote` is the same
+  (`ImgvidQuote = OrderQuote & { workUnits }`), so it now carries the maxima and `requiredMaxFee`.
+- **Added:** `HubReader.getParameterBucket` reads the TIMEOUT bucket's steps
+  (`ParameterBucketView.timeoutEntries`); `inferTimeoutBlocks(entries, maxOutputTokens)` is the
+  inference timeout the chain gives an order, and `quoteOrder` reports it as `inferTimeoutBlocks`.
+- **Added:** `InferReceiptView.generatedTokenCount` (the Worker-signed count the task is charged
+  for: tokens, or the work units W of an image/video task); `fetchGeneratedFile` returns it as
+  `workUnits`.
+
 ### Changed: output paths know a task's kind; a broadcast of unknown outcome can be settled; readers default to the platform fetch
 
 - **Changed:** `resolveOutputTrustAnchors` reads the task's profile runtime class

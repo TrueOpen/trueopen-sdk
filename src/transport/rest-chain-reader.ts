@@ -224,6 +224,8 @@ export class RestChainReader implements ChainReader {
       outputHash: hash32Field(r, 'output_hash'),
       outputSizeBytes: u64Field(r, 'output_size_bytes'),
       outputLeafCount: u64Field(r, 'output_leaf_count'),
+      // protojson omits a zero count.
+      generatedTokenCount: raw(r, 'generated_token_count') === undefined ? 0n : u64Field(r, 'generated_token_count'),
     };
   }
 

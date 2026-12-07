@@ -18,7 +18,11 @@
   speech order.
 - **Changed:** `imgvidRegistryFromJson` no longer refuses a registry that holds a `kind: "speech"`
   entry: it leaves that entry out of its image/video models.
-- wire is pinned to the candidate commit `12ca85c` of the speech generation contract (not yet on
+- **Changed:** `checkSpeechDeliveredFile` / `verifySpeechDeliveredFile` take the order's tier (`maxUnits`);
+  with a Qwen3-TTS text-form model the delivered WAV must hold whole model frames (`samples_per_frame`) and
+  at most the tier's `max_frames`, as the Task Builder requires (wire §5 item 2). `SpeechModel.samplesPerFrame`
+  and `SpeechSpec.maxFrames` are read from the registry; `speechFramesWithinCap` is exported.
+- wire is pinned to the candidate commit `00c4051` (wire#73 head; was `12ca85c`, docs and vectors only in between) of the speech generation contract (not yet on
   wire `main`); re-pin to the merge commit before this is merged.
 
 ### Added: shielded pool client (wire #72)

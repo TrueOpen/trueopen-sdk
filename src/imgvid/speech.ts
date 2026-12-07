@@ -27,6 +27,8 @@ export interface SpeechSpec {
   readonly batchCap: number;
   /** W; absent on a tier that is registered but not open. */
   readonly workUnits?: number;
+  /** Text forms: the most model frames a delivered WAV of this tier holds (§5). */
+  readonly maxFrames?: number;
 }
 
 /** The input forms of a speech entry (§2): phonemes, or a Qwen3-TTS text form. */
@@ -65,6 +67,8 @@ export interface SpeechModel {
   readonly instructMax?: number;
   /** qwen-clone: the voice profile's shape and bounds. */
   readonly voiceProfile?: SpeechVoiceProfileLimits;
+  /** Text forms: the sample frames one model frame decodes to (§2); a delivered WAV holds whole frames. */
+  readonly samplesPerFrame?: number;
 }
 
 /** The speech entry a profile's registration_hash pins, with its model id recomputed. */
@@ -163,7 +167,7 @@ export function speechModelFromEntry(name: string, entry: unknown): SpeechModel 
   const alphabet = form === 'phonemes' ? s['alphabet'] : (s['alphabet'] ?? '');
   if (typeof alphabet !== 'string' || (form === 'phonemes' && (alphabet === '' || !isWellFormedUtf16(alphabet)))) throw registryInvalid(`${where}.alphabet is not a non-empty string`);
   if (form !== 'phonemes' && alphabet !== '') throw registryInvalid(`${where}.alphabet is registered for input ${form}`);
-  const extra: { languages?: readonly string[]; instructMax?: number; voiceProfile?: SpeechVoiceProfileLimits } = {};
+  const extra: { languages?: readonly string[]; instructMax?: number; voiceProfile?: SpeechVoiceProfileLimits; samplesPerFrame?: number } = {};
   if (form !== 'phonemes') {
     if (s['units'] !== 'weighted-v1') throw registryInvalid(`${where}.units ${JSON.stringify(s['units'])} is not weighted-v1`);
     extra.languages = strList('languages', true);
@@ -192,15 +196,18 @@ export function speechModelFromEntry(name: string, entry: unknown): SpeechModel 
     const maxUnits = positiveInt(o, 'max_units', at);
     if (seenUnits.has(maxUnits)) throw registryInvalid(`${at}.max_units ${maxUnits} appears twice`);
     seenUnits.add(maxUnits);
+    // A text-form tier registers its frame cap (§2).
+    const cap = form !== 'phonemes' ? { maxFrames: positiveInt(o, 'max_frames', at) } : {};
     const w = o['work_units'];
     if (w !== undefined && w !== null) {
       const workUnits = positiveInt(o, 'work_units', at);
       if (seenW.has(workUnits)) throw registryInvalid(`${at}.work_units ${workUnits} appears twice`);
       seenW.add(workUnits);
-      return { maxUnits, batchCap: positiveInt(o, 'batch_cap', at), workUnits };
+      return { maxUnits, batchCap: positiveInt(o, 'batch_cap', at), workUnits, ...cap };
     }
-    return { maxUnits, batchCap: positiveInt(o, 'batch_cap', at) };
+    return { maxUnits, batchCap: positiveInt(o, 'batch_cap', at), ...cap };
   });
+  if (form !== 'phonemes') (extra as { samplesPerFrame?: number }).samplesPerFrame = positiveInt(m, 'samples_per_frame', `models.${name}`);
   return {
     kind: 'speech',
     input: form,
@@ -538,20 +545,37 @@ export function speechLeafCount(sampleFrames: number, chunkSamples: number): num
  * `path` the sibling hashes, bottom-up, as bytes or 64-hex strings.
  */
 export function checkSpeechDeliveredFile(p: {
-  readonly model: Pick<SpeechModel, 'channels' | 'sampleRate' | 'chunkSamples'>;
+  readonly model: Pick<SpeechModel, 'channels' | 'sampleRate' | 'chunkSamples'> & Partial<Pick<SpeechModel, 'input' | 'specs' | 'samplesPerFrame'>>;
   readonly requestId: string;
   readonly root: string | Uint8Array;
   readonly file: Uint8Array;
   readonly path: readonly (string | Uint8Array)[];
+  /** The order's tier (its request's max_units). With a text-form model, the WAV must be whole frames within the tier's frame cap (§5). */
+  readonly maxUnits?: number;
 }): { readonly ok: boolean; readonly sampleFrames?: number; readonly fileSha256?: string } {
   const frames = speechWavSampleFrames(p.file, p.model.channels, p.model.sampleRate);
   if (frames === undefined) return { ok: false };
+  if (!speechFramesWithinCap(p.model, p.maxUnits, frames)) return { ok: false };
   const n = speechLeafCount(frames, p.model.chunkSamples);
   const fileSha = sha256(p.file);
   const r = imgvidRootFromPath(speechFileLeafHash(p.requestId, fileSha), n - 1, n, p.path.map((x) => (typeof x === 'string' ? fromHex(x) : x)));
   const want = typeof p.root === 'string' ? (p.root.startsWith('0x') ? p.root.slice(2) : p.root).toLowerCase() : toHex(p.root);
   if (r === undefined || toHex(r) !== want) return { ok: false };
   return { ok: true, sampleFrames: frames, fileSha256: toHex(fileSha) };
+}
+
+/**
+ * §5 item 2: a delivered WAV of a text-form entry holds whole model frames (samples_per_frame) and at most the
+ * tier's max_frames. A phonemes entry, or a call that names no tier, has no cap to check.
+ */
+export function speechFramesWithinCap(
+  model: Partial<Pick<SpeechModel, 'input' | 'specs' | 'samplesPerFrame'>>, maxUnits: number | undefined, sampleFrames: number,
+): boolean {
+  if (maxUnits === undefined || model.input === undefined || model.input === 'phonemes') return true;
+  const spec = model.specs?.find((s) => s.maxUnits === maxUnits);
+  const spf = model.samplesPerFrame;
+  if (spec === undefined || spec.maxFrames === undefined || spf === undefined) return false;
+  return sampleFrames % spf === 0 && sampleFrames / spf <= spec.maxFrames;
 }
 
 /** checkSpeechDeliveredFile, throwing DATA_SPEECH_FILE_MISMATCH when the file is not the committed one. */

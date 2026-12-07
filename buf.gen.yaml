@@ -6,7 +6,7 @@ plugins:
       - target=ts
       - import_extension=js
 inputs:
-  # wire @ 12ca85c, the candidate commit of the speech generation contract on top of 46dbfdf (merged
+  # wire @ 00c4051 (wire#73 head), the candidate commit of the speech generation contract on top of 46dbfdf (merged
   # main of wire#72: v0.6.3 plus isolated sessions wire#68 and shielded pool; see README). Re-pin to
   # the merge commit once the wire change is on main. nexus/v1/shield_relay.proto and its shield/v1
   # imports (msg, params, shield) are generated for ShieldRelayClient, which needs the

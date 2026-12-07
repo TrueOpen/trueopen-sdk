@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { fromHex } from '../../src/util/bytes';
-import { speechModelForRegistration } from '../../src/imgvid/speech';
+import { fromHex, toHex } from '../../src/util/bytes';
+import { speechModelForRegistration, speechWavSampleFrames, speechFramesWithinCap, speechLeafCount, speechFileLeafHash, checkSpeechDeliveredFile } from '../../src/imgvid/speech';
+import { imgvidRootFromPath } from '../../src/imgvid/merkle';
+import { sha256 } from '../../src/codec/hash';
 import {
   parseSpeechTextOrderInput, speechTextRequestFor, speechTextRequestJson, speechTextUnits, speechTextOrderInputJson,
   speechTextOrderParts, encodeVoicePrompt, decodeVoicePrompt, base64Encode, base64DecodeCanonical, bf16Bits,
@@ -123,4 +125,45 @@ describe('base64 and bf16 helpers', () => {
     const d = decodeVoicePrompt(encodeVoicePrompt({ mode: 'xvec', spkEmbBf16Bits: [0x3f80, 0xffff] }));
     expect(Array.from(d!.spkEmbBf16Bits)).toEqual([0x3f80, 0xffff]);
   });
+});
+
+describe('qwen delivered file (§5)', () => {
+  type FileCase = {
+    name: string; entry: string; max_units: number; sample_frames: number; accepted: boolean; file_hex: string;
+    task_id_hex?: string; chunks?: number; leaf_count?: number; file_leaf_index?: number; file_sha256_hex?: string;
+    file_leaf_hash_hex?: string; output_file_path_hex?: string[]; anchor_root_hex?: string;
+  };
+  const cases = A.file_cases as FileCase[];
+  it('has accepted and refused cases', () => {
+    expect(cases.some((c) => c.accepted)).toBe(true);
+    expect(cases.some((c) => !c.accepted)).toBe(true);
+  });
+  for (const c of cases) {
+    it(c.name, () => {
+      const model = speechModelForRegistration(REGISTRY, ID[c.entry]!).model;
+      const file = fromHex(c.file_hex);
+      const frames = speechWavSampleFrames(file, model.channels, model.sampleRate);
+      expect(frames).toBe(c.sample_frames);
+      expect(speechFramesWithinCap(model, c.max_units, frames!)).toBe(c.accepted);
+      if (!c.accepted) {
+        // A file outside the tier's frames is refused even with a path that would rebuild some root.
+        const r = checkSpeechDeliveredFile({ model, requestId: '11'.repeat(32), root: '00'.repeat(32), file, path: [], maxUnits: c.max_units });
+        expect(r.ok).toBe(false);
+        return;
+      }
+      const n = speechLeafCount(frames!, model.chunkSamples);
+      expect(n).toBe(c.leaf_count);
+      expect(n).toBe(c.chunks! + 2);
+      expect(c.file_leaf_index).toBe(n - 1);
+      expect(toHex(sha256(file))).toBe(c.file_sha256_hex);
+      const leaf = speechFileLeafHash(c.task_id_hex!, sha256(file));
+      expect(toHex(leaf)).toBe(c.file_leaf_hash_hex);
+      const path = c.output_file_path_hex!.map(fromHex);
+      const r = checkSpeechDeliveredFile({ model, requestId: c.task_id_hex!, root: c.anchor_root_hex!, file, path, maxUnits: c.max_units });
+      expect(r).toEqual({ ok: true, sampleFrames: c.sample_frames, fileSha256: c.file_sha256_hex });
+      const other = imgvidRootFromPath(leaf, n - 2, n, path);
+      expect(other === undefined || toHex(other) !== c.anchor_root_hex).toBe(true);
+      expect(checkSpeechDeliveredFile({ model, requestId: c.task_id_hex!, root: '00'.repeat(32), file, path, maxUnits: c.max_units }).ok).toBe(false);
+    });
+  }
 });

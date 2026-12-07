@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Changed: output paths know a task's kind; a broadcast of unknown outcome can be settled; readers default to the platform fetch
+
+- **Changed:** `resolveOutputTrustAnchors` reads the task's profile runtime class
+  (`config.hub.getProfile`, once per profile) into `OutputTrustAnchors.runtimeClass`. With it,
+  `fetchTaskOutput`, `fetchAssistantMessage` and `streamOutput` refuse an image/video task
+  (`SDK_LOCAL_OUTPUT_IS_A_FILE`: its output is one delivered file, `fetchGeneratedFile`), and
+  `fetchGeneratedFile` refuses a text task (`SDK_LOCAL_OUTPUT_NOT_A_FILE`). The chain's task view
+  carries no task type, so the profile is the source; anchors without a runtime class are not
+  checked.
+- **Added:** `client.resumeCreateSession(txHash)` and `resumeCreateIsolatedSession(txHash, ownerKey)`
+  settle a `CHAIN_TX_INCLUSION_UNKNOWN` broadcast (which now carries `details.txHash`) by one
+  lookup of the hash, never by signing again: the handle once included, `undefined` while not,
+  `CHAIN_TX_FAILED` when rejected. `CosmjsChainWriter` and `ChainClient` gain the matching
+  `resumeCreateSession` / `resumeCreateIsolatedSession`; `SessionManager.adopt` builds a handle
+  from a creation result. `IsolatedSessionHandle.adminReserve` is optional (absent on a handle
+  resumed without `config.hub`).
+- **Changed:** `HubReader` and `RestChainReader` default `fetch` to the platform `fetch`
+  (`platformFetch()`, exported); a platform without one is `SDK_LOCAL_FETCH_UNAVAILABLE`.
+
 ### Added: shielded pool client (wire #72)
 
 - **Added:** client side of `shield.v1` and `nexus.v1.ShieldRelayService`: circomlib Poseidon

@@ -58,6 +58,7 @@ new TrueOpenClient(cfg: TrueOpenClientConfig)
 ```ts
 createSession(opts?: string | CreateSessionOptions): Promise<SessionHandle>
 // CreateSessionOptions: { label?, initialBuilder, initialDeposit?, sessionKey?: RegisterSessionKeyOptions }
+resumeCreateSession(txHash: string, label?: string): Promise<SessionHandle | undefined>
 getSession(sessionId: string): Promise<SessionHandle>
 depositSession({ sessionId, amount }): Promise<DepositSessionResult>
 withdrawSession({ sessionId, amount } | { sessionId, close: true }): Promise<WithdrawSessionResult>
@@ -72,6 +73,13 @@ cancelOrder(sessionId: string, orderSequence: bigint): Promise<CancelOrderResult
   it and every order goes to it. `initialDeposit` (atomic units, default `"0"`) prefunds the
   Session. `sessionKey` registers a key in the same Msg (§6.1). `SessionHandle` wraps `sessionId`
   plus the signer so later orders in the same session reuse it.
+- A broadcast whose inclusion was not observed in time fails with `CHAIN_TX_INCLUSION_UNKNOWN`
+  (`details.txHash`); the transaction may still land. `resumeCreateSession(txHash)` settles it
+  with one lookup of that hash, never by signing again: the handle once the chain included it,
+  `undefined` while it has not (ask again later), `CHAIN_TX_FAILED` when it landed and was
+  rejected. Calling `createSession` again instead would fund a second session if the first
+  lands. A session key requested in that call is not restored; register one with
+  `updateSessionKey`. `resumeCreateIsolatedSession(txHash, ownerKey)` is the same for §6.2.
 - `depositSession` adds funds (wallet-signed `MsgDepositSession`); `withdrawSession` /
   `closeSession` register a delayed withdrawal or CLOSE (`MsgWithdrawSession`): read
   `effectiveHeight` on the result. A chain adapter without them throws
@@ -1155,7 +1163,7 @@ async *streamOutput(p: StreamOutputParams): AsyncIterable<OutputStreamEvent>
 | Field | Notes |
 |---|---|
 | `sessionId` / `taskId` | Required. |
-| `taskHash?` / `workerServicePubKey?` / `dispatchTicketHash?` | Default to `resolveOutputTrustAnchors(taskId, { withReceipt: false })` (the ticket also from `checkpoint`). Subscriptions carry the ticket when it is known. |
+| `taskHash?` / `workerServicePubKey?` / `dispatchTicketHash?` | Default to `resolveOutputTrustAnchors(taskId, { withReceipt: false })` (the ticket also from `checkpoint`). Subscriptions carry the ticket when it is known. Anchors read from the chain carry the profile's `runtimeClass`; an image/video task is refused (`SDK_LOCAL_OUTPUT_IS_A_FILE`): nothing is ever streamed for it, see `fetchGeneratedFile`. |
 | `checkpoint?` / `resumeAfterSeq?` | Resume from a persisted verifier checkpoint. Resuming after a cursor uses the `ResumeOutput` RPC, so a source needs `ingress.resumeOutput` to resume. |
 | `onCheckpoint?` | Persist a defensive checkpoint after each frame. |
 | `ack?` | Report delivery progress after fin (default true). Only a Worker-signed fin is ever acked. |
@@ -1258,7 +1266,12 @@ async fetchTaskOutput(p): Promise<{ bytes, text, outputHash, taskHash, chunks, s
 ```
 
 `p` = `{ sessionId, taskId, taskHash?, outputHash?, anchors?, builderAddress,
-expiresAtHeight?, maxRangeBytes?, rangeAttempts? }`. Fetches in ranges (≤
+expiresAtHeight?, maxRangeBytes?, rangeAttempts? }`. An image/video task (its profile's runtime
+class is `DIFFUSION_STEP_SAMPLE_V1`, read through `config.hub.getProfile` into
+`anchors.runtimeClass`) is refused with `SDK_LOCAL_OUTPUT_IS_A_FILE`: its output is one delivered
+file, `fetchGeneratedFile` (§8.10); that method refuses a text task with
+`SDK_LOCAL_OUTPUT_NOT_A_FILE`. Anchors without a runtime class (no `getProfile`, or caller-made)
+are not checked. Fetches in ranges (≤
 `DEFAULT_MAX_RANGE_BYTES` = 8 MiB), checks each range's `served_range` and chunk offsets,
 retries a range that failed on transport (with backoff), checks the metadata against the
 accepted receipt, and computes the MMR root against `output_hash`. A size-0 object is
@@ -1668,7 +1681,8 @@ class HubReader        // hub.v1.Query over the gRPC-gateway REST API
 class RestChainReader  // task.v1.Query (session / task / infer receipt)
 ```
 
-`HubReader` (`baseUrl`, `fetch`, `retry?`) reads: models (`listModels`), profiles
+`HubReader` (`baseUrl`, `fetch?`, `retry?`; `fetch` defaults to the platform `fetch`, bound by
+`platformFetch()`, and `SDK_LOCAL_FETCH_UNAVAILABLE` names the gap where there is none) reads: models (`listModels`), profiles
 (`getProfile`), pricing, builder set by height (`getBuilderSetAtHeight`), service
 descriptors (`getServiceDescriptor`), current service keys (`getCurrentServiceKey`, with the
 previous proof key and an explicit `revokedHeight` when the chain reports them), the dispatch

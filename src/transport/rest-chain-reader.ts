@@ -17,6 +17,15 @@ export interface FetchResponse {
 }
 export type FetchLike = (url: string) => Promise<FetchResponse>;
 
+/** The platform `fetch`, bound so it keeps working when passed around; throws where there is none. */
+export function platformFetch(): FetchLike {
+  const f = (globalThis as { fetch?: unknown }).fetch;
+  if (typeof f !== 'function') {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_FETCH_UNAVAILABLE', 'no global fetch on this platform: pass `fetch` to the reader');
+  }
+  return (f as (url: string) => Promise<FetchResponse>).bind(globalThis);
+}
+
 /**
  * How often a read is retried before it gives up.
  *
@@ -76,7 +85,8 @@ export async function withQueryRetry<T>(
 export interface RestChainReaderOptions {
   /** gRPC-gateway REST root, e.g. http://localhost:1317 */
   readonly baseUrl: string;
-  readonly fetch: FetchLike;
+  /** Defaults to the platform `fetch` (Node 18+, browsers); required where there is none. */
+  readonly fetch?: FetchLike;
   /** Overrides DEFAULT_QUERY_RETRY; pass `{ attempts: 1 }` to opt out. */
   readonly retry?: Partial<QueryRetryPolicy>;
 }
@@ -105,7 +115,7 @@ export class RestChainReader implements ChainReader {
 
   constructor(opts: RestChainReaderOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
-    this.fetch = opts.fetch;
+    this.fetch = opts.fetch ?? platformFetch();
     this.retry = { ...DEFAULT_QUERY_RETRY, ...opts.retry };
   }
 

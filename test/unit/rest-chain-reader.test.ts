@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { RestChainReader } from '../../src/transport/rest-chain-reader';
+import { HubReader } from '../../src/transport/hub-reader';
 import type { FetchLike, FetchResponse } from '../../src/transport/rest-chain-reader';
 import { TrueOpenError } from '../../src/errors/errors';
 import { bytesToBase64 } from '../../src/codec/wire';
@@ -477,6 +478,29 @@ describe('RestChainReader.querySession: session key fields', () => {
   it('a malformed amount is CHAIN_QUERY_MALFORMED', async () => {
     for (const v of ['abc', '', '01', '-1', '1.5', '00']) {
       await expect(read({ ...base, session_key_spend_cap: { atomic_units: v } })).rejects.toMatchObject({ code: 'CHAIN_QUERY_MALFORMED' });
+    }
+  });
+});
+
+describe('the readers default to the platform fetch', () => {
+  it('RestChainReader and HubReader use globalThis.fetch when none is passed, and say so when there is none', async () => {
+    const saved = globalThis.fetch;
+    const urls: string[] = [];
+    globalThis.fetch = (async (url: string) => {
+      urls.push(url);
+      return { ok: true, status: 200, json: async () => ({ next_session_nonce: '3' }) };
+    }) as unknown as typeof fetch;
+    try {
+      const r = new RestChainReader({ baseUrl: 'http://n' });
+      expect((await r.querySessionNonce('trueopen1jah6xx0ve056wgl3cxlxhe393ywwwyuamfl037')).nextSessionNonce).toBe(3n);
+      expect(urls[0]).toContain('http://n/');
+      // The binding keeps the platform fetch callable when the SDK passes it around.
+      expect(() => new HubReader({ baseUrl: 'http://n' })).not.toThrow();
+      // @ts-expect-error simulating a platform without fetch
+      delete globalThis.fetch;
+      expect(() => new RestChainReader({ baseUrl: 'http://n' })).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_FETCH_UNAVAILABLE' }));
+    } finally {
+      globalThis.fetch = saved;
     }
   });
 });

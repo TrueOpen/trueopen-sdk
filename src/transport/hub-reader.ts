@@ -1,7 +1,7 @@
 import { stringToU64, base64ToBytes, restHash32 } from '../codec/wire';
 import { TrueOpenError } from '../errors/errors';
 import type { FetchLike, FetchResponse, QueryRetryPolicy } from './rest-chain-reader';
-import { DEFAULT_QUERY_RETRY, withQueryRetry } from './rest-chain-reader';
+import { DEFAULT_QUERY_RETRY, platformFetch, withQueryRetry } from './rest-chain-reader';
 import type {
   BuilderInfo,
   BuilderSetSnapshot,
@@ -45,7 +45,8 @@ function hash32HexOpt(o: Record<string, unknown>, snakeKey: string): string {
 export interface HubReaderOptions {
   /** gRPC gateway REST root, e.g. http://localhost:1317 */
   readonly baseUrl: string;
-  readonly fetch: FetchLike;
+  /** Defaults to the platform `fetch` (Node 18+, browsers); required where there is none. */
+  readonly fetch?: FetchLike;
   /** Overrides DEFAULT_QUERY_RETRY; pass `{ attempts: 1 }` to opt out. */
   readonly retry?: Partial<QueryRetryPolicy>;
 }
@@ -65,7 +66,7 @@ export class HubReader {
 
   constructor(opts: HubReaderOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
-    this.fetch = opts.fetch;
+    this.fetch = opts.fetch ?? platformFetch();
     this.retry = { ...DEFAULT_QUERY_RETRY, ...opts.retry };
   }
 

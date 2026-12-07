@@ -751,8 +751,17 @@ describe('assistantTurn (sdk_详细设计 §5.2, §5.5)', () => {
     const events = await run(makeClient(streamTransport(1), readerWithReceipt(0), h), {
       allowUnverified: true, model: { modelId: MODEL, profileVersion: 7 },
     });
-    expect(asked).toEqual([[MODEL, 7n]]);
+    // The parsers come from `model`; the only other profile read is the task's runtime class for
+    // the output trust anchors (the task itself is read for those anyway).
+    expect(asked).toContainEqual([MODEL, 7n]);
+    expect(asked.filter(([id]) => id === MODEL)).toEqual([[MODEL, 7n]]);
     expect(events.at(-1)!.message).toMatchObject({ toolCalls: [{ name: 'get_weather' }] });
+  });
+
+  it('refuses to stream an image/video task: its output is one delivered file', async () => {
+    const h = { ...profileHub(), getProfile: async () => ({ ...(await profileHub().getProfile()), runtimeClass: 'DIFFUSION_STEP_SAMPLE_V1' }) };
+    await expect(run(makeClient(streamTransport(1), readerWithReceipt(0), h), { allowUnverified: true }))
+      .rejects.toMatchObject({ code: 'SDK_LOCAL_OUTPUT_IS_A_FILE' });
   });
 
   it('gives up waiting for a task that never reaches the chain', async () => {
@@ -849,5 +858,33 @@ describe('fetchGeneratedFile (wire#69 §4.4: a delivered file checked by SHA-256
     const e = await client.fetchGeneratedFile({ sessionId: SESSION, taskId: TASK, rangeAttempts: 1 }).catch((x: unknown) => x);
     expect(e).toMatchObject({ code: 'DATA_OUTPUT_ALL_BUILDERS_FAILED', retriable: true });
     expect((e as { details: { failures: { address: string }[] } }).details.failures.map((f) => f.address)).toEqual([B1, B2]);
+  });
+});
+
+describe('output kind from the profile runtime class (anchors.runtimeClass)', () => {
+  const hubWithClass = (runtimeClass: string) => ({ ...hub(), getProfile: async () => ({ runtimeClass }) });
+  const TEXT = 'CAUSAL_LM_PREFILL_LOGPROBS_V1';
+  const DIFFUSION = 'DIFFUSION_STEP_SAMPLE_V1';
+
+  it('reads the class once per profile and carries it on the anchors', async () => {
+    let reads = 0;
+    const h = { ...hub(), getProfile: async () => { reads += 1; return { runtimeClass: TEXT }; } };
+    const client = makeClient(dataTransport(BYTES, [6, 6, 6], newLog()), taskReader(), h);
+    expect((await client.resolveOutputTrustAnchors(TASK)).runtimeClass).toBe(TEXT);
+    expect((await client.resolveOutputTrustAnchors(TASK, { withReceipt: false })).runtimeClass).toBe(TEXT);
+    expect(reads).toBe(1);
+    // Without getProfile the anchors say nothing about the kind, and nothing is refused.
+    expect((await makeClient(dataTransport(BYTES, [6, 6, 6], newLog())).resolveOutputTrustAnchors(TASK)).runtimeClass).toBeUndefined();
+  });
+
+  it('fetchTaskOutput refuses an image/video task; fetchGeneratedFile refuses a text task', async () => {
+    const p = { sessionId: SESSION, taskId: TASK, builderAddress: BUILDER };
+    await expect(makeClient(dataTransport(BYTES, [6, 6, 6], newLog()), taskReader(), hubWithClass(DIFFUSION)).fetchTaskOutput(p))
+      .rejects.toMatchObject({ code: 'SDK_LOCAL_OUTPUT_IS_A_FILE' });
+    await expect(makeClient(dataTransport(BYTES, [6, 6, 6], newLog()), taskReader(), hubWithClass(TEXT)).fetchGeneratedFile(p))
+      .rejects.toMatchObject({ code: 'SDK_LOCAL_OUTPUT_NOT_A_FILE' });
+    // The text task still fetches as chunks.
+    const got = await makeClient(dataTransport(BYTES, [6, 6, 6], newLog()), taskReader(), hubWithClass(TEXT)).fetchTaskOutput(p);
+    expect(got.text).toBe('hello final output');
   });
 });

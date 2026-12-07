@@ -1,5 +1,5 @@
 import type { CreateSessionInput } from '../transport/session-funding';
-import type { ChainClient } from '../transport/chain-client';
+import type { ChainClient, CreateSessionResult } from '../transport/chain-client';
 import type { StreamStateView } from '../types/node';
 
 /**
@@ -47,7 +47,11 @@ export class SessionManager {
 
   /** Phase 1 funding fields and, with `sessionKey`, the key registered in the same MsgCreateSession. */
   async create(label?: string, input?: CreateSessionInput): Promise<SessionHandle> {
-    const r = await this.chain.createSession(input);
+    return this.adopt(await this.chain.createSession(input), label);
+  }
+
+  /** The handle of a session the chain just created (createSession, or its result resumed by tx hash). */
+  adopt(r: CreateSessionResult, label?: string): SessionHandle {
     const handle: SessionHandle = {
       sessionId: r.sessionId,
       owner: r.owner,

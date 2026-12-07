@@ -42,6 +42,10 @@ export const TASK_TYPE = {
   MULTIMODAL: 6,
   /** wire#69: image and video generation are served by diffusion profiles only. */
   VIDEO_GENERATION: 7,
+  /** Text to speech, served by diffusion-class profiles whose registry entry is a speech entry. */
+  SPEECH_GENERATION: 8,
+  /** Reserved (music and sound generation); no profile accepts it. */
+  AUDIO_GENERATION: 9,
 } as const;
 
 /** task.v1.DeadlineLatencyClass. */

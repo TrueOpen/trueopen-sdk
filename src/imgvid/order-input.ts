@@ -56,32 +56,34 @@ export type ImgvidOrderInputRejection =
 const SEED_LIMIT = 1n << 63n;
 const KEYS = ['prompt', 'negative_prompt', 'seed', 'guidance_milli'] as const;
 
-class NotJson extends Error {}
+/** Thrown by JsonParser for bytes that are not one RFC 8259 value. */
+export class NotJson extends Error {}
 
 const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
 
 /** A JSON string with escapes decoded; `wellFormed` is false when an escape is an unpaired surrogate. */
-interface JStr {
+export interface JStr {
   readonly kind: 'string';
   readonly text: string;
   readonly wellFormed: boolean;
 }
 /** A JSON number, kept as its source text. */
-interface JNum {
+export interface JNum {
   readonly kind: 'number';
   readonly text: string;
 }
-interface JObj {
+export interface JObj {
   readonly kind: 'object';
   readonly members: readonly (readonly [string, JValue])[];
 }
-type JValue = JStr | JNum | JObj | { readonly kind: 'other' };
+/** `items` holds an array's elements; true, false and null carry none. */
+export type JValue = JStr | JNum | JObj | { readonly kind: 'other'; readonly items?: readonly JValue[] };
 
 /**
  * RFC 8259 over a decoded string: whitespace is space, tab, LF and CR only (so a byte order mark is
  * not), member names keep their order and duplicates, numbers keep their text.
  */
-class Parser {
+export class JsonParser {
   pos = 0;
   constructor(private readonly s: string) {}
 
@@ -121,13 +123,14 @@ class Parser {
       this.space();
       if (this.s[this.pos] === ']') {
         this.pos++;
-        return { kind: 'other' };
+        return { kind: 'other', items: [] };
       }
+      const items: JValue[] = [];
       for (;;) {
-        this.value();
+        items.push(this.value());
         this.space();
         const d = this.s[this.pos++];
-        if (d === ']') return { kind: 'other' };
+        if (d === ']') return { kind: 'other', items };
         if (d !== ',') throw new NotJson();
       }
     }
@@ -216,7 +219,7 @@ export function parseImgvidOrderInput(bytes: Uint8Array):
   } catch {
     return no('invalid_utf8');
   }
-  const p = new Parser(text);
+  const p = new JsonParser(text);
   let v: JValue;
   try {
     v = p.value();

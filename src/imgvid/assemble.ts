@@ -96,7 +96,11 @@ export function imgvidModelForRegistration(registryJson: unknown, registrationHa
       hits.length === 0 ? `no entry of the registry hashes to registration_hash ${want}` : `several entries hash to registration_hash ${want}`);
   }
   const name = hits[0]!;
-  return { registry, name, model: registry.models[name]!, modelId: want };
+  const model = registry.models[name];
+  if (model === undefined) {
+    throw invalid('SDK_LOCAL_IMGVID_MODEL_NOT_REGISTERED', `registry entry ${name} of registration_hash ${want} is a speech entry, not an image/video one`);
+  }
+  return { registry, name, model, modelId: want };
 }
 
 /**

@@ -7,6 +7,8 @@ import { sha256 } from '../codec/hash';
 import { hash32Text } from '../codec/hash32';
 import { imgvidModelForRegistration } from '../imgvid/assemble';
 import type { ImgvidRegisteredModel } from '../imgvid/assemble';
+import { speechModelForRegistration } from '../imgvid/speech';
+import type { SpeechRegisteredModel } from '../imgvid/speech';
 
 /** Bounds every fetcher must enforce. maxBytes counts decompressed bytes. */
 export interface ManifestFetchLimits {
@@ -137,6 +139,9 @@ export interface IvcRegistryFetchResult {
   readonly attempts: readonly ManifestAttempt[];
 }
 
+/** A step checker registry fetched for a speech profile's manifest and checked against it. */
+export type SpeechRegistryFetchResult = Omit<IvcRegistryFetchResult, 'model'> & { readonly model: SpeechRegisteredModel };
+
 const DEFAULT_TIMEOUT_MS = 20_000;
 const HASH_PLACEHOLDER = '{manifest_hash}';
 
@@ -248,9 +253,30 @@ export class ManifestSource {
    * registration_hash).
    */
   async fetchIvcRegistry(manifest: DiffusionModelManifestV1): Promise<IvcRegistryFetchResult> {
+    return this.fetchRegistryEntry(manifest, (registryJson, modelId) => {
+      const model = imgvidModelForRegistration(registryJson, modelId);
+      return { model, name: model.name, envClassId: model.registry.envClassId };
+    });
+  }
+
+  /**
+   * fetchIvcRegistry for a speech profile (wire docs/ANCHOR_SPEECH_GENERATION_V1.md §2): the same
+   * sources and checks, with the pinned entry read as a `kind: "speech"` entry.
+   */
+  async fetchSpeechRegistry(manifest: DiffusionModelManifestV1): Promise<SpeechRegistryFetchResult> {
+    return this.fetchRegistryEntry(manifest, (registryJson, modelId) => {
+      const model = speechModelForRegistration(registryJson, modelId);
+      return { model, name: model.name, envClassId: model.envClassId };
+    });
+  }
+
+  private async fetchRegistryEntry<M>(
+    manifest: DiffusionModelManifestV1,
+    pick: (registryJson: unknown, modelId: string) => { model: M; name: string; envClassId: string },
+  ): Promise<Omit<IvcRegistryFetchResult, 'model'> & { readonly model: M }> {
     const ref = manifest.ivcRegistry;
     const attempts: ManifestAttempt[] = [];
-    const verify = (bytes: Uint8Array): { registryJson: unknown; model: ImgvidRegisteredModel } => {
+    const verify = (bytes: Uint8Array): { registryJson: unknown; model: M } => {
       const got = hash32Text(sha256(bytes));
       if (got !== ref.registrySha256) {
         throw new TrueOpenError('DATA', 'IVC_REGISTRY_HASH_MISMATCH', `step checker registry: hash ${got} does not match registry_sha256 ${ref.registrySha256}`);
@@ -261,10 +287,10 @@ export class ManifestSource {
       } catch {
         throw new TrueOpenError('DATA', 'IVC_REGISTRY_INVALID', 'step checker registry: not UTF-8 JSON');
       }
-      const model = imgvidModelForRegistration(registryJson, ref.modelId);
-      if (model.name !== ref.entry || model.registry.envClassId !== ref.envClassId) {
+      const { model, name, envClassId } = pick(registryJson, ref.modelId);
+      if (name !== ref.entry || envClassId !== ref.envClassId) {
         throw new TrueOpenError('DATA', 'IVC_REGISTRY_INVALID',
-          `step checker registry: model id ${ref.modelId} is entry ${model.name} of class ${model.registry.envClassId}, the manifest names ${ref.entry} of ${ref.envClassId}`);
+          `step checker registry: model id ${ref.modelId} is entry ${name} of class ${envClassId}, the manifest names ${ref.entry} of ${ref.envClassId}`);
       }
       return { registryJson, model };
     };

@@ -6,8 +6,9 @@ plugins:
       - target=ts
       - import_extension=js
 inputs:
-  # wire @ 46dbfdf, merged main of wire#72 (v0.6.3 plus isolated sessions wire#68 and shielded pool;
-  # see README). nexus/v1/shield_relay.proto and its shield/v1
+  # wire @ 12ca85c, the candidate commit of the speech generation contract on top of 46dbfdf (merged
+  # main of wire#72: v0.6.3 plus isolated sessions wire#68 and shielded pool; see README). Re-pin to
+  # the merge commit once the wire change is on main. nexus/v1/shield_relay.proto and its shield/v1
   # imports (msg, params, shield) are generated for ShieldRelayClient, which needs the
   # ShieldRelayService descriptor and the relayed Msg types; the rest of shield.v1 (query, events,
   # genesis) is read through REST and hand-encoded, so it stays out. Only the transitive closure the SDK needs is generated,

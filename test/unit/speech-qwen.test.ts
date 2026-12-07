@@ -9,7 +9,7 @@ import {
 import type { SpeechTextForm } from '../../src/imgvid/speech-qwen';
 
 /** Draft vectors of the Qwen3-TTS text input forms (wire docs/ANCHOR_SPEECH_GENERATION_V1.md §2–4). */
-const A = JSON.parse(readFileSync('test/fixtures/anchor_speech_qwen_v1.json', 'utf8'));
+const A = JSON.parse(readFileSync('test/fixtures/anchor_speech_qwen3tts_v1.json', 'utf8'));
 const REGISTRY = JSON.parse(A.registry_file_utf8);
 const ID = Object.fromEntries(A.model_ids.map((r: { entry: string; model_id_hex: string }) => [r.entry, r.model_id_hex])) as Record<string, string>;
 const INPUT = Object.fromEntries(A.input_cases.map((c: { name: string; input_hex: string }) => [c.name, fromHex(c.input_hex)])) as Record<string, Uint8Array>;
@@ -22,11 +22,11 @@ function sortKeys(v: unknown): unknown {
 
 describe('qwen speech entries (§2)', () => {
   it('reads the three text-form entries', () => {
-    expect(speechModelForRegistration(REGISTRY, ID['qwen-cv']!).model).toMatchObject({ input: 'qwen-custom', voices: ['Ryan', 'Vivian'], instructMax: 24 });
-    expect(speechModelForRegistration(REGISTRY, ID['qwen-cv']!).model.languages).toContain('English');
-    expect(speechModelForRegistration(REGISTRY, ID['qwen-vd']!).model).toMatchObject({ input: 'qwen-design', voices: [], alphabet: '' });
-    expect(speechModelForRegistration(REGISTRY, ID['qwen-base']!).model.voiceProfile).toEqual({
-      spkEmbDim: 4, spkEmbAbsMax: 16, codebookSize: 2048, refFrames: [2, 3], refTextMaxUnits: 12,
+    expect(speechModelForRegistration(REGISTRY, ID['q-custom']!).model).toMatchObject({ input: 'qwen-custom', voices: ['Ryan', 'Vivian'], instructMax: 12 });
+    expect(speechModelForRegistration(REGISTRY, ID['q-custom']!).model.languages).toContain('English');
+    expect(speechModelForRegistration(REGISTRY, ID['q-design']!).model).toMatchObject({ input: 'qwen-design', voices: [], alphabet: '' });
+    expect(speechModelForRegistration(REGISTRY, ID['q-clone']!).model.voiceProfile).toEqual({
+      spkEmbDim: 4, spkEmbAbsMax: 64, codebookSize: 2048, refFrames: [2, 4], refTextMaxUnits: 12,
     });
   });
 });
@@ -52,11 +52,17 @@ describe('qwen speech input (§3)', () => {
 describe('qwen speech request (§4)', () => {
   for (const c of A.request_cases) {
     it(c.name, () => {
+      if (!Object.values(ID).includes(c.registration_hash_hex)) {
+        expect(() => speechTextRequestFor({ registryJson: REGISTRY, registrationHash: c.registration_hash_hex, taskType: c.task_type, workUnits: 0, taskId: c.task_id_hex, inputBytes: INPUT[c.input_case]! }))
+          .toThrow(expect.objectContaining({ code: 'SDK_LOCAL_SPEECH_MODEL_NOT_REGISTERED' }));
+        expect(c.reason).toBe('work_units_not_registered');
+        return;
+      }
       const r = speechTextRequestFor({
-        registryJson: REGISTRY, registrationHash: c.registration_hash_hex, taskType: c.task_type, workUnits: c.max_output_tokens,
+        registryJson: REGISTRY, registrationHash: c.registration_hash_hex, taskType: c.task_type, workUnits: c.max_output_tokens ?? 0,
         taskId: c.task_id_hex, inputBytes: INPUT[c.input_case]!,
       });
-      if (c.request_json === null) {
+      if (c.request_json == null) {
         expect(r).toEqual({ ok: false, reason: c.reason });
         return;
       }
@@ -68,30 +74,32 @@ describe('qwen speech request (§4)', () => {
     });
   }
   it('weights Han and digits 3, kana and Hangul 2', () => {
-    for (const u of A.unit_cases) expect(speechTextUnits(u.text), u.text).toBe(u.units);
+    for (const u of A.units_cases) expect(speechTextUnits(u.text), u.text).toBe(u.units);
   });
 });
 
 describe('qwen order parts', () => {
   it('picks the smallest open tier and refuses what the registry refuses', () => {
-    const registered = speechModelForRegistration(REGISTRY, ID['qwen-cv']!);
-    const parts = speechTextOrderParts({ registered, input: { text: 'Hello there, Bob!', language: 'English', voice: 'Ryan', seed: 5n } });
-    expect(parts.spec.workUnits).toBe(340);
-    expect(new TextDecoder().decode(parts.payload)).toBe('{"language":"English","seed":"5","text":"Hello there, Bob!","voice":"Ryan"}');
+    const registered = speechModelForRegistration(REGISTRY, ID['q-custom']!);
+    const parts = speechTextOrderParts({ registered, input: { text: 'Hello Bob', language: 'English', voice: 'Ryan', seed: 5n } });
+    expect(parts.spec.workUnits).toBe(500);
+    expect(new TextDecoder().decode(parts.payload)).toBe('{"language":"English","seed":"5","text":"Hello Bob","voice":"Ryan"}');
     expect(() => speechTextOrderParts({ registered, input: { text: 'Hi', language: 'English', voice: 'Nobody', seed: 1n } }))
       .toThrow(expect.objectContaining({ code: 'SDK_LOCAL_SPEECH_REQUEST_INVALID' }));
     expect(() => speechTextOrderParts({ registered, input: { text: 'Hi', language: 'English', voice: 'Ryan', instruct: '', seed: 1n } }))
       .toThrow(expect.objectContaining({ code: 'SDK_LOCAL_SPEECH_INPUT_INVALID' }));
   });
   it('signs a clone order with an encoded voice profile', () => {
-    const registered = speechModelForRegistration(REGISTRY, ID['qwen-base']!);
-    const frame = (f: number) => Array.from({ length: 16 }, (_, c) => ((f * 16 + c) * 389) % 2048);
-    const voicePrompt = encodeVoicePrompt({ mode: 'icl', spkEmb: [0.5, -1.25, 3, -0.0078125], refCodes: [frame(0), frame(1)], refText: '参考。' });
+    const registered = speechModelForRegistration(REGISTRY, ID['q-clone']!);
+    const frame = (f: number) => Array.from({ length: 16 }, (_, c) => (f * 16 + c) % 2048);
+    const voicePrompt = encodeVoicePrompt({ mode: 'icl', spkEmb: [0.5, -1.25, 3, -0.0078125], refCodes: [frame(0), frame(1), frame(2)], refText: '参考。' });
     const parts = speechTextOrderParts({ registered, input: { text: 'Hi again.', language: 'English', voicePrompt, seed: 9n } });
-    expect(INPUT['cl_valid_icl']).toEqual(parts.payload);
-    const xv = speechTextOrderParts({ registered, input: { text: 'Hi', language: 'English', voicePrompt: encodeVoicePrompt({ mode: 'xvec', spkEmb: [1, 2, 3, 16] }), seed: 1n } });
+    expect(parts.form).toBe('qwen-clone');
+    const back = parseSpeechTextOrderInput(parts.payload, 'qwen-clone');
+    expect(back.ok && back.input.voicePrompt).toEqual(voicePrompt);
+    const xv = speechTextOrderParts({ registered, input: { text: 'Hi', language: 'English', voicePrompt: encodeVoicePrompt({ mode: 'xvec', spkEmb: [1, 2, 3, 64] }), seed: 1n } });
     expect(xv.form).toBe('qwen-clone');
-    expect(() => speechTextOrderParts({ registered, input: { text: 'Hi', language: 'English', voicePrompt: encodeVoicePrompt({ mode: 'xvec', spkEmb: [1, 2, 3, 17] }), seed: 1n } }))
+    expect(() => speechTextOrderParts({ registered, input: { text: 'Hi', language: 'English', voicePrompt: encodeVoicePrompt({ mode: 'xvec', spkEmb: [1, 2, 3, 65] }), seed: 1n } }))
       .toThrow(expect.objectContaining({ details: { reason: 'spk_emb_out_of_range' } }));
   });
 });

@@ -1,7 +1,8 @@
 import { TrueOpenError } from '../errors/errors';
 import { diffusionGenerationParams } from '../order/task-order-input';
 import type { GenerationParamsV1 } from '../order/task-order';
-import { IMGVID_TASK_TYPE, imgvidSpecForWorkUnits } from './assemble';
+import { imgvidSpecForWorkUnits } from './assemble';
+import { TASK_TYPE } from '../order/task-order';
 import type { ImgvidRegisteredModel, ImgvidTaskType } from './assemble';
 import { imgvidOrderInputJson } from './order-input';
 import type { ImgvidOrderInput } from './order-input';
@@ -95,5 +96,5 @@ export function imgvidOrderParts(p: {
 
 /** The task type an image/video spec is ordered with: IMAGE_GENERATION without frames, VIDEO_GENERATION with. */
 export function imgvidTaskTypeOf(spec: ImgvidSpec): ImgvidTaskType {
-  return spec.frames === null ? IMGVID_TASK_TYPE.IMAGE_GENERATION : IMGVID_TASK_TYPE.VIDEO_GENERATION;
+  return spec.frames === null ? TASK_TYPE.IMAGE_GENERATION : TASK_TYPE.VIDEO_GENERATION;
 }

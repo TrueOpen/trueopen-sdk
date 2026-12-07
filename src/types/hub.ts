@@ -117,6 +117,7 @@ export interface ProfileInfo {
   readonly runtimeClass: string;
   readonly resourceTier: bigint;
   readonly requiredTopK: bigint;
+  /** Task type names without the enum prefix: TEXT_GENERATION, CHAT, IMAGE_GENERATION, VIDEO_GENERATION. */
   readonly taskTypes: readonly string[];
   readonly generationType: string;
   /**
@@ -344,8 +345,7 @@ export interface CandidatePoolSnapshotMember {
   readonly candidateWeight: bigint;
   /**
    * Whether the view carries the member's frozen weight_inputs. An in-pool member without them is
-   * an invalid snapshot (PHASE1_CONTRACT). HubReader always sets it; left undefined, it is not
-   * checked.
+   * an invalid snapshot (PHASE1_CONTRACT), which the dispatch draw check refuses.
    */
-  readonly weightInputsPresent?: boolean;
+  readonly weightInputsPresent: boolean;
 }

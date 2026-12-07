@@ -326,7 +326,7 @@ describe('verifyDispatchDraw', () => {
 
   it('requires the target to be in the ticket snapshot, with its slot and a weight, in the order epoch', async () => {
     const refused = { code: 'DATA_OUTPUT_DISPATCH_TARGET_NOT_IN_POOL' };
-    const member = { inPool: true, slot: TARGET.slot, slotVersion: TARGET.slotVersion, candidateWeight: 7n };
+    const member = { inPool: true, slot: TARGET.slot, slotVersion: TARGET.slotVersion, candidateWeight: 7n, weightInputsPresent: true };
     const cases: [string, (c: DrawChain) => void, RegExp][] = [
       ['not in the pool', (c) => c.members.delete(MEMBER_KEY), /is not in snapshot/],
       ['in_pool false', (c) => c.members.set(MEMBER_KEY, { ...member, inPool: false }), /is not in snapshot/],

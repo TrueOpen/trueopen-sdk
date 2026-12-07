@@ -29,3 +29,12 @@ export { parseImgvidOrderInput, imgvidOrderInputJson } from './order-input';
 export type { ImgvidOrderInput, ImgvidOrderInputRejection } from './order-input';
 export { imgvidOrderParts, imgvidTaskTypeOf } from './order';
 export type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './order';
+export {
+  IMGVID_REF_INPUT_FORM,
+  imgvidOrderInputFormFromJson,
+  imgvidBase64,
+  imgvidBase64Decode,
+  checkImgvidReferencePng,
+} from './reference';
+export type { ImgvidOrderInputForm } from './reference';
+export { imgvidRefOrderInputJson } from './order-input';

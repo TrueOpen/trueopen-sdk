@@ -1,4 +1,6 @@
 import { TrueOpenError } from '../errors/errors';
+import { imgvidLoraFormFromJson } from './lora';
+import type { ImgvidLoraForm } from './lora';
 
 /**
  * Reference images in image orders (wire docs/ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1.md). A registry
@@ -18,6 +20,8 @@ export interface ImgvidOrderInputForm {
   /** 'empty': the negative prompt must be "" (no negative branch). */
   readonly negativePrompt: 'empty' | 'any';
   readonly reference: { readonly format: 'png-rgb8'; readonly width: number; readonly height: number; readonly maxBytes: number };
+  /** The LoRA block (wire ANCHOR_DIFFUSION_LORA_V1): the input has a sixth member `loras`. */
+  readonly lora?: ImgvidLoraForm;
 }
 
 const bad = (why: string): TrueOpenError =>
@@ -40,12 +44,14 @@ export function imgvidOrderInputFormFromJson(raw: unknown, where: string): Imgvi
   if (typeof r !== 'object' || r === null || r['format'] !== 'png-rgb8' || !posInt(r['width']) || !posInt(r['height']) || !posInt(r['max_bytes'])) {
     throw bad(`${where}.order_input.reference is malformed`);
   }
+  const lora = imgvidLoraFormFromJson(o['lora'], `${where}.order_input`);
   return {
     form: IMGVID_REF_INPUT_FORM,
     guidanceMilliMin: gmin,
     guidanceMilliMax: gmax,
     negativePrompt: neg,
     reference: { format: 'png-rgb8', width: r['width'] as number, height: r['height'] as number, maxBytes: r['max_bytes'] as number },
+    ...(lora !== undefined ? { lora } : {}),
   };
 }
 

@@ -44,6 +44,7 @@ import type { ManifestSource } from './manifest/manifest-source';
 import { toolCallIdFormatOf, isDiffusionManifest, RUNTIME_CLASS_DIFFUSION, type ToolCallIdFormat } from './manifest/model-manifest';
 import { imgvidOrderParts, imgvidTaskTypeOf } from './imgvid/order';
 import type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './imgvid/order';
+import type { ImgvidLora } from './imgvid/lora';
 import { randomImgvidSeed } from './imgvid/assemble';
 import { isTLSPubkeyMismatch } from './transport/nexus-tls';
 import type { DescriptorDocFetch } from './hub/builder-discovery';
@@ -4882,6 +4883,14 @@ export class TrueOpenClient {
      * with an order_input block.
      */
     readonly referenceImages?: readonly Uint8Array[];
+    /**
+     * LoRAs (wire ANCHOR_DIFFUSION_LORA_V1), in application order (kept as given, never sorted):
+     * the SHA-256 of each canonical file (as the platform API's LoRA upload returns it; the file
+     * must be in the Task Builders' LoRA store, checked against this profile's registration) and its
+     * strength x 1000 in the entry's range. Exactly the number the spec of `workUnits` takes; only
+     * for an entry whose order_input has a lora block.
+     */
+    readonly loras?: readonly ImgvidLora[];
     /** The price per million work units to quote; defaults to the profile's reference price (initial_output_price). */
     readonly priceBid?: bigint;
   }): Promise<ImgvidOrderParts & { readonly registration: ImgvidRegistration; readonly quote: ImgvidQuote }> {
@@ -4906,12 +4915,18 @@ export class TrueOpenClient {
         prompt: p.prompt, negativePrompt: p.negativePrompt ?? '', seed: p.seed ?? randomImgvidSeed(),
         guidanceMilli: p.guidanceMilli ?? registration.registered.model.orderInput?.guidanceMilliMin ?? Number.NaN,
         ...(p.referenceImages !== undefined ? { referenceImages: p.referenceImages } : {}),
+        ...(p.loras !== undefined ? { loras: p.loras } : {}),
       },
     });
     if (registration.registered.model.orderInput !== undefined && (p.referenceImages?.length ?? 0) !== (spec.references ?? 0)) {
       throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
         `the spec with work units ${w} takes ${spec.references ?? 0} reference images, got ${p.referenceImages?.length ?? 0}`,
         { details: { errors: ['reference_count'] } });
+    }
+    if (registration.registered.model.orderInput?.lora !== undefined && (p.loras?.length ?? 0) !== (spec.loras ?? 0)) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
+        `the spec with work units ${w} takes ${spec.loras ?? 0} LoRAs, got ${p.loras?.length ?? 0}`,
+        { details: { errors: ['lora_count'] } });
     }
     // The profile's pricing, from the verified manifest (its projection matched the chain).
     const pricing = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };

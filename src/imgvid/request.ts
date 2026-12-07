@@ -1,6 +1,8 @@
 import { TrueOpenError } from '../errors/errors';
 import { checkImgvidReferencePng, imgvidBase64Decode, imgvidOrderInputFormFromJson } from './reference';
 import type { ImgvidOrderInputForm } from './reference';
+import { imgvidLorasWellTyped } from './lora';
+import type { ImgvidLora } from './lora';
 
 /**
  * Image/video generation requests (TrueOpen/imgvid-check): the request parameters and the checks
@@ -24,6 +26,8 @@ export interface ImgvidSpec {
   readonly workUnits?: number;
   /** How many reference images an order for this spec takes (`references`); absent means 0. */
   readonly references?: number;
+  /** How many LoRAs an order for this spec takes (`loras`, wire ANCHOR_DIFFUSION_LORA_V1); absent means 0. */
+  readonly loras?: number;
 }
 
 /** A model of the registration, as far as a client needs it. */
@@ -62,6 +66,8 @@ export interface ImgvidRequest {
   readonly guidance: number;
   /** Base64 PNG reference images, for an entry with an order_input block ([] for text to image). */
   readonly referenceImages?: readonly string[];
+  /** The order's LoRAs in application order, for an entry with an order_input.lora block. */
+  readonly loras?: readonly ImgvidLora[];
 }
 
 const SEED_LIMIT = 1n << 63n;
@@ -118,11 +124,13 @@ export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
         batchCap: int(s, 'batch_cap', where),
         ...(typeof w === 'number' ? { workUnits: w } : {}),
         ...(s['references'] === undefined || s['references'] === null ? {} : { references: int(s, 'references', where) }),
+        ...(s['loras'] === undefined || s['loras'] === null ? {} : { loras: int(s, 'loras', where) }),
       };
     });
     const modelId = ids[name];
     const orderInput = imgvidOrderInputFormFromJson(m['order_input'], `models.${name}`);
     if (orderInput === undefined && specs.some((sp) => (sp.references ?? 0) > 0)) throw malformed(`models.${name} has references without order_input`);
+    if (orderInput?.lora === undefined && specs.some((sp) => (sp.loras ?? 0) > 0)) throw malformed(`models.${name} has loras without order_input.lora`);
     models[name] = {
       kind,
       callsPerStep: int(m, 'calls_per_step', `models.${name}`),
@@ -134,13 +142,14 @@ export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
   return { envClassId, models };
 }
 
-/** The registered spec the request's size, frames and steps match, if any. */
-export function findImgvidSpec(reg: ImgvidRegistry, req: Pick<ImgvidRequest, 'model' | 'width' | 'height' | 'frames' | 'steps' | 'referenceImages'>): ImgvidSpec | undefined {
+/** The registered spec the request's size, frames, steps, reference count and LoRA count match, if any. */
+export function findImgvidSpec(reg: ImgvidRegistry, req: Pick<ImgvidRequest, 'model' | 'width' | 'height' | 'frames' | 'steps' | 'referenceImages' | 'loras'>): ImgvidSpec | undefined {
   const m = reg.models[req.model];
   if (m === undefined) return undefined;
   const refs = req.referenceImages?.length ?? 0;
+  const loras = Array.isArray(req.loras) ? req.loras.length : 0;
   return m.specs.find((s) => s.width === req.width && s.height === req.height && s.frames === (req.frames ?? null) && s.steps === req.steps &&
-    (s.references ?? 0) === refs);
+    (s.references ?? 0) === refs && (s.loras ?? 0) === loras);
 }
 
 /** Whether a string is well-formed UTF-16 (no lone surrogate), so its UTF-8 bytes are defined. */
@@ -173,7 +182,8 @@ export function checkImgvidRequest(reg: ImgvidRegistry, req: ImgvidRequest): str
   const dimsOk = isInt(req.width) && isInt(req.height) && isInt(req.steps) && (req.frames === null || req.frames === undefined || isInt(req.frames));
   const form = reg.models[req.model]!.orderInput;
   if (!dimsOk || findImgvidSpec(reg, req) === undefined) {
-    errs.push(form === undefined ? 'size/frames/steps not registered' : 'size/frames/steps/reference count not registered');
+    errs.push(form === undefined ? 'size/frames/steps not registered'
+      : form.lora === undefined ? 'size/frames/steps/reference count not registered' : 'size/frames/steps/reference count/LoRA count not registered');
   }
   const g = req.guidance;
   if (form === undefined) {
@@ -192,12 +202,31 @@ export function checkImgvidRequest(reg: ImgvidRegistry, req: ImgvidRequest): str
       if (why !== undefined) errs.push(`reference_images[${i}]: ${why}`);
     });
   }
+  errs.push(...loraErrors(form, req.loras));
   if (typeof req.seed !== 'bigint' || req.seed < 0n || req.seed >= SEED_LIMIT) errs.push('seed must be an integer in [0, 2^63)');
   if (typeof req.prompt !== 'string' || req.prompt === '') errs.push('prompt must be a non-empty string');
   if (req.negativePrompt !== null && typeof req.negativePrompt !== 'string') errs.push('negative_prompt must be a string or null');
   const ridLength = typeof req.requestId === 'string' ? [...req.requestId].length : 0;
   if (typeof req.requestId !== 'string' || ridLength < 1 || ridLength > 128) errs.push('request_id must be a string of 1..128 characters');
   else if (!isWellFormedUtf16(req.requestId)) errs.push('request_id must be well-formed Unicode (no lone surrogate)');
+  return errs;
+}
+
+/** The request's `loras` against the entry's lora block, as the reference's `lora_errors` (empty: fine). */
+function loraErrors(form: ImgvidOrderInputForm | undefined, loras: unknown): string[] {
+  const lb = form?.lora;
+  if (lb === undefined) return loras === undefined || (Array.isArray(loras) && loras.length === 0) ? [] : ['loras: this entry takes no LoRA'];
+  if (loras === undefined) return [];
+  if (!imgvidLorasWellTyped(loras)) return ['loras must be a list of {sha256, scale_milli}'];
+  const errs: string[] = [];
+  // every rule over the whole list, as the reference reports them
+  const checks: [boolean, string][] = [
+    [!loras.every((x) => /^[0-9a-f]{64}$/.test(x.sha256)), 'loras: sha256 must be 64 lowercase hex'],
+    [!loras.every((x) => x.scaleMilli >= lb.scaleMilliMin && x.scaleMilli <= lb.scaleMilliMax), `loras: scale_milli must be in [${lb.scaleMilliMin}, ${lb.scaleMilliMax}]`],
+    [new Set(loras.map((x) => x.sha256)).size !== loras.length, 'loras: the same file twice'],
+    [loras.length > lb.maxLoras, `loras: at most ${lb.maxLoras}`],
+  ];
+  for (const [broken, why] of checks) if (broken) errs.push(why);
   return errs;
 }
 

@@ -167,11 +167,18 @@ export function assembleImgvidRequest(p: {
     frames: spec.frames,
     guidance: p.input.guidanceMilli / 1000,
     ...(form !== undefined ? { referenceImages: (p.input.referenceImages ?? []).map(imgvidBase64) } : {}),
+    ...(form?.lora !== undefined ? { loras: (p.input.loras ?? []).map((x) => ({ sha256: x.sha256, scaleMilli: x.scaleMilli })) } : {}),
   };
   if (form !== undefined && (spec.references ?? 0) !== request.referenceImages!.length) {
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
       `image/video request: reference_count: the spec with work units ${p.workUnits} takes ${spec.references ?? 0} reference images`,
       { details: { errors: ['reference_count'] } });
+  }
+  // wire ANCHOR_DIFFUSION_LORA_V1 section 4: after the reference count, the LoRA count must be the spec's
+  if (form?.lora !== undefined && (spec.loras ?? 0) !== request.loras!.length) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
+      `image/video request: lora_count: the spec with work units ${p.workUnits} takes ${spec.loras ?? 0} LoRAs`,
+      { details: { errors: ['lora_count'] } });
   }
   const errors = checkImgvidRequest(model.registry, request);
   if (errors.length > 0) {
@@ -193,6 +200,9 @@ export function imgvidRequestJson(req: ImgvidRequest): string {
     // Shortest round trip, as in Python; no exponent form for guidance in (1, 20].
     ['guidance', Number.isInteger(g) ? `${g}.0` : JSON.stringify(g)],
     ['height', String(req.height)],
+    ...(req.loras !== undefined
+      ? [['loras', `[${req.loras.map((x) => `{"scale_milli":${x.scaleMilli},"sha256":${JSON.stringify(x.sha256)}}`).join(',')}]`] as [string, string]]
+      : []),
     ['model', JSON.stringify(req.model)],
     ['negative_prompt', JSON.stringify(req.negativePrompt)],
     ['prompt', JSON.stringify(req.prompt)],
@@ -202,7 +212,7 @@ export function imgvidRequestJson(req: ImgvidRequest): string {
     ['width', String(req.width)],
   ];
   if (req.referenceImages !== undefined) {
-    fields.splice(6, 0, ['reference_images', `[${req.referenceImages.map((r) => JSON.stringify(r)).join(',')}]`]);
+    fields.splice(fields.findIndex(([k]) => k === 'request_id'), 0, ['reference_images', `[${req.referenceImages.map((r) => JSON.stringify(r)).join(',')}]`]);
   }
   return `{${fields.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join(',')}}`;
 }

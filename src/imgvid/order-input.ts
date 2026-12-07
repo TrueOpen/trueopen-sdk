@@ -274,8 +274,9 @@ export function imgvidOrderInputJson(input: ImgvidOrderInput, form?: ImgvidOrder
 /**
  * The five-member input of an entry with an order_input block (wire ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1
  * section 2): compact JSON, members in sorted order, references as standard base64. Throws
- * SDK_LOCAL_IMGVID_INPUT_INVALID (`details.reason`) for an input a reader would refuse. The PNG rules
- * that need decompression are left to the dispatch Builder.
+ * SDK_LOCAL_IMGVID_INPUT_INVALID (`details.reason`) for an input a reader would refuse, including
+ * every PNG rule the dispatch Builder applies (the image data is inflated and its rows checked), and
+ * any reference with a chunk other than IHDR, IDAT and IEND (checkImgvidReferencePng).
  */
 export function imgvidRefOrderInputJson(input: ImgvidOrderInput, form: ImgvidOrderInputForm): string {
   const fail = (reason: ImgvidOrderInputRejection, detail = ''): never => {

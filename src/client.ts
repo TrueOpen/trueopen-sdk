@@ -5020,8 +5020,9 @@ export class TrueOpenClient {
     readonly guidanceMilli?: number;
     /**
      * PNG files of the reference images (wire ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1): exactly the
-     * number the spec of `workUnits` takes, each 8-bit RGB of the registered size. Only for an entry
-     * with an order_input block.
+     * number the spec of `workUnits` takes, each 8-bit RGB of the registered size with only the
+     * IHDR, IDAT and IEND chunks (convert and strip ancillary chunks first). Only for an entry with
+     * an order_input block.
      */
     readonly referenceImages?: readonly Uint8Array[];
     /** The price per million work units to quote; defaults to the profile's reference price (initial_output_price). */

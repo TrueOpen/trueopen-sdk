@@ -87,6 +87,9 @@ export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
     if (typeof raw !== 'object' || raw === null) throw malformed(`models.${name} is not an object`);
     const m = raw as Record<string, unknown>;
     const kind = m['kind'];
+    // A speech entry (wire docs/ANCHOR_SPEECH_GENERATION_V1.md) has no size specs; it is read by
+    // speechModelForRegistration and is not an image/video model.
+    if (kind === 'speech') continue;
     if (kind !== 'image' && kind !== 'video') throw malformed(`models.${name}.kind is not image or video`);
     const specsRaw = m['specs'];
     if (!Array.isArray(specsRaw) || specsRaw.length === 0) throw malformed(`models.${name}.specs is not a non-empty list`);

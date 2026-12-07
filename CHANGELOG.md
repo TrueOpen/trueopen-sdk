@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Added: speech generation orders (wire `docs/ANCHOR_SPEECH_GENERATION_V1.md`)
+
+- **Added:** `TASK_TYPE.SPEECH_GENERATION` (8) and the reserved `TASK_TYPE.AUDIO_GENERATION` (9).
+- **Added:** `client.speechRegistration` and `client.prepareSpeechOrder` (phonemes, voice, optional
+  seed; W is that of the smallest open input length tier that fits, in Unicode code points), with
+  `speechOrderParts`, `parseSpeechOrderInput`, `speechOrderInputJson`, `speechRequestFor`,
+  `assembleSpeechRequest`, `speechRequestJson`, `speechModelForRegistration`,
+  `speechSpecForPhonemes`, `speechUnits`, the canonical WAV check (`speechWavSampleFrames`,
+  `speechWavHeader`) and the `AUD1` file leaf check (`speechFileLeafHash`, `speechLeafCount`,
+  `checkSpeechDeliveredFile`, `verifySpeechDeliveredFile`), and
+  `ManifestSource.fetchSpeechRegistry`. See reference §8.11.
+- **Changed:** `client.fetchGeneratedFile` accepts task type `SPEECH_GENERATION` and media type
+  `audio/wav` (the file must start with a RIFF/WAVE header). No input token count is signed for a
+  speech order.
+- **Changed:** `imgvidRegistryFromJson` no longer refuses a registry that holds a `kind: "speech"`
+  entry: it leaves that entry out of its image/video models.
+- wire is pinned to the candidate commit `12ca85c` of the speech generation contract (not yet on
+  wire `main`); re-pin to the merge commit before this is merged.
+
 ### Added: shielded pool client (wire #72)
 
 - **Added:** client side of `shield.v1` and `nexus.v1.ShieldRelayService`: circomlib Poseidon

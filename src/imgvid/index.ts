@@ -29,3 +29,34 @@ export { parseImgvidOrderInput, imgvidOrderInputJson } from './order-input';
 export type { ImgvidOrderInput, ImgvidOrderInputRejection } from './order-input';
 export { imgvidOrderParts, imgvidTaskTypeOf } from './order';
 export type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './order';
+export {
+  SPEECH_TASK_TYPE,
+  speechUnits,
+  speechModelFromEntry,
+  speechModelForRegistration,
+  parseSpeechOrderInput,
+  speechOrderInputJson,
+  speechInputRefusal,
+  speechSpecForPhonemes,
+  speechRequestFor,
+  assembleSpeechRequest,
+  speechRequestJson,
+  speechOrderParts,
+  speechWavHeader,
+  speechWavSampleFrames,
+  speechFileLeafHash,
+  speechLeafCount,
+  checkSpeechDeliveredFile,
+  verifySpeechDeliveredFile,
+} from './speech';
+export type {
+  SpeechSpec,
+  SpeechModel,
+  SpeechRegisteredModel,
+  SpeechOrderInput,
+  SpeechOrderInputRejection,
+  SpeechRequestRefusal,
+  SpeechRequest,
+  SpeechOrderParts,
+  SpeechRegistration,
+} from './speech';

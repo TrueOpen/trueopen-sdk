@@ -1647,6 +1647,52 @@ An image/video profile has runtime class `DIFFUSION_STEP_SAMPLE_V1`
   `DATA_OUTPUT_ALL_BUILDERS_FAILED` (retriable). There are no chunk_lengths, no Fin and no output
   frames, so `fetchTaskOutput` and `streamOutput` do not apply to such a task.
 
+
+### 8.11 Speech orders (wire `docs/ANCHOR_SPEECH_GENERATION_V1.md`)
+
+```ts
+client.speechRegistration(modelId, profileVersion): Promise<SpeechRegistration>   // manifest, speech entry, open tiers
+client.prepareSpeechOrder({ modelId, profileVersion, phonemes, voice, seed?, workUnits?, priceBid? })
+  : Promise<SpeechOrderParts & { registration, quote }>                            // { taskType: 8, payload, generationParams, inputMediaType, spec, units, input }
+client.fetchGeneratedFile({ sessionId, taskId, taskType: TASK_TYPE.SPEECH_GENERATION, ... })   // mediaType 'audio/wav'
+speechOrderParts({ registered, input, workUnits? }): SpeechOrderParts             // the same without the client
+parseSpeechOrderInput(bytes), speechOrderInputJson(input)                         // §3
+speechRequestFor({ registryJson, registrationHash, taskType, workUnits, taskId, input }), assembleSpeechRequest(...), speechRequestJson(req)   // §4
+speechModelForRegistration(registryJson, registrationHash), speechSpecForPhonemes(model, phonemes), speechUnits(phonemes)
+speechWavSampleFrames(file, channels, sampleRate), speechWavHeader(...), speechFileLeafHash(requestId, fileSha256),
+speechLeafCount(sampleFrames, chunkSamples), checkSpeechDeliveredFile({ model, requestId, root, file, path }), verifySpeechDeliveredFile(...)   // §5
+ManifestSource.fetchSpeechRegistry(manifest): Promise<SpeechRegistryFetchResult>
+TASK_TYPE.SPEECH_GENERATION (8), SPEECH_TASK_TYPE; TASK_TYPE.AUDIO_GENERATION (9) is reserved
+```
+
+A text-to-speech profile is a diffusion-class profile (`DIFFUSION_STEP_SAMPLE_V1`, the same
+manifest kind, order shape, receipt and whole-file delivery as §8.10) whose registry entry has
+`kind: "speech"`. What differs:
+
+- **Registry entry** (§2). `speech`: `input` (`phonemes`), `sample_rate`, `channels`,
+  `chunk_samples`, `voices`, `alphabet`; `specs[]` are input length tiers (`max_units`, `batch_cap`,
+  `work_units` when open). `imgvidRegistryFromJson` leaves a speech entry out of its models, so a
+  registry that holds both kinds serves both; `imgvidModelForRegistration` refuses a speech entry
+  and `speechModelForRegistration` an image/video one.
+- **Input** (§3). One JSON object with exactly `phonemes`, `voice` and `seed` (a decimal string in
+  [0, 2^63)). The signed input is the phonemes: text is converted before signing, by the
+  application. `parseSpeechOrderInput` returns the first rule broken, in the contract's order
+  (`invalid_utf8`, `not_json`, `not_object`, `duplicate_key`, `unknown_key`, `missing_key`,
+  `wrong_type`, `phonemes_empty`, `voice_empty`, `seed_format`, `seed_range`).
+- **Tier and request** (§4). The length of an input is its number of Unicode code points
+  (`speechUnits`; a code point outside the Basic Multilingual Plane counts one, not two). An order
+  names the smallest open tier that fits (`speechSpecForPhonemes`); `prepareSpeechOrder` picks it
+  and sets max_output_tokens to its W. `speechRequestFor` returns the checker request or the first
+  refusal: `work_units_not_registered`, `spec_does_not_match_task_type`, `voice_not_registered`,
+  `phoneme_not_in_alphabet`, `length_not_in_spec`. The throwing forms raise
+  `SDK_LOCAL_SPEECH_REQUEST_INVALID` with `details.reason` (`SDK_LOCAL_SPEECH_INPUT_INVALID` for an
+  input rule).
+- **Delivered file** (§5). A canonical 16-bit PCM WAV, media type `audio/wav`.
+  `fetchGeneratedFile` checks its SHA-256 against the accepted receipt as for a PNG or MP4, and that
+  it starts with a RIFF/WAVE header. `checkSpeechDeliveredFile` is the Task Builder's check: the
+  exact 44-byte header for the entry's channels and sample rate, and the `AUD1` file leaf's audit
+  path in a tree of `ceil(frames / chunk_samples) + 2` leaves.
+
 ## 9. Chain access
 
 ### 9.1 Types

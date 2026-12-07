@@ -18,6 +18,7 @@ export interface CliOptions {
   gas?: string;
   keyFile?: string;
   stateDir?: string;
+  allowPrivateManifestHosts?: boolean;
   json?: boolean;
   verbose?: boolean;
 }
@@ -55,6 +56,12 @@ export interface CliConfig {
    * idempotency key), so a retried command resends that order instead of placing another.
    */
   readonly stateDir: string;
+  /**
+   * `--allow-private-manifest-hosts` / TRUEOPEN_ALLOW_PRIVATE_MANIFEST_HOSTS=1: let the manifest
+   * and registry downloader connect to non-public addresses (a proxy with fake-IP DNS, a private
+   * mirror). The bytes are still checked against the hashes on chain.
+   */
+  readonly allowPrivateManifestHosts: boolean;
   readonly json: boolean;
   readonly verbose: boolean;
   requireRest(): string;
@@ -105,7 +112,9 @@ export function resolveConfig(o: CliOptions, env: NodeJS.ProcessEnv): CliConfig 
   const gasPrice = pick(o.gasPrice, env['TRUEOPEN_GAS_PRICE']);
   const gas = pick(o.gas, env['TRUEOPEN_GAS']) ?? '300000';
   const stateDir = pick(o.stateDir, env['TRUEOPEN_STATE_DIR']) ?? join(homedir(), '.trueopen');
+  const allowPrivateManifestHosts = o.allowPrivateManifestHosts === true || env['TRUEOPEN_ALLOW_PRIVATE_MANIFEST_HOSTS'] === '1';
   return {
+    allowPrivateManifestHosts,
     ...(restUrl !== undefined ? { restUrl } : {}),
     ...(rpcUrl !== undefined ? { rpcUrl } : {}),
     ...(nexusUrl !== undefined ? { nexusUrl } : {}),

@@ -29,6 +29,8 @@ Node >= 18 (uses global `fetch`). All configuration is via environment variables
 | `TRUEOPEN_PROMPT` / `TRUEOPEN_TOOL_DIR` / `TRUEOPEN_MAX_TURNS` | the user message, the directory `list_files` may list (default: the current directory) and the turn limit (default 3) (tool-call; stream-output reads `TRUEOPEN_PROMPT` too) | - |
 | `TRUEOPEN_MAX_OUTPUT_TOKENS` / `TRUEOPEN_PRICE_BID` / `TRUEOPEN_MAX_FEE` | per-turn output budget (default 512) and amounts (defaults `4000000` / `4000`); a thinking model may need a larger budget, and `max_fee` must cover it (tool-call) | `2048` / - / `10000` |
 | `TRUEOPEN_INITIAL_BUILDER` / `TRUEOPEN_INITIAL_DEPOSIT` | Builder operator address the new Session is bound to, and its prefunded balance in atomic units (create-session) | `trueopen1...` / `1000000` |
+| `TRUEOPEN_WORK_UNITS` / `TRUEOPEN_GUIDANCE_MILLI` / `TRUEOPEN_NEGATIVE_PROMPT` / `TRUEOPEN_SEED` / `TRUEOPEN_QUOTE_ONLY` | the spec by its work units W, guidance × 1000 (default 4500), the negative prompt, a fixed seed, and `1` to only print the quote (imgvid-order) | `260` / `4500` / - / - / `1` |
+| `TRUEOPEN_ALLOW_PRIVATE_MANIFEST_HOSTS` | `1` lets the manifest and registry downloader connect to non-public addresses (a proxy with fake-IP DNS); the bytes are still hash-checked | `1` |
 
 Nothing chain-specific is hard-coded: the fee denom (`business_denom`, used for the order signature
 and for tx fees) is read from `params.phase0` on chain. The EIP-712 domain chainId is not a chain
@@ -51,6 +53,7 @@ TRUEOPEN_MODEL_ID=<0x+64hex> node examples/open-task.mjs   # 2. place an order; 
 node examples/fetch-output.mjs    # 3. wait for the receipt, fetch and verify the output
 TRUEOPEN_MODEL_ID=<0x+64hex> node examples/tool-call.mjs   # a multi-turn tool call, one order per turn
 TRUEOPEN_MODEL_ID=<0x+64hex> node examples/stream-output.mjs   # stream before the record; prints time to first chunk
+TRUEOPEN_MODEL_ID=<0x+64hex> TRUEOPEN_WORK_UNITS=260 TRUEOPEN_PROMPT="a red fox" node examples/imgvid-order.mjs   # an image/video order
 ```
 
 ### read.mjs -- read-only, costs nothing
@@ -102,6 +105,21 @@ chunk, the first confirmed chunk and the fin.
 
 ```bash
 TRUEOPEN_MODEL_ID=<0x+64hex> TRUEOPEN_PROMPT="Say hello" node examples/stream-output.mjs
+```
+
+### imgvid-order.mjs -- an image or video order
+Reads and verifies the profile's diffusion manifest and step checker registry
+(`imgvidRegistration`), prints the open specs, and builds the order for the spec with
+`TRUEOPEN_WORK_UNITS` work units (`prepareImgvidOrder`): the four-field input with a random seed,
+`max_output_tokens` = W, the price at the profile's reference price, `max_fee` at the quote's
+`requiredMaxFee`. It prints the quote (and stops there with `TRUEOPEN_QUOTE_ONLY=1`), places the
+order, waits for the receipt, then fetches the delivered PNG / MP4 from the Builders with
+`fetchGeneratedFile`, which checks its SHA-256 against the receipt, and writes it to the current
+directory.
+
+```bash
+TRUEOPEN_MODEL_ID=<0x+64hex> TRUEOPEN_WORK_UNITS=260 TRUEOPEN_PROMPT="a red fox in snow" \
+  TRUEOPEN_SESSION_ID=<session id> node examples/imgvid-order.mjs
 ```
 
 ## Notes

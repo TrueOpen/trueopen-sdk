@@ -181,6 +181,131 @@ export async function cmdOrderSubmit(
   }
 }
 
+/** Arguments of `order submit-imgvid` (commander camelCase). */
+export interface OrderSubmitImgvidArgs {
+  model: string;
+  profileVersion?: string;
+  workUnits: string;
+  prompt?: string;
+  promptFile?: string;
+  negativePrompt?: string;
+  seed?: string;
+  guidanceMilli: string;
+  priceBid?: string;
+  maxFee?: string;
+  txFeeReserve?: string;
+  expireBlocks?: string;
+  latencyClass?: string;
+  inputBucket?: string;
+  outputBudgetBucket?: string;
+  session?: string;
+  seq?: string;
+  idempotencyKey?: string;
+  quoteOnly?: boolean;
+}
+
+function argError(message: string): TrueOpenError {
+  return new TrueOpenError('SDK_LOCAL', 'CLI_ARGUMENT_INVALID', message);
+}
+
+/** A non-negative integer argument (a decimal string). */
+function argUint(name: string, value: string): bigint {
+  if (!/^[0-9]+$/.test(value)) throw argError(`--${name} must be a non-negative integer, got ${JSON.stringify(value)}`);
+  return BigInt(value);
+}
+
+/**
+ * `order submit-imgvid`: one image/video order from the chain's facts. The profile's manifest and
+ * step checker registry are read and verified, the spec is the one whose work units are
+ * `--work-units`, the input is the four-field JSON of wire#69 §4.2 (the seed drawn at random
+ * unless `--seed` is given), and the price defaults to the profile's reference price with
+ * `max_fee` at the quote's `requiredMaxFee` (plus `--tx-fee-reserve`). The quote is printed with
+ * the result; `--quote-only` prints the open specs and the quote and signs nothing.
+ *
+ * A retry of the same order after a lost response must repeat the seed (printed in the result) or
+ * pass the same `--idempotency-key`: a fresh seed is a different order.
+ */
+export async function cmdOrderSubmitImgvid(cfg: CliConfig, mnemonic: string, a: OrderSubmitImgvidArgs): Promise<unknown> {
+  const quoteOnly = a.quoteOnly === true;
+  const profileVersion = argUint('profile-version', a.profileVersion ?? '1');
+  const workUnits = argUint('work-units', a.workUnits);
+  const guidanceMilli = Number(argUint('guidance-milli', a.guidanceMilli));
+  if (a.prompt === undefined && a.promptFile === undefined) throw argError('one of --prompt or --prompt-file is required');
+  const prompt = a.prompt ?? readFileSync(a.promptFile!, 'utf8');
+  const seed = a.seed === undefined ? undefined : argUint('seed', a.seed);
+  const priceBid = a.priceBid === undefined ? undefined : argUint('price-bid', a.priceBid);
+  const txFeeReserve = argUint('tx-fee-reserve', a.txFeeReserve ?? '0');
+  const expireBlocks = argUint('expire-blocks', a.expireBlocks ?? '1000');
+  const latencyClass = enumValue('latencyClass', DEADLINE_LATENCY_CLASS, a.latencyClass ?? 'STANDARD');
+  const inputBucket = Number(argUint('input-bucket', a.inputBucket ?? '1'));
+  const outputBudgetBucket = Number(argUint('output-budget-bucket', a.outputBudgetBucket ?? '1'));
+  if (!quoteOnly && a.session === undefined) throw argError('--session is required (or --quote-only to price the order without sending it)');
+
+  const ctx = await buildContext(
+    cfg,
+    quoteOnly ? undefined : mnemonic,
+    quoteOnly ? { manifest: true } : { nexus: true, key: true, deterministic: true, manifest: true, openTaskStore: fileOpenTaskStore(openTaskStateDir(cfg)) },
+  );
+  try {
+    const parts = await ctx.client.prepareImgvidOrder({
+      modelId: a.model,
+      profileVersion,
+      workUnits,
+      prompt,
+      ...(a.negativePrompt !== undefined ? { negativePrompt: a.negativePrompt } : {}),
+      ...(seed !== undefined ? { seed } : {}),
+      guidanceMilli,
+      ...(priceBid !== undefined ? { priceBid } : {}),
+    });
+    const maxFee = a.maxFee === undefined ? parts.quote.requiredMaxFee + txFeeReserve : argUint('max-fee', a.maxFee);
+    const imgvid = {
+      model: a.model,
+      profileVersion,
+      entry: parts.registration.registered.name,
+      taskType: parts.taskType,
+      spec: parts.spec,
+      openSpecs: parts.registration.openSpecs,
+      input: { ...parts.input, seed: parts.input.seed.toString() },
+      quote: parts.quote,
+      maxFee,
+    };
+    if (quoteOnly) return imgvid;
+
+    const session = a.session!;
+    const seq = a.seq === undefined ? undefined : argUint('seq', a.seq);
+    const idempotencyKey = a.idempotencyKey ?? `${session}:${seq !== undefined ? seq.toString() : hash32Text(sha256(parts.payload))}`;
+    const height = await ctx.hub.getLatestHeight();
+    const order: TaskOrderIntent = {
+      modelId: a.model,
+      profileVersion: Number(profileVersion),
+      taskType: parts.taskType,
+      payload: parts.payload,
+      inputBucket,
+      outputBudgetBucket,
+      generationParams: parts.generationParams,
+      amounts: {
+        priceBid: { atomicUnits: parts.quote.priceBid.toString() },
+        maxFee: { atomicUnits: maxFee.toString() },
+        assignmentPriorityFee: { atomicUnits: '0' },
+        txFeeReserve: { atomicUnits: txFeeReserve.toString() },
+      },
+      earliestSubmitHeight: height,
+      orderExpireHeight: height + expireBlocks,
+      latencyClass,
+    };
+    const res = await ctx.client.openTask({
+      sessionId: session,
+      ...(seq !== undefined ? { orderSequence: seq } : {}),
+      order,
+      idempotencyKey,
+      inputMediaType: parts.inputMediaType,
+    });
+    return { ...res, imgvid };
+  } finally {
+    await ctx.dispose();
+  }
+}
+
 export async function cmdOrderCancel(cfg: CliConfig, mnemonic: string, a: { session: string; seq: string }): Promise<unknown> {
   const ctx = await buildContext(cfg, mnemonic, { write: true, key: true });
   try {

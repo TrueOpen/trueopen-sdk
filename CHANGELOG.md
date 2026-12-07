@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Changed: the configuration is checked per feature; one spelling of task types; the draw check always needs the weight inputs
+
+- **Added:** `TrueOpenClientConfig.features` names the features a client will serve
+  (`CLIENT_FEATURES`); the constructor refuses a configuration that cannot
+  (`SDK_LOCAL_CONFIG_INCOMPLETE`, naming every missing reader method or option), instead of the
+  feature failing with an `*_UNCONFIGURED` error when it runs. `client.missingConfigFor(feature)`
+  and `missingClientConfig(cfg, feature)` report the same list.
+- **Breaking:** `ProfileInfo.taskTypes` carries the names without the `TASK_TYPE_` prefix
+  (`CHAT`, not `TASK_TYPE_CHAT`), as `ProfileManifestState.taskTypes` always did.
+- **Breaking:** `IMGVID_TASK_TYPE` is gone; use `TASK_TYPE.IMAGE_GENERATION` / `VIDEO_GENERATION`
+  (`ImgvidTaskType` stays).
+- **Breaking:** `CandidatePoolSnapshotMember.weightInputsPresent` is required; a custom reader
+  must report it, and the dispatch draw check refuses an in-pool target without weight inputs.
+
 ### Added: image/video orders from the CLI and the examples; a switch for the manifest downloader's address policy
 
 - **Added:** `trueopen order submit-imgvid` places an image/video order from the chain's facts

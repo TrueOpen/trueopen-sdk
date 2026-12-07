@@ -200,9 +200,17 @@ describe('node manifest fetcher: address policy', () => {
     await expect(fetcher(`https://[::1]:${port}/ok`, LIMITS)).rejects.toMatchObject({ code: 'MANIFEST_FETCH_REFUSED' });
   });
 
-  it('refuses when any resolved address is non-public', async () => {
+  it('refuses when any resolved address is non-public, naming the address and the switch', async () => {
     const { fetcher } = testFetcher({}, { 'manifest.test': ['127.0.0.1', '10.0.0.1'] });
-    await expect(fetcher(url('/ok'), LIMITS)).rejects.toMatchObject({ code: 'MANIFEST_FETCH_REFUSED' });
+    await expect(fetcher(url('/ok'), LIMITS)).rejects.toMatchObject({ code: 'MANIFEST_FETCH_REFUSED', message: expect.stringMatching(/10\.0\.0\.1.*allowPrivateAddresses/) });
+  });
+
+  it('allowPrivateAddresses connects to a non-public address (a trusted environment); the hash check stays with the caller', async () => {
+    const fetcher = createNodeManifestFetcher({ resolve: resolverFrom({ 'manifest.test': ['127.0.0.1'] }).resolve, ca: CA, allowPrivateAddresses: true });
+    expect(dec.decode(await fetcher(url('/ok'), LIMITS))).toBe('{"ok":true}');
+    // An explicit allowAddress wins over the switch.
+    const { fetcher: strict } = testFetcher({ allowAddress: () => false, allowPrivateAddresses: true });
+    await expect(strict(url('/ok'), LIMITS)).rejects.toMatchObject({ code: 'MANIFEST_FETCH_REFUSED' });
   });
 
   it('DNS rebinding: a second lookup returning a private address is never used', async () => {

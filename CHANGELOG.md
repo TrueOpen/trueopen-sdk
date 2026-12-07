@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added: image/video orders from the CLI and the examples; a switch for the manifest downloader's address policy
+
+- **Added:** `trueopen order submit-imgvid` places an image/video order from the chain's facts
+  (the verified manifest and registry, the spec by `--work-units`, the four-field input with a
+  random or given seed, the price from the profile, `max_fee` from the quote); `--quote-only`
+  prints the open specs and the quote without a key. `trueopen output get-file` fetches the
+  delivered PNG / MP4 (`fetchGeneratedFile`) and writes it to a file. `examples/imgvid-order.mjs`
+  does the same with the client, and the examples' client now carries a manifest source.
+- **Added:** `NodeManifestFetcherOptions.allowPrivateAddresses` lets the Node downloader connect to
+  non-public addresses for a trusted environment (a proxy whose DNS answers fake IPs, a private
+  mirror); the bytes are still hash-checked. The refusal names the address and the switch. The CLI
+  exposes it as `--allow-private-manifest-hosts` / `TRUEOPEN_ALLOW_PRIVATE_MANIFEST_HOSTS=1`, the
+  examples as the same variable.
+
 ### Added: the quote before signing, the receipt's count, the timeout bucket's steps
 
 - **Added:** `client.quoteOrder` and the pure `orderQuote`: the inference charge, the Verifier

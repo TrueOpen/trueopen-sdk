@@ -22,6 +22,14 @@ export interface NodeManifestFetcherOptions {
    * gateway); never for the chain-provided manifest_uri.
    */
   readonly allowAddress?: (ip: string) => boolean;
+  /**
+   * Connect to any resolved address, public or not. For a trusted environment only: a proxy
+   * whose DNS answers with fake private addresses (198.18.0.0/15, 10/8, ...) for every host, or
+   * a private mirror of the registry. The downloaded bytes are still checked against the hash
+   * on chain, so this trades only the SSRF guard, not the content's authenticity. Ignored when
+   * `allowAddress` is given.
+   */
+  readonly allowPrivateAddresses?: boolean;
   /** Allow plain http. Off by default; https is never followed by a redirect to http. */
   readonly allowHttp?: boolean;
   /** Maximum redirects to follow; defaults to 3. */
@@ -72,7 +80,7 @@ const systemResolve: HostResolver = async (hostname) =>
  */
 export function createNodeManifestFetcher(opts: NodeManifestFetcherOptions = {}): ManifestFetcher {
   const resolve = opts.resolve ?? systemResolve;
-  const allowAddress = opts.allowAddress ?? isPublicAddress;
+  const allowAddress = opts.allowAddress ?? (opts.allowPrivateAddresses === true ? () => true : isPublicAddress);
   const maxRedirects = opts.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
   const retries = opts.retries ?? DEFAULT_RETRIES;
   const connectTimeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
@@ -117,7 +125,12 @@ export function createNodeManifestFetcher(opts: NodeManifestFetcherOptions = {})
     const addresses = isIP(host) !== 0 ? [host] : await withDeadline(resolve(host), deadline);
     if (addresses.length === 0) throw new FetchFailure('MANIFEST_FETCH_DNS', `${host} has no addresses`, true);
     const bad = addresses.find((a) => !allowAddress(a));
-    if (bad !== undefined) throw refused(`${host} resolves to a non-public address ${bad}`);
+    if (bad !== undefined) {
+      throw refused(
+        `${host} resolves to the non-public address ${bad}; the manifest downloader connects to public addresses only ` +
+          '(for a trusted environment such as a proxy with fake-IP DNS, set allowPrivateAddresses)',
+      );
+    }
     const pinned = addresses[0]!;
     const family = isIP(pinned);
 

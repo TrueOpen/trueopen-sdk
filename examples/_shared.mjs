@@ -12,6 +12,7 @@ import {
   TrueOpenError,
   TRUEOPEN_HD_PATH,
 } from '../dist/index.js';
+import { createNodeManifestSource } from '../dist/node.js';
 import { Bip39, Slip10, Slip10Curve, EnglishMnemonic, stringToPath } from '@cosmjs/crypto';
 
 /**
@@ -97,6 +98,13 @@ export async function setup(opts = {}) {
   // chainId is the signer's choice (ADR-0033), not a chain param: the SDK defaults it to 1.
   const businessDenom = await hub.getBusinessDenom();
   const signatureChainId = env('TRUEOPEN_SIGNATURE_CHAIN_ID', '1');
+  // Verified manifests (and, for an image/video profile, the step checker registry): the Node
+  // downloader with its address policy. TRUEOPEN_ALLOW_PRIVATE_MANIFEST_HOSTS=1 relaxes the policy
+  // for a proxy with fake-IP DNS; the bytes are still checked against the hashes on chain.
+  const manifestSource = createNodeManifestSource({
+    reader: hub,
+    fetcherOptions: { allowPrivateAddresses: process.env.TRUEOPEN_ALLOW_PRIVATE_MANIFEST_HOSTS === '1' },
+  });
 
   /** @type {import('../dist/index.js').ChainClient} */
   let chain = {
@@ -137,6 +145,7 @@ export async function setup(opts = {}) {
       ingressTransport,
       hub,
       taskReader,
+      manifestSource,
       ingressTransportFactory: nexusTransport,
     });
   // openTask routes by itself (ingressTransportFactory) and per-Builder calls go through

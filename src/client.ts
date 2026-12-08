@@ -382,6 +382,13 @@ export type FetchGeneratedFileParams = Omit<FetchTaskOutputParams, 'builderAddre
    * media type must then be image/png or video/mp4 respectively.
    */
   taskType?: number;
+  /**
+   * The largest file to accept when no accepted receipt pins the size (the caller passed
+   * taskHash / outputHash itself): the size then comes from the Builder's metadata, so this bounds
+   * what is allocated. Default DEFAULT_MAX_GENERATED_FILE_BYTES (1 GiB). With the receipt read, its
+   * output_size_bytes decides.
+   */
+  maxBytes?: number | bigint;
 };
 
 export interface OutputTaskReader {
@@ -3628,6 +3635,8 @@ export class TrueOpenClient {
   }> {
     const maxRange = BigInt(p.maxRangeBytes ?? DEFAULT_MAX_RANGE_BYTES);
     if (maxRange <= 0n) throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_RANGE_INVALID', 'maxRangeBytes must be positive');
+    const maxBytes = BigInt(p.maxBytes ?? DEFAULT_MAX_GENERATED_FILE_BYTES);
+    if (maxBytes <= 0n) throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_RANGE_INVALID', 'maxBytes must be positive');
     if (p.taskType !== undefined && p.taskType !== TASK_TYPE.IMAGE_GENERATION && p.taskType !== TASK_TYPE.VIDEO_GENERATION) {
       throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TASK_TYPE_INVALID', `task type ${p.taskType} is not image or video generation`);
     }
@@ -3684,6 +3693,9 @@ export class TrueOpenClient {
       }
       if (meta.sizeBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
         throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata size ${meta.sizeBytes} is not addressable`);
+      }
+      if (receipt === undefined && meta.sizeBytes > maxBytes) {
+        throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata says ${meta.sizeBytes} bytes, above the ${maxBytes} accepted without a receipt (maxBytes)`);
       }
       checkGeneratedMediaType(meta.mediaType, p.taskType);
       if (bytes === undefined || BigInt(bytes.length) !== meta.sizeBytes) {
@@ -5209,6 +5221,8 @@ export const DEFAULT_TASK_DATA_EXPIRY_BLOCKS = 10;
 
 /** nexus's default max range (task_data.max_range_bytes); a larger single read is refused. */
 export const DEFAULT_MAX_RANGE_BYTES = 8 << 20;
+/** fetchGeneratedFile: the largest file accepted when no receipt pins the size (1 GiB). */
+export const DEFAULT_MAX_GENERATED_FILE_BYTES = 1 << 30;
 
 /** waitForOutputTrustAnchors chain poll interval: about one block. */
 export const DEFAULT_TRUST_ANCHOR_POLL_MS = 1000;

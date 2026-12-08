@@ -641,7 +641,8 @@ function anchorRegistrationHash(o: Record<string, unknown>): string {
 
 function toProfile(o: Record<string, unknown>): ProfileInfo {
   const raw = o['task_types'] ?? o['taskTypes'];
-  const taskTypes = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
+  // Without the enum prefix (TEXT_GENERATION, CHAT, IMAGE_GENERATION, ...), as ProfileManifestState spells them.
+  const taskTypes = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string').map((t) => enumName(t, 'TASK_TYPE_', 'task_types')) : [];
   return {
     modelId: hash32Hex(o, 'model_id'),
     toolCallParser: toParserRef(o['tool_call_parser'] ?? o['toolCallParser']),

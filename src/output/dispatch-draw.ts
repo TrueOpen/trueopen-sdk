@@ -384,7 +384,7 @@ async function verifyDraw(ticket: DispatchTicketV1, p: VerifyDispatchDrawParams,
   if (!member.inPool) throw notInPool(`${target.operatorAddress} is not in snapshot ${snapshotId}`);
   // An in-pool member without its frozen weight inputs is an invalid snapshot, never a reason to
   // read current state (PHASE1_CONTRACT).
-  if (member.weightInputsPresent === false) throw notInPool(`${target.operatorAddress} has no weight inputs in snapshot ${snapshotId}: the snapshot is invalid`);
+  if (!member.weightInputsPresent) throw notInPool(`${target.operatorAddress} has no weight inputs in snapshot ${snapshotId}: the snapshot is invalid`);
   // Under both weight rules a zero weight is exactly an ineligible member for the profile.
   if (member.candidateWeight === 0n) throw notInPool(`${target.operatorAddress} has no weight for the order's model profile`);
   if (member.slot !== target.slot || member.slotVersion !== target.slotVersion) {

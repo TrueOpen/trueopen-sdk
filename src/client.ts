@@ -46,6 +46,8 @@ import { imgvidOrderParts, imgvidTaskTypeOf } from './imgvid/order';
 import type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './imgvid/order';
 import type { ImgvidLora } from './imgvid/lora';
 import { orderQuote } from './order/order-quote';
+import { missingClientConfig } from './client-features';
+import type { ClientFeature } from './client-features';
 import type { OrderQuote } from './order/order-quote';
 import { randomImgvidSeed } from './imgvid/assemble';
 import { isTLSPubkeyMismatch } from './transport/nexus-tls';
@@ -304,6 +306,13 @@ export interface TrueOpenClientConfig {
    * restarts. A failed write aborts the send (nothing is sent).
    */
   readonly openTaskStore?: OpenTaskStore;
+  /**
+   * The features this client will be used for (CLIENT_FEATURES: 'order', 'output',
+   * 'builder-routing', 'session-key', 'imgvid', ...). The constructor refuses a configuration that
+   * cannot serve one (SDK_LOCAL_CONFIG_INCOMPLETE, naming every missing reader method or option),
+   * instead of the feature failing when it runs. See missingConfigFor.
+   */
+  readonly features?: readonly ClientFeature[];
 }
 
 /**
@@ -1259,6 +1268,12 @@ export class TrueOpenClient {
     // address; anything else must already be canonical with the account prefix.
     this.cfg = { ...cfg, userAddress: toAccountAddress(cfg.userAddress) };
     cfg = this.cfg;
+    if (cfg.features !== undefined) {
+      const missing = cfg.features.flatMap((f) => missingClientConfig(cfg, f).map((m) => `${f}: ${m}`));
+      if (missing.length > 0) {
+        throw local('SDK_LOCAL_CONFIG_INCOMPLETE', `the configuration cannot serve the requested features; missing ${missing.join(', ')}`);
+      }
+    }
     // Both bound the anchor wait: NaN or Infinity would never end it, a zero poll would storm the hub.
     const waitMs = cfg.sessionKeyAnchorWaitMs;
     if (waitMs !== undefined && (!Number.isFinite(waitMs) || waitMs < 0)) {
@@ -1416,6 +1431,14 @@ export class TrueOpenClient {
     const handle = await this.sessionManager.create(o.label, { ...funding, sessionKey: { sessionKey: key.address, expiryHeight, spendCap } });
     this.registeredKeys.set(registeredSessionKey(handle.sessionId, key.privateKey), expiryHeight, await this.keyChangeHeight(latest + 1n));
     return { ...handle, sessionKey: keyHandle(key, expiryHeight, spendCap) };
+  }
+
+  /**
+   * The configuration a feature lacks (`config.hub.getProfile`, `config.manifestSource`, ...);
+   * empty when this client can serve it. What `config.features` checks at construction.
+   */
+  missingConfigFor(feature: ClientFeature): string[] {
+    return missingClientConfig(this.cfg, feature);
   }
 
   /**

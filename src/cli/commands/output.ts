@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { buildContext } from '../context';
 import { fromHex } from '../../util/bytes';
 import { TrueOpenError } from '../../errors/errors';
@@ -66,6 +67,51 @@ export async function cmdOutputGet(
       'NEXUS_INGRESS',
       'CLI_NO_NEXUS_HAS_OUTPUT',
       `all ${ctx.nexusEndpoints.length} candidate nexus endpoints failed to return output:\n  ${failures.join('\n  ')}`,
+      { retriable: true },
+    );
+  } finally {
+    await ctx.dispose();
+  }
+}
+
+/**
+ * `output get-file`: the delivered file of an image/video task (fetchGeneratedFile), checked by
+ * SHA-256 against the accepted receipt, written to `--out` (default: `<task>.png` / `.mp4` by
+ * the media type, in the current directory). Each candidate Task Builder is tried in turn, as for
+ * `output get`.
+ */
+export async function cmdOutputGetFile(cfg: CliConfig, mnemonic: string, session: string, task: string, a: { out?: string }): Promise<unknown> {
+  const ctx = await buildContext(cfg, mnemonic, { nexus: true, key: true });
+  try {
+    const anchors = await ctx.client.resolveOutputTrustAnchors(task);
+    const failures: string[] = [];
+    for (const ep of ctx.nexusEndpoints) {
+      if (ep.builderAddress === '') {
+        throw new TrueOpenError('SDK_LOCAL', 'CLI_OUTPUT_NEEDS_AUTO', 'output get-file requires --auto: nexus verifies the builder_address in the request, which a manually specified --nexus-url cannot name');
+      }
+      try {
+        const got = await ctx.clientFor(ep.serviceEndpoint).fetchGeneratedFile({ sessionId: session, taskId: task, anchors, builderAddress: ep.builderAddress });
+        const out = a.out ?? `${task.replace(/^0x/, '').slice(0, 16)}.${got.mediaType === 'video/mp4' ? 'mp4' : got.mediaType === 'image/png' ? 'png' : 'bin'}`;
+        writeFileSync(out, got.bytes);
+        return {
+          endpoint: ep.serviceEndpoint,
+          builderAddress: got.builderAddress,
+          taskHash: got.taskHash,
+          sizeBytes: got.sizeBytes.toString(),
+          mediaType: got.mediaType,
+          sha256: got.outputHash,
+          ...(got.workUnits !== undefined ? { workUnits: got.workUnits.toString() } : {}),
+          savedTo: out,
+        };
+      } catch (e) {
+        const err = e as { rawMessage?: string; message?: string };
+        failures.push(`${ep.serviceEndpoint}: ${err.rawMessage ?? err.message ?? String(e)}`);
+      }
+    }
+    throw new TrueOpenError(
+      'NEXUS_INGRESS',
+      'CLI_NO_NEXUS_HAS_OUTPUT',
+      `all ${ctx.nexusEndpoints.length} candidate nexus endpoints failed to return the file:\n  ${failures.join('\n  ')}`,
       { retriable: true },
     );
   } finally {

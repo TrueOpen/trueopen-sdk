@@ -42,6 +42,12 @@ const SEED_LIMIT = 1n << 63n;
 const KEYS = ['prompt', 'negative_prompt', 'seed', 'guidance_milli'] as const;
 
 /** Thrown by JsonParser for bytes that are not one RFC 8259 value. */
+/**
+ * Objects and arrays nest at most this deep; deeper is not_json (the Task Builder's limit, nexus
+ * internal/diffusion/input.go maxJSONDepth, and the checker's MAX_JSON_DEPTH).
+ */
+export const MAX_JSON_DEPTH = 64;
+
 export class NotJson extends Error {}
 
 const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
@@ -70,6 +76,7 @@ export type JValue = JStr | JNum | JObj | { readonly kind: 'other'; readonly ite
  */
 export class JsonParser {
   pos = 0;
+  private depth = 0;
   constructor(private readonly s: string) {}
 
   space(): void {
@@ -78,6 +85,20 @@ export class JsonParser {
 
   value(): JValue {
     this.space();
+    const c = this.s[this.pos];
+    if (c !== '{' && c !== '[') return this.scalarOrContainer();
+    // Objects and arrays nest at most MAX_JSON_DEPTH deep (deeper is not JSON to a reader); this also
+    // keeps a hostile input from exhausting the stack of this recursive parser.
+    if (this.depth >= MAX_JSON_DEPTH) throw new NotJson();
+    this.depth++;
+    try {
+      return this.scalarOrContainer();
+    } finally {
+      this.depth--;
+    }
+  }
+
+  private scalarOrContainer(): JValue {
     const c = this.s[this.pos];
     if (c === '{') {
       this.pos++;

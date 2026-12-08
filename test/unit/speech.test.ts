@@ -86,6 +86,14 @@ describe('speech order input (§3)', () => {
     expect([...reasons].sort()).toEqual(['duplicate_key', 'invalid_utf8', 'missing_key', 'not_json', 'not_object', 'phonemes_empty', 'seed_format', 'seed_range', 'unknown_key', 'voice_empty', 'wrong_type']);
   });
 
+  it('nesting deeper than 64 is not_json, and very deep nesting does not overflow the stack (audit 2026-12-08 round 3 S5)', () => {
+    const enc = (s: string) => new TextEncoder().encode(s);
+    const nest = (n: number) => '['.repeat(n) + ']'.repeat(n);
+    expect(parseSpeechOrderInput(enc(`{"phonemes":${nest(63)}}`))).not.toMatchObject({ reason: 'not_json' });
+    expect(parseSpeechOrderInput(enc(`{"phonemes":${nest(64)}}`))).toMatchObject({ ok: false, reason: 'not_json' });
+    expect(parseSpeechOrderInput(enc(nest(200_000)))).toMatchObject({ ok: false, reason: 'not_json' });
+  });
+
   it('writes the compact form and reads it back', () => {
     const input = { phonemes: 'həlˈɔ', voice: 'af_heart', seed: 42n };
     const json = speechOrderInputJson(input);

@@ -44,6 +44,7 @@ import type { ManifestSource } from './manifest/manifest-source';
 import { toolCallIdFormatOf, isDiffusionManifest, RUNTIME_CLASS_DIFFUSION, type ToolCallIdFormat } from './manifest/model-manifest';
 import { imgvidOrderParts, imgvidTaskTypeOf } from './imgvid/order';
 import type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './imgvid/order';
+import type { ImgvidLora } from './imgvid/lora';
 import { orderQuote } from './order/order-quote';
 import { missingClientConfig } from './client-features';
 import type { ClientFeature } from './client-features';
@@ -391,6 +392,13 @@ export type FetchGeneratedFileParams = Omit<FetchTaskOutputParams, 'builderAddre
    * media type must then be image/png or video/mp4 respectively.
    */
   taskType?: number;
+  /**
+   * The largest file to accept when no accepted receipt pins the size (the caller passed
+   * taskHash / outputHash itself): the size then comes from the Builder's metadata, so this bounds
+   * what is allocated. Default DEFAULT_MAX_GENERATED_FILE_BYTES (1 GiB). With the receipt read, its
+   * output_size_bytes decides.
+   */
+  maxBytes?: number | bigint;
 };
 
 export interface OutputTaskReader {
@@ -3651,6 +3659,8 @@ export class TrueOpenClient {
   }> {
     const maxRange = BigInt(p.maxRangeBytes ?? DEFAULT_MAX_RANGE_BYTES);
     if (maxRange <= 0n) throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_RANGE_INVALID', 'maxRangeBytes must be positive');
+    const maxBytes = BigInt(p.maxBytes ?? DEFAULT_MAX_GENERATED_FILE_BYTES);
+    if (maxBytes <= 0n) throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_RANGE_INVALID', 'maxBytes must be positive');
     if (p.taskType !== undefined && p.taskType !== TASK_TYPE.IMAGE_GENERATION && p.taskType !== TASK_TYPE.VIDEO_GENERATION) {
       throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TASK_TYPE_INVALID', `task type ${p.taskType} is not image or video generation`);
     }
@@ -3707,6 +3717,9 @@ export class TrueOpenClient {
       }
       if (meta.sizeBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
         throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata size ${meta.sizeBytes} is not addressable`);
+      }
+      if (receipt === undefined && meta.sizeBytes > maxBytes) {
+        throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata says ${meta.sizeBytes} bytes, above the ${maxBytes} accepted without a receipt (maxBytes)`);
       }
       checkGeneratedMediaType(meta.mediaType, p.taskType);
       if (bytes === undefined || BigInt(bytes.length) !== meta.sizeBytes) {
@@ -5036,8 +5049,26 @@ export class TrueOpenClient {
     readonly prompt: string;
     readonly negativePrompt?: string;
     readonly seed?: bigint;
-    /** guidance x 1000, an integer in (1000, 20000]. */
-    readonly guidanceMilli: number;
+    /**
+     * guidance x 1000, an integer in (1000, 20000]; for an entry with an order_input block, in its
+     * range (defaults to the range's lower end, 1000 for a guidance-distilled model).
+     */
+    readonly guidanceMilli?: number;
+    /**
+     * PNG files of the reference images (wire ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1): exactly the
+     * number the spec of `workUnits` takes, each 8-bit RGB of the registered size with only the
+     * IHDR, IDAT and IEND chunks (convert and strip ancillary chunks first). Only for an entry with
+     * an order_input block.
+     */
+    readonly referenceImages?: readonly Uint8Array[];
+    /**
+     * LoRAs (wire ANCHOR_DIFFUSION_LORA_V1), in application order (kept as given, never sorted):
+     * the SHA-256 of each canonical file (as the platform API's LoRA upload returns it; the file
+     * must be in the Task Builders' LoRA store, checked against this profile's registration) and its
+     * strength x 1000 in the entry's range. Exactly the number the spec of `workUnits` takes; only
+     * for an entry whose order_input has a lora block.
+     */
+    readonly loras?: readonly ImgvidLora[];
     /** The price per million work units to quote; defaults to the profile's reference price (initial_output_price). */
     readonly priceBid?: bigint;
   }): Promise<ImgvidOrderParts & { readonly registration: ImgvidRegistration; readonly quote: ImgvidQuote }> {
@@ -5058,8 +5089,23 @@ export class TrueOpenClient {
       registered: registration.registered,
       taskType,
       workUnits: w,
-      input: { prompt: p.prompt, negativePrompt: p.negativePrompt ?? '', seed: p.seed ?? randomImgvidSeed(), guidanceMilli: p.guidanceMilli },
+      input: {
+        prompt: p.prompt, negativePrompt: p.negativePrompt ?? '', seed: p.seed ?? randomImgvidSeed(),
+        guidanceMilli: p.guidanceMilli ?? registration.registered.model.orderInput?.guidanceMilliMin ?? Number.NaN,
+        ...(p.referenceImages !== undefined ? { referenceImages: p.referenceImages } : {}),
+        ...(p.loras !== undefined ? { loras: p.loras } : {}),
+      },
     });
+    if (registration.registered.model.orderInput !== undefined && (p.referenceImages?.length ?? 0) !== (spec.references ?? 0)) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
+        `the spec with work units ${w} takes ${spec.references ?? 0} reference images, got ${p.referenceImages?.length ?? 0}`,
+        { details: { errors: ['reference_count'] } });
+    }
+    if (registration.registered.model.orderInput?.lora !== undefined && (p.loras?.length ?? 0) !== (spec.loras ?? 0)) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
+        `the spec with work units ${w} takes ${spec.loras ?? 0} LoRAs, got ${p.loras?.length ?? 0}`,
+        { details: { errors: ['lora_count'] } });
+    }
     // The profile's pricing, from the verified manifest (its projection matched the chain).
     const raw = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
     const pricing = { initialOutputPrice: raw['initial_output_price'] as bigint, minOrderValue: raw['min_order_value'] as bigint, verifyRatioBps: raw['verify_ratio_bps'] as bigint };
@@ -5213,6 +5259,8 @@ export const DEFAULT_TASK_DATA_EXPIRY_BLOCKS = 10;
 
 /** nexus's default max range (task_data.max_range_bytes); a larger single read is refused. */
 export const DEFAULT_MAX_RANGE_BYTES = 8 << 20;
+/** fetchGeneratedFile: the largest file accepted when no receipt pins the size (1 GiB). */
+export const DEFAULT_MAX_GENERATED_FILE_BYTES = 1 << 30;
 
 /** waitForOutputTrustAnchors chain poll interval: about one block. */
 export const DEFAULT_TRUST_ANCHOR_POLL_MS = 1000;

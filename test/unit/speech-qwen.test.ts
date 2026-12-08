@@ -145,6 +145,9 @@ describe('qwen delivered file (§5)', () => {
       const frames = speechWavSampleFrames(file, model.channels, model.sampleRate);
       expect(frames).toBe(c.sample_frames);
       expect(speechFramesWithinCap(model, c.max_units, frames!)).toBe(c.accepted);
+      // a text-form entry without a tier is never accepted (audit 2026-12-08 round 3 S3)
+      expect(speechFramesWithinCap(model, undefined, frames!)).toBe(false);
+      expect(checkSpeechDeliveredFile({ model, requestId: '11'.repeat(32), root: '00'.repeat(32), file, path: [] }).ok).toBe(false);
       if (!c.accepted) {
         // A file outside the tier's frames is refused even with a path that would rebuild some root.
         const r = checkSpeechDeliveredFile({ model, requestId: '11'.repeat(32), root: '00'.repeat(32), file, path: [], maxUnits: c.max_units });

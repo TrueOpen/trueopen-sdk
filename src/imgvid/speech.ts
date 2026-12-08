@@ -545,12 +545,15 @@ export function speechLeafCount(sampleFrames: number, chunkSamples: number): num
  * `path` the sibling hashes, bottom-up, as bytes or 64-hex strings.
  */
 export function checkSpeechDeliveredFile(p: {
-  readonly model: Pick<SpeechModel, 'channels' | 'sampleRate' | 'chunkSamples'> & Partial<Pick<SpeechModel, 'input' | 'specs' | 'samplesPerFrame'>>;
+  readonly model: Pick<SpeechModel, 'channels' | 'sampleRate' | 'chunkSamples' | 'input'> & Partial<Pick<SpeechModel, 'specs' | 'samplesPerFrame'>>;
   readonly requestId: string;
   readonly root: string | Uint8Array;
   readonly file: Uint8Array;
   readonly path: readonly (string | Uint8Array)[];
-  /** The order's tier (its request's max_units). With a text-form model, the WAV must be whole frames within the tier's frame cap (§5). */
+  /**
+   * The order's tier (its request's max_units). Required for a text-form model: the WAV must be whole
+   * frames within the tier's frame cap (§5), and a text-form file without a tier is refused.
+   */
   readonly maxUnits?: number;
 }): { readonly ok: boolean; readonly sampleFrames?: number; readonly fileSha256?: string } {
   const frames = speechWavSampleFrames(p.file, p.model.channels, p.model.sampleRate);
@@ -566,12 +569,14 @@ export function checkSpeechDeliveredFile(p: {
 
 /**
  * §5 item 2: a delivered WAV of a text-form entry holds whole model frames (samples_per_frame) and at most the
- * tier's max_frames. A phonemes entry, or a call that names no tier, has no cap to check.
+ * tier's max_frames. A phonemes entry has no cap to check. A text-form entry without a tier (maxUnits
+ * undefined) is refused: the cap cannot be checked, so the file is not accepted.
  */
 export function speechFramesWithinCap(
-  model: Partial<Pick<SpeechModel, 'input' | 'specs' | 'samplesPerFrame'>>, maxUnits: number | undefined, sampleFrames: number,
+  model: Pick<SpeechModel, 'input'> & Partial<Pick<SpeechModel, 'specs' | 'samplesPerFrame'>>, maxUnits: number | undefined, sampleFrames: number,
 ): boolean {
-  if (maxUnits === undefined || model.input === undefined || model.input === 'phonemes') return true;
+  if (model.input === 'phonemes') return true;
+  if (maxUnits === undefined) return false;
   const spec = model.specs?.find((s) => s.maxUnits === maxUnits);
   const spf = model.samplesPerFrame;
   if (spec === undefined || spec.maxFrames === undefined || spf === undefined) return false;

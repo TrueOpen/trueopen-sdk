@@ -108,10 +108,14 @@ function name(sha256: string): string {
   return sha256;
 }
 
-/** The store's meta of a file, or undefined when it does not hold it (404). */
-export async function fetchImgvidLoraMeta(t: ImgvidLoraStoreTarget & { readonly sha256: string }): Promise<ImgvidLoraStoreMeta | undefined> {
+/**
+ * The store's meta of a file, or undefined when it does not hold it (404). A store answers the meta
+ * of a file it holds only to the uploader (`token`, the upload token) or to a Worker / Auditor of a
+ * profile the file was checked against; without either it is 401.
+ */
+export async function fetchImgvidLoraMeta(t: ImgvidLoraStoreTarget & { readonly sha256: string; readonly token?: string }): Promise<ImgvidLoraStoreMeta | undefined> {
   const sha = name(t.sha256);
-  const r = await call(t, 'GET', `v1/loras/${sha}/meta`, { accept: 'application/json' });
+  const r = await call(t, 'GET', `v1/loras/${sha}/meta`, { accept: 'application/json', ...(t.token !== undefined ? { authorization: `Bearer ${t.token}` } : {}) });
   if (r.status === 404) return undefined;
   if (r.status !== 200) throw storeError('SDK_LOCAL_LORA_STORE_STATUS', `GET meta of ${sha}: HTTP ${r.status}`, { status: r.status });
   return readMeta(r.body, sha);

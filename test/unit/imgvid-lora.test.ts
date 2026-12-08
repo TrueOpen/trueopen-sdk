@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  IMGVID_TASK_TYPE,
   assembleImgvidRequest,
   imgvidBase64Decode,
   imgvidLoraSha256,
@@ -17,6 +16,7 @@ import {
 } from '../../src/imgvid';
 import type { ImgvidOrderInput } from '../../src/imgvid';
 import { sha256 } from '../../src/codec/hash';
+import { TASK_TYPE } from '../../src/order/task-order';
 import { fromHex, toHex } from '../../src/util/bytes';
 
 /**
@@ -137,7 +137,7 @@ describe('imgvid LoRA requests (W -> spec -> LoRA count)', () => {
   for (const c of V.request_cases as { name: string; case: string; work_units: number; reason: string | null; request?: Record<string, unknown> }[]) {
     it(`request: ${c.name}`, () => {
       const input = asInput(inputs.get(c.case)!.input_utf8);
-      const run = () => assembleImgvidRequest({ registryJson, registrationHash, taskType: IMGVID_TASK_TYPE.IMAGE_GENERATION, workUnits: c.work_units, taskId, input });
+      const run = () => assembleImgvidRequest({ registryJson, registrationHash, taskType: TASK_TYPE.IMAGE_GENERATION, workUnits: c.work_units, taskId, input });
       const reason = reasonOf(run);
       if (c.reason === 'work_units_not_registered') {
         expect(reason).toBe('SDK_LOCAL_IMGVID_SPEC_NOT_OPEN');
@@ -155,7 +155,7 @@ describe('imgvid LoRA requests (W -> spec -> LoRA count)', () => {
       expect(json.loras).toEqual(want['loras']);
       // the order parts for the same W: the spec's LoRA count and the input bytes
       const registered = imgvidModelForRegistration(registryJson, registrationHash);
-      const parts = imgvidOrderParts({ registered, taskType: IMGVID_TASK_TYPE.IMAGE_GENERATION, workUnits: c.work_units, input });
+      const parts = imgvidOrderParts({ registered, taskType: TASK_TYPE.IMAGE_GENERATION, workUnits: c.work_units, input });
       expect(parts.spec.loras).toBe((want['loras'] as unknown[]).length);
       expect(JSON.parse(new TextDecoder().decode(parts.payload)).loras).toEqual(want['loras']);
     });
@@ -170,8 +170,8 @@ describe('imgvid LoRA requests (W -> spec -> LoRA count)', () => {
     const base = { prompt: 'p', negativePrompt: '', seed: 1n, guidanceMilli: 5000, referenceImages: [] as Uint8Array[] };
     const l = (c: string) => ({ sha256: c.repeat(64), scaleMilli: 1000 });
     expect(one.references ?? 0).toBe(0);
-    expect(imgvidOrderParts({ registered, taskType: IMGVID_TASK_TYPE.IMAGE_GENERATION, workUnits: one.workUnits!, input: { ...base, loras: [l('a')] } }).spec).toEqual(one);
-    expect(() => imgvidOrderParts({ registered, taskType: IMGVID_TASK_TYPE.IMAGE_GENERATION, workUnits: one.workUnits!, input: { ...base, loras: [l('a'), l('b')] } }))
+    expect(imgvidOrderParts({ registered, taskType: TASK_TYPE.IMAGE_GENERATION, workUnits: one.workUnits!, input: { ...base, loras: [l('a')] } }).spec).toEqual(one);
+    expect(() => imgvidOrderParts({ registered, taskType: TASK_TYPE.IMAGE_GENERATION, workUnits: one.workUnits!, input: { ...base, loras: [l('a'), l('b')] } }))
       .toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_REQUEST_INVALID', details: { errors: ['lora_count'] } }));
   });
 });

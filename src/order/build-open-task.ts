@@ -93,9 +93,10 @@ export interface BuildOpenTaskResult {
    * The same OpenTask input with the request envelope signed again under `requestNonce`, by the
    * same signer; the signed order is unchanged. A Builder consumes an OpenTask nonce before it
    * checks the order, so a re-send needs a fresh one. With a wallet-signed envelope this prompts
-   * the wallet again.
+   * the wallet again. `expiryHeight`, when given, replaces the envelope's expiry height (a re-send
+   * after the Builder found the first one expired).
    */
-  readonly resign: (requestNonce: Uint8Array) => Promise<OpenTaskInput>;
+  readonly resign: (requestNonce: Uint8Array, expiryHeight?: bigint) => Promise<OpenTaskInput>;
 }
 
 /**
@@ -237,7 +238,7 @@ export async function openTaskInputForSignedOrder(input: SignedOrderOpenTaskInpu
 
   // Request envelope: EIP-712 SDKRequest as the order user -- by the wallet, by a session
   // key under a grant for that user, or by the session's registered key.
-  const withEnvelope = async (requestNonce: Uint8Array): Promise<OpenTaskInput> => {
+  const withEnvelope = async (requestNonce: Uint8Array, expiryHeight: bigint = input.expiryHeight): Promise<OpenTaskInput> => {
     const requestEnvelope = await signSdkRequestEnvelope(
       {
         chainId: facts.chainId,
@@ -245,7 +246,7 @@ export async function openTaskInputForSignedOrder(input: SignedOrderOpenTaskInpu
         sessionId: input.sessionId,
         taskId: input.taskId,
         requestNonce,
-        expiryHeightOrTime: input.expiryHeight,
+        expiryHeightOrTime: expiryHeight,
         bodyDigest,
       },
       {

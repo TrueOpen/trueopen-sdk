@@ -19,6 +19,8 @@ import {
   deriveShieldKeys,
   generateNoteRandomness,
 } from './notes';
+import { assertProductionShieldArtifact } from './artifact-guard';
+import type { AssertProductionShieldArtifactOptions } from './artifact-guard';
 
 /** BN254 base field prime p. */
 export const BN254_FP_MODULUS =
@@ -95,6 +97,14 @@ export interface ShieldFastProofResult extends ShieldProofResult {
 }
 
 export interface ProveShieldFastOptions {
+  /**
+   * Optional target chain ID (`'trueopen-1'`, `'trueopen-mainnet-1'`, `'trueopen-localnet-1'`, ...).
+   * When set to a mainnet chain ID (or when `allowDevArtifacts === false`), refuses to prove with
+   * known repository dev `.zkey` artifacts (`SHIELD_DEV_ARTIFACT_FORBIDDEN`).
+   */
+  readonly chainId?: string;
+  /** Explicit override for the mainnet dev-artifact guard (default `undefined`). */
+  readonly allowDevArtifacts?: boolean;
   /**
    * Optional path to native `rapidsnark` (or compatible `<zkey> <wtns> <proof.json> <public.json>`) binary.
    * Defaults to `process.env.RAPIDSNARK_BIN` when running on Node.
@@ -269,7 +279,10 @@ export function encodeSnarkjsProofToGnark128(proof: SnarkjsGroth16Proof): Uint8A
  * format (`Alpha (64B) || Beta (128B) || Gamma (128B) || Delta (128B) || u32_be(len(IC)) || IC[0..n-1]`)
  * accepted by x/shield `UnmarshalVK` and `ShieldCircuitRecordV1.verifying_key`.
  */
-export function encodeSnarkjsVkToGnarkBytes(vk: SnarkjsVerifyingKey): {
+export function encodeSnarkjsVkToGnarkBytes(
+  vk: SnarkjsVerifyingKey,
+  artifactGuardOpts?: AssertProductionShieldArtifactOptions,
+): {
   readonly verifyingKey: Uint8Array;
   readonly verifyingKeyHash: Uint8Array;
   readonly publicInputCount: number;
@@ -311,9 +324,13 @@ export function encodeSnarkjsVkToGnarkBytes(vk: SnarkjsVerifyingKey): {
     offset += 64;
   }
 
+  const verifyingKeyHash = sha256(out);
+  if (artifactGuardOpts !== undefined) {
+    assertProductionShieldArtifact(out, artifactGuardOpts);
+  }
   return {
     verifyingKey: out,
-    verifyingKeyHash: sha256(out),
+    verifyingKeyHash,
     publicInputCount: icBytes.length - 1,
   };
 }
@@ -993,7 +1010,11 @@ export async function proveShieldWithSnarkjs(
   witnessInput: ShieldCircuitWitness,
   wasmFile: string | Uint8Array,
   zkeyFile: string | Uint8Array,
+  artifactGuardOpts?: AssertProductionShieldArtifactOptions,
 ): Promise<ShieldProofResult> {
+  if (artifactGuardOpts !== undefined) {
+    assertProductionShieldArtifact(zkeyFile, artifactGuardOpts);
+  }
   const { proof, publicSignals } = await prover.fullProve(witnessInput, wasmFile, zkeyFile);
   return finalizeProofResult(proof, publicSignals);
 }
@@ -1296,6 +1317,12 @@ export async function proveShieldFast(
   zkeyFile: string | Uint8Array,
   options?: ProveShieldFastOptions,
 ): Promise<ShieldFastProofResult> {
+  if (options?.chainId !== undefined || options?.allowDevArtifacts !== undefined) {
+    assertProductionShieldArtifact(zkeyFile, {
+      ...(options.chainId !== undefined ? { chainId: options.chainId } : {}),
+      ...(options.allowDevArtifacts !== undefined ? { allowDevArtifacts: options.allowDevArtifacts } : {}),
+    });
+  }
   const startMs = Date.now();
   const allowFallback = options?.allowFallback ?? true;
   const onNode = isNodeRuntime();

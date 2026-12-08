@@ -647,5 +647,20 @@ export { resumeOutputBodyDigest, getDispatchRosterBodyDigest } from './transport
 
 export { dispatchRetryHeight, recoverDispatch } from './transport/dispatch-recovery';
 export type { DispatchRecoveryPolicy, DispatchRecoveryPort } from './transport/dispatch-recovery';
+export {
+  DEFAULT_FAST_HEIGHT_TTL_MS,
+  DEFAULT_FAST_MAX_STALE_HEIGHT_MS,
+  DEFAULT_FAST_ORDER_LIFETIME_BLOCKS,
+  FastInferenceSession,
+} from './fast-session';
+export type {
+  FastBuilderStreamClient,
+  FastTaskTelemetry,
+  FastWarmupResult,
+  FastStreamTaskParams,
+  FastTaskStream,
+  FastTaskResult,
+  FastInferenceSessionConfig,
+} from './fast-session';
 export * from './imgvid/index';
 export * from './shield/index';

@@ -76,6 +76,7 @@ const BY_NEXUS_CODE: Readonly<Record<string, Rule>> = {
   NEXUS_DATA_STREAM_INTERRUPTED: rule('transport', true, true),
   NEXUS_OUTPUT_STREAM_STOPPED: rule('data-unavailable', true, true),
   NEXUS_OUTPUT_STREAM_DISABLED: rule('data-unavailable', false, true),
+  NEXUS_OUTPUT_EXPIRED: rule('expired', false, true),
   NEXUS_DATA_CAPACITY: rule('capacity', true, true),
   NEXUS_OUTPUT_SUBSCRIBER_OVERFLOW: rule('capacity', true, false),
   NEXUS_DATA_MALFORMED: rule('invalid', false, false),

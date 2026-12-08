@@ -572,6 +572,56 @@ export class ShieldWalletScanner {
     return true;
   }
 
+  /**
+   * Directly records an already-verified self-created note (e.g. a change note whose
+   * `(amount, rho, ownerBinding, commitment)` were computed locally during `ShieldedSessionManager`
+   * background pre-proving), skipping redundant base64 + AES-256-GCM decryption and Poseidon
+   * commitment re-derivation on the foreground session checkout path.
+   */
+  recordKnownOwnedNote(params: {
+    readonly leafIndex: bigint;
+    readonly insertedHeight: bigint;
+    readonly noteKind: ShieldMemoNoteKind;
+    readonly amount: bigint;
+    readonly rho: Uint8Array;
+    readonly ownerBinding: Uint8Array;
+    readonly commitment: Uint8Array;
+    readonly salt?: Uint8Array;
+    readonly appendToTree?: boolean;
+  }): TrackedShieldNote {
+    const appendToTree = params.appendToTree ?? true;
+    if (appendToTree) {
+      if (params.leafIndex === this.tree.leafCount) {
+        this.tree.insert(params.commitment);
+      } else if (params.leafIndex > this.tree.leafCount) {
+        throw invalidScanner(
+          `non-contiguous leaf_index ${params.leafIndex.toString(10)} (expected ${this.tree.leafCount.toString(10)})`,
+        );
+      }
+    }
+    const existing = this.notesByLeaf.get(params.leafIndex);
+    if (existing !== undefined) return existing;
+
+    const nullifier = deriveNullifier(this.keys.nk, params.rho, params.leafIndex);
+    const tracked: TrackedShieldNote = {
+      leafIndex: params.leafIndex,
+      insertedHeight: params.insertedHeight,
+      noteKind: params.noteKind,
+      amount: params.amount,
+      rho: new Uint8Array(params.rho),
+      salt: params.salt !== undefined ? new Uint8Array(params.salt) : new Uint8Array(ZERO32),
+      ownerBinding: new Uint8Array(params.ownerBinding),
+      commitment: new Uint8Array(params.commitment),
+      commitmentHex: hash32Text(params.commitment),
+      nullifier,
+      nullifierHex: hash32Text(nullifier),
+      spent: false,
+    };
+    this.notesByLeaf.set(params.leafIndex, tracked);
+    this.leafByNullifierHex.set(toHex(nullifier), params.leafIndex);
+    return tracked;
+  }
+
   getNote(leafIndex: bigint): TrackedShieldNote | undefined {
     return this.notesByLeaf.get(leafIndex);
   }

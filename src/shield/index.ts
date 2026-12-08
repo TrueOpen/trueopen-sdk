@@ -103,6 +103,15 @@ export {
   syncShieldMerkleTree,
 } from './rest-reader';
 export {
+  SHIELD_DEV_ARTIFACT_FORBIDDEN,
+  MAINNET_SHIELD_CHAIN_ID_RE,
+  KNOWN_DEV_SHIELD_ARTIFACT_SHA256S,
+  isMainnetShieldChainId,
+  isKnownDevShieldArtifactSha256,
+  assertProductionShieldArtifact,
+} from './artifact-guard';
+export type { AssertProductionShieldArtifactOptions } from './artifact-guard';
+export {
   BN254_FP_MODULUS,
   SHIELD_V2_INPUT_COUNT,
   SHIELD_V2_OUTPUT_COUNT,
@@ -216,3 +225,24 @@ export {
   ShieldCircuitStatusV1,
   ShieldProofSystemV1,
 } from '../gen/shield/v1/shield_pb.js';
+export {
+  DEFAULT_SHIELD_V2_CIRCUIT_VERSION,
+  DEFAULT_SHIELD_MAX_ANCHOR_AGE_BLOCKS,
+  DEFAULT_SHIELD_SESSION_KEY_EXPIRY_BLOCKS,
+  DEFAULT_MIN_SESSION_KEY_REMAINING_BLOCKS,
+  deriveExpectedSessionIdV1,
+  ShieldedSessionManager,
+} from './session-manager';
+export type {
+  ShieldNoteSourceSnapshot,
+  PreparedShieldedChangeNote,
+  PreparedShieldedRefundTarget,
+  PreparedShieldedSessionTicket,
+  ShieldedRelayOutcome,
+  CloseAndReshieldOptions,
+  PreparedReshieldDeposit,
+  CloseAndReshieldResult,
+  AcquiredShieldedSession,
+  AcquireShieldedSessionOptions,
+  ShieldedSessionManagerConfig,
+} from './session-manager';

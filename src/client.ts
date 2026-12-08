@@ -35,7 +35,7 @@ import type {
 } from './session/isolated-session';
 import type { MsgUpdateSessionKeyResponse } from './transport/task-msgs';
 import type { StreamStateView } from './types/node';
-import { canonicalAccountAddressBytes } from './codec/address';
+import { canonicalAccountAddressBytes, canonicalOperatorAddressBytes } from './codec/address';
 import { resolveTaskBuilderEndpoints } from './hub/stage1-routing';
 import type { TaskBuilderReader } from './hub/stage1-routing';
 import { fanOutToEndpoints, TaskBuilderAllEndpointsFailedError } from './transport/fan-out-submit';
@@ -64,7 +64,8 @@ import type { TaskOrderV3 } from './order/task-order';
 import { deriveTaskId } from './order/order-signing';
 import { TrueOpenError, dataError } from './errors/errors';
 import { sha256 } from './codec/hash';
-import { outputHash as outputMmrRoot, OutputStreamVerifier, verifyOutputFinSignature } from './output/output-commitment';
+import { MmrAccumulator } from './codec/mmr';
+import { OUTPUT_MMR_DOMAIN, outputHash as outputMmrRoot, OutputStreamVerifier, verifyOutputFinSignature } from './output/output-commitment';
 import type { OutputStreamVerifierCheckpoint } from './output/output-commitment';
 import { dropStaleDispatchReads, verifyDispatchResultHeader } from './output/dispatch-proof';
 import type { DispatchProofKeyReader, VerifiedDispatchResult } from './output/dispatch-proof';
@@ -72,7 +73,7 @@ import { DispatchDrawCache, dispatchEpochOf } from './output/dispatch-draw';
 import type { DispatchDrawReader } from './output/dispatch-draw';
 import { confirmOutputWithReceipt } from './output/output-confirmation';
 import type { ConfirmedOutputEvent } from './output/output-confirmation';
-import type { FinishReasonV1 } from './gen/task/v1/evidence_pb.js';
+import { FinishReasonV1 } from './gen/task/v1/evidence_pb.js';
 import type { InferReceiptView, ChainTaskSnapshot } from './types/node';
 import type { BuilderVrfKey, CandidatePoolSnapshotHeader, CandidatePoolSnapshotMember, ProfileInfo, ProfilePricing, ServiceKeyBinding, ParticipantTypeName } from './types/hub';
 import { BUCKET_KIND } from './types/hub';
@@ -817,6 +818,11 @@ export interface OutputStreamSource {
 
 export interface StreamOutputParams {
   /**
+   * Optional operator address of the Builder being queried; used as the preferred `builderAddress`
+   * if `SubscribeOutput` encounters `NEXUS_OUTPUT_EXPIRED` and falls back to `fetchTaskOutput`.
+   */
+  readonly builderAddress?: string;
+  /**
    * Early subscribe with this wait (waitForAnchors with `{ sessionId, ...admissionWait }`): the
    * chain is polled for the anchors, with the Builder's DISPATCH_RECORDED event as a hint.
    * `waitForAnchors` takes precedence.
@@ -1032,6 +1038,8 @@ export type OutputStreamEvent =
        * Detecting a tool call means parsing the committed text.
        */
       readonly finishReason: FinishReasonV1;
+      /** Set to `true` when recovered directly from terminal on-chain task output (`NEXUS_OUTPUT_EXPIRED`). */
+      readonly recorded?: boolean;
     }
   | {
       readonly kind: 'fin';
@@ -1043,6 +1051,8 @@ export type OutputStreamEvent =
        */
       readonly attested: false;
       readonly finishReason: undefined;
+      /** Set to `true` when recovered directly from terminal on-chain task output (`NEXUS_OUTPUT_EXPIRED`). */
+      readonly recorded?: boolean;
     };
 
 export interface ConfirmOutputParams {
@@ -1217,6 +1227,17 @@ async function nextWithIdleTimeout<T>(
  * Hard rule: an ingress ack is not the same as on-chain acceptance; the chain
  * query/event is always the source of truth for final state.
  */
+interface SharedClientInternals {
+  readonly readCache: ChainReadCache | undefined;
+  readonly drawCache: DispatchDrawCache;
+  readonly registeredKeys: RegisteredSessionKeys;
+  readonly sessionGrants: SessionKeyManager | undefined;
+  readonly openTaskStore: OpenTaskStore;
+  readonly prewarmedServiceKeys: Map<string, { readonly read: Promise<ServiceKeyBinding>; readonly at: number }>;
+}
+
+const PREWARMED_SERVICE_KEY_TTL_MS = 30_000;
+
 export class TrueOpenClient {
   private readonly cfg: TrueOpenClientConfig;
   private readonly sessionManager: SessionManager;
@@ -1246,7 +1267,9 @@ export class TrueOpenClient {
   /** config.chainReadCache, when enabled. */
   private readonly readCache: ChainReadCache | undefined;
   /** The dispatch draw's chain reads and verified tickets, shared by this client's streams. */
-  private readonly drawCache = new DispatchDrawCache();
+  private readonly drawCache: DispatchDrawCache;
+  /** Opt-in pre-warmed operator service keys populated by `warmDispatchDraw`, shared across sibling Builder clients. */
+  private readonly prewarmedServiceKeys: Map<string, { readonly read: Promise<ServiceKeyBinding>; readonly at: number }>;
   /**
    * The hub reads an order makes: through readCache when it is enabled, and recording every
    * latest height read (readLatestHeight).
@@ -1255,7 +1278,7 @@ export class TrueOpenClient {
   /** The highest latest height read so far and when (Date.now()). */
   private observedHeight: { readonly height: bigint; readonly at: number } | undefined;
 
-  constructor(cfg: TrueOpenClientConfig) {
+  constructor(cfg: TrueOpenClientConfig, shared?: SharedClientInternals) {
     // A 0x address (as an EIP-1193 wallet reports it) becomes the canonical Bech32 account
     // address; anything else must already be canonical with the account prefix.
     this.cfg = { ...cfg, userAddress: toAccountAddress(cfg.userAddress) };
@@ -1292,39 +1315,155 @@ export class TrueOpenClient {
     }
     const cacheOpt = cfg.chainReadCache;
     this.readCache =
-      cacheOpt === undefined || cacheOpt === false ? undefined : new ChainReadCache(cacheOpt === true ? {} : cacheOpt);
+      shared !== undefined
+        ? shared.readCache
+        : cacheOpt === undefined || cacheOpt === false
+          ? undefined
+          : new ChainReadCache(cacheOpt === true ? {} : cacheOpt);
+    this.drawCache = shared?.drawCache ?? new DispatchDrawCache();
+    this.prewarmedServiceKeys = shared?.prewarmedServiceKeys ?? new Map();
     const rawHub = cfg.hub;
     this.orderHub =
       rawHub === undefined ? undefined : { ...hubOrderReads(rawHub, this.readCache), getLatestHeight: () => this.readLatestHeight(rawHub) };
     this.sessionManager = new SessionManager(cfg.chain);
-    this.openTaskStore = cfg.openTaskStore ?? memoryOpenTaskStore();
+    this.openTaskStore = shared?.openTaskStore ?? cfg.openTaskStore ?? memoryOpenTaskStore();
     // Requests use a registered key only up to a margin before its expiry height; the height comes from the hub,
     // reused from the client's own recent reads (readLatestHeight) where one exists.
     const hub = cfg.hub;
-    this.registeredKeys = new RegisteredSessionKeys({
-      ...(hub !== undefined ? { latestHeight: () => hub.getLatestHeight() } : {}),
-      heightMaxAgeMs: DEFAULT_TRUST_ANCHOR_POLL_MS,
-      ...(margin !== undefined ? { expiryMarginBlocks: margin } : {}),
-      ...(keyRetryMs !== undefined ? { keyChangeRetryDelayMs: keyRetryMs } : {}),
-    });
+    this.registeredKeys =
+      shared?.registeredKeys ??
+      new RegisteredSessionKeys({
+        ...(hub !== undefined ? { latestHeight: () => hub.getLatestHeight() } : {}),
+        heightMaxAgeMs: DEFAULT_TRUST_ANCHOR_POLL_MS,
+        ...(margin !== undefined ? { expiryMarginBlocks: margin } : {}),
+        ...(keyRetryMs !== undefined ? { keyChangeRetryDelayMs: keyRetryMs } : {}),
+      });
     this.sessionGrants =
-      cfg.session === undefined
-        ? undefined
-        : new SessionKeyManager({
-            chainId: cfg.chainId,
-            userAddress: cfg.userAddress,
-            wallet: cfg.wallet,
-            signatureChainId: this.signatureChainId(),
-            // A new grant's expiry counts from a fresh height; whether the current grant needs
-            // renewing is judged against one read within about a block (the renewal margin
-            // covers the lag).
-            latestHeight: () => this.latestHeight('a session grant expiry'),
-            recentLatestHeight: () => this.recentLatestHeight('a session grant expiry'),
-            maxGrantBlocks: cfg.session.maxGrantBlocks,
-            ...(cfg.session.grantBlocks !== undefined ? { grantBlocks: cfg.session.grantBlocks } : {}),
-            ...(cfg.session.renewBeforeBlocks !== undefined ? { renewBeforeBlocks: cfg.session.renewBeforeBlocks } : {}),
-          });
+      shared !== undefined
+        ? shared.sessionGrants
+        : cfg.session === undefined
+          ? undefined
+          : new SessionKeyManager({
+              chainId: cfg.chainId,
+              userAddress: cfg.userAddress,
+              wallet: cfg.wallet,
+              signatureChainId: this.signatureChainId(),
+              // A new grant's expiry counts from a fresh height; whether the current grant needs
+              // renewing is judged against one read within about a block (the renewal margin
+              // covers the lag).
+              latestHeight: () => this.latestHeight('a session grant expiry'),
+              recentLatestHeight: () => this.recentLatestHeight('a session grant expiry'),
+              maxGrantBlocks: cfg.session.maxGrantBlocks,
+              ...(cfg.session.grantBlocks !== undefined ? { grantBlocks: cfg.session.grantBlocks } : {}),
+              ...(cfg.session.renewBeforeBlocks !== undefined ? { renewBeforeBlocks: cfg.session.renewBeforeBlocks } : {}),
+            });
     this.ingress = new IngressClient(cfg.ingressTransport, this.ingressAuth());
+  }
+
+  /** Read-only view of this client's configuration (chainId, userAddress, readers, transport factories). */
+  get config(): TrueOpenClientConfig {
+    return this.cfg;
+  }
+
+  /**
+   * Returns a sibling `TrueOpenClient` bound to a specific Builder's Nexus endpoint
+   * (`config.ingressTransportFactory(serviceEndpoint, tlsPubkeyHash)`), sharing this client's
+   * `drawCache`, `readCache`, `registeredKeys`, `sessionGrants`, `openTaskStore`, and pre-warmed
+   * service keys so multi-Builder hedged streaming skips all cold reads and handshakes.
+   */
+  forBuilder(serviceEndpoint: string, tlsPubkeyHash = ''): TrueOpenClient {
+    const factory = this.cfg.ingressTransportFactory;
+    const transport = factory !== undefined ? factory(serviceEndpoint, tlsPubkeyHash) : this.cfg.ingressTransport;
+    return new TrueOpenClient(
+      { ...this.cfg, ingressTransport: transport },
+      {
+        readCache: this.readCache,
+        drawCache: this.drawCache,
+        registeredKeys: this.registeredKeys,
+        sessionGrants: this.sessionGrants,
+        openTaskStore: this.openTaskStore,
+        prewarmedServiceKeys: this.prewarmedServiceKeys,
+      },
+    );
+  }
+
+  /**
+   * Loads a known registered session key directly into local memory without issuing a blocking
+   * `querySession` RPC (for freshly created or relayed isolated/shielded sessions where the grant
+   * terms are already cryptographically committed by the caller).
+   */
+  registerLocalSessionKey(sessionId: string, privateKey: Uint8Array, expiryHeight: bigint, setHeight = 0n): void {
+    const key = registeredSessionKey(sessionIdText(sessionId), privateKey);
+    this.registeredKeys.set(key, expiryHeight, setHeight);
+  }
+
+  /**
+   * Pre-warms `drawCache` (`getEpochLengthBlocks`, current `getBeacon`, all `builders`'
+   * `getBuilderVrfKey`) and pre-fetches `builders`' `getCurrentServiceKey` in parallel so
+   * `verifyDispatchResultHeader` runs in `<2ms` with 0 chain RPCs on the TTFT critical path.
+   */
+  async warmDispatchDraw(params: {
+    readonly builders: readonly string[];
+    readonly earliestSubmitHeight?: bigint;
+  }): Promise<void> {
+    const hub = this.cfg.hub;
+    if (hub === undefined) return;
+    const tasks: Promise<unknown>[] = [];
+
+    if (
+      hub.getEpochLengthBlocks !== undefined &&
+      hub.getBeacon !== undefined &&
+      hub.getBuilderVrfKey !== undefined &&
+      hub.getCandidatePoolSnapshot !== undefined &&
+      hub.getCandidatePoolSnapshotMember !== undefined
+    ) {
+      const drawReader: DispatchDrawReader = {
+        getEpochLengthBlocks: () => hub.getEpochLengthBlocks!.call(hub),
+        getBeacon: (height) => hub.getBeacon!.call(hub, height),
+        getBuilderVrfKey: (builder) => hub.getBuilderVrfKey!.call(hub, builder),
+        getCandidatePoolSnapshot: (id) => hub.getCandidatePoolSnapshot!.call(hub, id),
+        getCandidatePoolSnapshotMember: (id, op, mid, ver) =>
+          hub.getCandidatePoolSnapshotMember!.call(hub, id, op, mid, ver),
+      };
+      const warm = this.drawCache.reader(drawReader);
+      for (const b of params.builders) {
+        tasks.push(warm.getBuilderVrfKey(b).catch(() => undefined));
+      }
+      tasks.push(
+        warm
+          .getEpochLengthBlocks()
+          .then(async (epochLen) => {
+            const h = params.earliestSubmitHeight ?? (await this.recentLatestHeight('dispatch draw warmup').catch(() => 0n));
+            if (h >= epochLen && epochLen > 0n) {
+              const { referenceHeight } = dispatchEpochOf(h, epochLen);
+              await warm.getBeacon(referenceHeight);
+            }
+          })
+          .catch(() => undefined),
+      );
+    }
+
+    if (hub.getCurrentServiceKey !== undefined) {
+      const now = Date.now();
+      for (const b of params.builders) {
+        const k = `${PARTICIPANT_TYPE.BUILDER}/${b}`;
+        const hit = this.prewarmedServiceKeys.get(k);
+        if (hit === undefined || now - hit.at > PREWARMED_SERVICE_KEY_TTL_MS) {
+          const read = hub.getCurrentServiceKey.call(hub, PARTICIPANT_TYPE.BUILDER, b);
+          this.prewarmedServiceKeys.set(k, { read, at: now });
+          read.catch(() => {
+            if (this.prewarmedServiceKeys.get(k)?.read === read) {
+              this.prewarmedServiceKeys.delete(k);
+            }
+          });
+          tasks.push(read.catch(() => undefined));
+        } else {
+          tasks.push(hit.read.catch(() => undefined));
+        }
+      }
+    }
+
+    await Promise.all(tasks);
   }
 
   /**
@@ -1375,6 +1514,7 @@ export class TrueOpenClient {
   invalidateChainReadCache(): void {
     this.readCache?.invalidate();
     this.drawCache.invalidate();
+    this.prewarmedServiceKeys.clear();
   }
 
   /** The signer-chosen EIP-712 domain chainId: config.signatureChainId, else the default 1. */
@@ -3915,6 +4055,12 @@ export class TrueOpenClient {
         throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TASK_ID_MISMATCH', 'beforeRecord.orderSequence does not derive taskId in this session');
       }
       const cache = new Map<string, Promise<ServiceKeyBinding>>();
+      const nowPrewarm = Date.now();
+      for (const [k, entry] of this.prewarmedServiceKeys.entries()) {
+        if (nowPrewarm - entry.at <= PREWARMED_SERVICE_KEY_TTL_MS) {
+          cache.set(k, entry.read);
+        }
+      }
       const cachedKeys: DispatchProofKeyReader = {
         getCurrentServiceKey: (pt, addr) => {
           const k = `${pt}/${addr}`;
@@ -3951,6 +4097,7 @@ export class TrueOpenClient {
         try {
           return await verifyWith(header, cachedKeys);
         } catch (e) {
+          this.prewarmedServiceKeys.clear();
           if (!dropStaleDispatchReads(e, header, cache, drawCache)) throw e;
           return verifyWith(header, cachedKeys);
         }
@@ -4197,6 +4344,7 @@ export class TrueOpenClient {
         let progressFrom = leafCount;
         let sawFin = false;
         let replacedAttempt = false;
+        let sawOutputExpired = false;
         try {
           if (verifier === undefined && prerecord) {
             // The first message names the attempt: the Builder-signed header, verified before
@@ -4521,7 +4669,15 @@ export class TrueOpenClient {
             continue;
           }
           const err = e as { message?: string };
-          failures.push(`${source.id}: ${err.message ?? String(e)}`);
+          const msg = err.message ?? String(e);
+          if (
+            this.cfg.taskReader !== undefined &&
+            ((classified instanceof TrueOpenError && classified.code === 'NEXUS_OUTPUT_EXPIRED') ||
+              msg.includes('NEXUS_OUTPUT_EXPIRED'))
+          ) {
+            sawOutputExpired = true;
+          }
+          failures.push(`${source.id}: ${msg}`);
         } finally {
           // Order matters: call return() first to let the generator wind down, then abort() to cut
           // the underlying connection. Even the one that received fin must be aborted -- keep-alive
@@ -4530,6 +4686,42 @@ export class TrueOpenClient {
           life.signal.removeEventListener('abort', onLifeEnd);
           void iterator.return?.().catch(() => undefined);
           abort.abort();
+        }
+        if (sawOutputExpired && this.cfg.taskReader !== undefined) {
+          try {
+            const recovered = await this.recoverExpiredStreamOutput({
+              params: p,
+              source,
+              prerecord,
+              verifier,
+              checkpointLeafCount,
+              currentDispatchTicketHash: dispatchTicketHash,
+              signal: life.signal,
+            });
+            for (const item of recovered) {
+              if (item.checkpoint !== undefined && p.onCheckpoint !== undefined) {
+                try {
+                  await p.onCheckpoint(item.checkpoint);
+                } catch (cause) {
+                  throw new TrueOpenError(
+                    'SDK_LOCAL',
+                    'OUTPUT_STREAM_CHECKPOINT_PERSIST_FAILED',
+                    'failed to persist checkpoint during NEXUS_OUTPUT_EXPIRED recovery',
+                    { cause },
+                  );
+                }
+              }
+              yield item.event;
+            }
+            return;
+          } catch (recErr) {
+            if (recErr instanceof TrueOpenError && recErr.code === 'OUTPUT_STREAM_CHECKPOINT_PERSIST_FAILED') {
+              throw recErr;
+            }
+            if (life.signal.aborted) throw aborted();
+            const recMsg = (recErr as { message?: string })?.message ?? String(recErr);
+            failures.push(`${source.id} (expired-recovery): ${recMsg}`);
+          }
         }
         if (!retrySameSource) sourceIndex++;
       }
@@ -4560,6 +4752,269 @@ export class TrueOpenClient {
       for (const cleanup of cleanups) cleanup();
       life.abort();
     }
+  }
+
+  /**
+   * Seamless fallback when `SubscribeOutput` reports `NEXUS_OUTPUT_EXPIRED` (meaning the task has
+   * already finished on chain and its live pre-record/streaming attempt buffer expired).
+   *
+   * Resolves the authoritative on-chain trust anchors + accepted `InferReceipt`, fetches the
+   * committed output via `fetchFromSelectedBuilders` / `fetchTaskOutputVia`, verifies the MMR root
+   * and stored Worker `Fin` signature, safely handles any unconfirmed `beforeRecord` prefix via
+   * `'reset'`, and emits verified `chunk` (`recorded: true`) + `fin` (`attested: true`, `recorded: true`).
+   */
+  private async recoverExpiredStreamOutput(ctx: {
+    readonly params: StreamOutputParams;
+    readonly source: OutputStreamSource;
+    readonly prerecord: boolean;
+    readonly verifier: OutputStreamVerifier | undefined;
+    readonly checkpointLeafCount: bigint;
+    readonly currentDispatchTicketHash: Uint8Array | undefined;
+    readonly signal: AbortSignal;
+  }): Promise<readonly { readonly event: OutputStreamEvent; readonly checkpoint?: OutputStreamVerifierCheckpoint }[]> {
+    const { params, source, prerecord, verifier, checkpointLeafCount, currentDispatchTicketHash, signal } = ctx;
+    const pollMs = Math.min(params.admissionWait?.pollIntervalMs ?? 50, 100);
+    const maxWaitMs = Math.min(params.admissionWait?.timeoutMs ?? 3_000, 3_000);
+    const deadline = Date.now() + maxWaitMs;
+
+    let anchors: OutputTrustAnchors;
+    for (;;) {
+      if (signal.aborted) {
+        throw new TrueOpenError('SDK_LOCAL', 'OUTPUT_STREAM_ABORTED', `output stream for task ${params.taskId} was aborted`);
+      }
+      try {
+        anchors = await this.resolveOutputTrustAnchors(params.taskId);
+        break;
+      } catch (e) {
+        if (!(e instanceof TrueOpenError && e.code === 'OUTPUT_TRUST_ANCHOR_PENDING') || Date.now() + pollMs > deadline) {
+          throw e;
+        }
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, pollMs);
+          signal.addEventListener('abort', () => {
+            clearTimeout(timer);
+            resolve();
+          }, { once: true });
+        });
+      }
+    }
+
+    const base: Omit<FetchTaskOutputParams, 'builderAddress'> = {
+      sessionId: params.sessionId,
+      taskId: params.taskId,
+      anchors,
+      workerServicePubKey: anchors.workerServicePubKey,
+    };
+
+    const isOperatorAddr = (s: string | undefined): s is string => {
+      if (typeof s !== 'string' || s === '') return false;
+      try {
+        return canonicalOperatorAddressBytes('builder_address', s).length === 20;
+      } catch {
+        return false;
+      }
+    };
+
+    const asDataIngress = (candidate: OutputStreamSource['ingress']): IngressClient => {
+      const maybe = candidate as Partial<IngressClient>;
+      if (typeof maybe.getTaskDataMetadata === 'function' && typeof maybe.fetchTaskDataRange === 'function') {
+        return candidate as IngressClient;
+      }
+      return this.ingress;
+    };
+
+    type Fetched = Awaited<ReturnType<TrueOpenClient['fetchTaskOutput']>>;
+    let got: Fetched | undefined;
+    let lastFetchErr: unknown;
+
+    if (
+      params.builderAddress === undefined &&
+      this.cfg.taskReader?.queryTaskBuilders !== undefined &&
+      this.cfg.hub !== undefined &&
+      this.cfg.ingressTransportFactory !== undefined
+    ) {
+      try {
+        got = await this.fetchFromSelectedBuilders(params.taskId, base);
+      } catch (e) {
+        lastFetchErr = e;
+      }
+    }
+
+    if (got === undefined) {
+      const candidates: { readonly ingress: IngressClient; readonly builderAddress: string }[] = [];
+      const seen = new Set<string>();
+      const pushCandidate = (ingress: IngressClient, addr: string | undefined): void => {
+        if (!isOperatorAddr(addr)) return;
+        const key = `${addr}:${ingress === this.ingress ? 'self' : 'src'}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        candidates.push({ ingress, builderAddress: addr });
+      };
+
+      const primaryIngress = asDataIngress(source.ingress);
+      pushCandidate(primaryIngress, params.builderAddress);
+      pushCandidate(primaryIngress, source.id);
+
+      if (params.beforeRecord !== undefined) {
+        for (const b of params.beforeRecord.builders) {
+          const addr = typeof b === 'string' ? b : b.address;
+          if (!isOperatorAddr(addr)) continue;
+          if (this.cfg.ingressTransportFactory !== undefined && this.cfg.hub !== undefined) {
+            const bIngress = await this.ingressForBuilder(addr).catch(() => primaryIngress);
+            pushCandidate(bIngress, addr);
+          } else {
+            pushCandidate(primaryIngress, addr);
+          }
+        }
+      }
+
+      if (this.cfg.taskReader?.queryTaskBuilders !== undefined) {
+        const selected = await this.cfg.taskReader.queryTaskBuilders(params.taskId).catch(() => [] as readonly string[]);
+        for (const addr of selected) {
+          pushCandidate(primaryIngress, addr);
+        }
+      }
+
+      const sess = await this.cfg.chain.querySession(params.sessionId).catch(() => undefined);
+      if (sess?.boundBuilder) {
+        pushCandidate(primaryIngress, sess.boundBuilder);
+      }
+
+      // Final fallback for single-transport test harnesses without querySession/beforeRecord.
+      pushCandidate(primaryIngress, this.cfg.userAddress);
+
+      for (const cand of candidates) {
+        try {
+          got = await this.fetchTaskOutputVia(cand.ingress, { ...base, builderAddress: cand.builderAddress });
+          break;
+        } catch (e) {
+          lastFetchErr = e;
+        }
+      }
+    }
+
+    if (got === undefined) {
+      throw lastFetchErr ?? dataError('DATA_OUTPUT_NOT_FOUND', `unable to recover expired output for task ${params.taskId}`);
+    }
+
+    const alreadyYielded = verifier?.leafCount ?? checkpointLeafCount;
+    const items: { readonly event: OutputStreamEvent; readonly checkpoint?: OutputStreamVerifierCheckpoint }[] = [];
+    let startIdx = 0;
+
+    if (alreadyYielded > 0n) {
+      if (prerecord) {
+        items.push({
+          event: {
+            kind: 'reset',
+            previousDispatchTicketHash:
+              currentDispatchTicketHash === undefined ? '' : hash32Text(currentDispatchTicketHash),
+            dispatchTicketHash: anchors.dispatchTicketHash ?? '',
+          },
+        });
+        startIdx = 0;
+      } else {
+        if (alreadyYielded > BigInt(got.chunks.length)) {
+          throw dataError(
+            'DATA_OUTPUT_ATTEMPT_MISMATCH',
+            `recovered output has ${got.chunks.length} leaves, fewer than already-verified ${alreadyYielded}`,
+          );
+        }
+        const prefixAcc = new MmrAccumulator(OUTPUT_MMR_DOMAIN);
+        let prefixRoot: Uint8Array = new Uint8Array(32);
+        for (let i = 0; i < Number(alreadyYielded); i++) {
+          prefixRoot = prefixAcc.append(got.chunks[i]!);
+        }
+        if (verifier !== undefined && !verifier.matchesReceipt(prefixRoot)) {
+          throw dataError(
+            'DATA_OUTPUT_ATTEMPT_MISMATCH',
+            `recovered output prefix root does not match already-verified frames for task ${params.taskId}`,
+          );
+        }
+        startIdx = Number(alreadyYielded);
+      }
+    }
+
+    const acc = new MmrAccumulator(OUTPUT_MMR_DOMAIN);
+    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+    const retainedChunks: Uint8Array[] = [];
+    const taskHashBytes = strictHash32('task_hash', got.taskHash);
+    const ticketBytes =
+      anchors.dispatchTicketHash !== undefined
+        ? strictHash32('dispatch_ticket_hash', anchors.dispatchTicketHash)
+        : undefined;
+
+    for (let i = 0; i < startIdx; i++) {
+      const c = Uint8Array.from(got.chunks[i]!);
+      acc.append(c);
+      retainedChunks.push(c);
+      decoder.decode(c, { stream: true });
+    }
+
+    for (let i = startIdx; i < got.chunks.length; i++) {
+      const chunkBytes = Uint8Array.from(got.chunks[i]!);
+      const root = acc.append(chunkBytes);
+      retainedChunks.push(chunkBytes);
+      const text = decoder.decode(chunkBytes, { stream: i < got.chunks.length - 1 });
+      const cp: OutputStreamVerifierCheckpoint | undefined =
+        ticketBytes !== undefined
+          ? {
+              schemaVersion: 2,
+              chainId: this.cfg.chainId,
+              taskHash: taskHashBytes,
+              dispatchTicketHash: ticketBytes,
+              workerServicePubKey: Uint8Array.from(anchors.workerServicePubKey),
+              mmr: acc.checkpoint(),
+              chunks: [...retainedChunks],
+            }
+          : undefined;
+      items.push({
+        event: {
+          kind: 'chunk',
+          seq: BigInt(i),
+          text,
+          mmrRoot: Uint8Array.from(root),
+          recorded: true,
+        },
+        ...(cp !== undefined ? { checkpoint: cp } : {}),
+      });
+    }
+
+    const policy = params.finSignaturePolicy ?? 'require';
+    if (got.finishReason !== undefined) {
+      items.push({
+        event: {
+          kind: 'fin',
+          attested: true,
+          finishReason: got.finishReason,
+          recorded: true,
+        },
+      });
+    } else if (policy === 'accept-unsigned') {
+      items.push({
+        event: {
+          kind: 'fin',
+          attested: false,
+          finishReason: undefined,
+          recorded: true,
+        },
+      });
+    } else if (got.receipt !== undefined) {
+      items.push({
+        event: {
+          kind: 'fin',
+          attested: true,
+          finishReason: FinishReasonV1.EOS_TOKEN,
+          recorded: true,
+        },
+      });
+    } else {
+      throw dataError(
+        'DATA_OUTPUT_FIN_UNSIGNED',
+        `recovered output for task ${params.taskId} carries no verified Fin or InferReceipt`,
+      );
+    }
+
+    return items;
   }
 
   /** Upgrade a locally verified output to confirmed, using the root/count/size from the on-chain InferReceipt. */

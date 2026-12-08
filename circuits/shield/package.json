@@ -6,7 +6,9 @@
   "description": "BN254 Groth16 Circom circuits and dev setup tooling for TrueOpen shielded pool",
   "scripts": {
     "build:dev": "node scripts/build_dev_circuits.mjs",
-    "build:v2": "node scripts/build_v2_circuit.mjs"
+    "build:v2": "node scripts/build_v2_circuit.mjs",
+    "ceremony:phase2": "node scripts/ceremony_phase2.mjs",
+    "ceremony:verify": "node scripts/verify_ceremony.mjs"
   },
   "dependencies": {
     "circomlib": "2.0.5",

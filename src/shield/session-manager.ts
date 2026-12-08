@@ -1,0 +1,1093 @@
+import { createRouterTransport } from '@connectrpc/connect';
+import { randomBytes } from '@noble/hashes/utils';
+import { TrueOpenClient } from '../client';
+import type { FacadeHubReader, TrueOpenClientConfig } from '../client';
+import { canonicalAccountAddressBytes, canonicalOperatorAddressBytes } from '../codec/address';
+import { canonicalHashBytes, uint64BE } from '../codec/domain-hash';
+import { hash32Text, strictHash32 } from '../codec/hash32';
+import { TrueOpenError } from '../errors/errors';
+import { FastInferenceSession } from '../fast-session';
+import type { FastBuilderStreamClient, FastInferenceSessionConfig, FastWarmupResult } from '../fast-session';
+import type { OpenTaskBuilderResult } from '../client';
+import { generateIsolatedOwnerKey, signIsolatedSessionOwnerProof } from '../session/isolated-session';
+import type { IsolatedOwnerKeyMaterial, SignedIsolatedSessionOwnerProof } from '../session/isolated-session';
+import { generateSessionKey } from '../session/registered-session-key';
+import type { SessionKeyMaterial } from '../session/registered-session-key';
+import { privateKeyTypedDataSigner } from '../signer/typed-data-signer';
+import type { ChainClient } from '../transport/chain-client';
+import { SESSION_FUNDING_TYPE_URL, encodeWithdrawSession } from '../transport/session-funding';
+import type { WithdrawSessionResult } from '../transport/session-funding';
+import type { SessionKeyGrant } from '../transport/task-msgs';
+import type { StreamStateView } from '../types/node';
+import { bytesEqual, toHex } from '../util/bytes';
+import {
+  buildCreateSessionV2Witness,
+  proveShieldFast,
+  witnessNullifiersBytes,
+} from './groth16';
+import type {
+  ProveShieldFastOptions,
+  ShieldFastProofResult,
+  ShieldWitnessInputNote,
+} from './groth16';
+import { SHIELD_MEMO_NOTE_KIND, deriveShieldViewingKey, encryptShieldMemo } from './memo';
+import {
+  deriveNoteCommitment,
+  deriveNoteSecret,
+  deriveOwnerBinding,
+  deriveShieldKeys,
+  generateNoteRandomness,
+  parseShieldAmount,
+  shieldCreateSessionBindingV1,
+} from './notes';
+import type { ShieldKeyMaterial, ShieldMerkleTree } from './notes';
+import { SHIELD_FIELD_BYTES } from './poseidon';
+import type { RelayCreateShieldedSessionParams, ShieldRelayClient } from './relay-client';
+import type { ShieldWalletScanner } from './scanner';
+import { SHIELD_TYPE_URL, encodeMsgDepositShield } from './shield-msgs';
+
+/** Default V2 universal circuit version (`ShieldJoinSplitV2(32, 2, 2)`). */
+export const DEFAULT_SHIELD_V2_CIRCUIT_VERSION = 5;
+/** Default root-history freshness ceiling (`x/shield` root history window). */
+export const DEFAULT_SHIELD_MAX_ANCHOR_AGE_BLOCKS = 100n;
+/** Default delegated session-key grant lifetime in blocks. */
+export const DEFAULT_SHIELD_SESSION_KEY_EXPIRY_BLOCKS = 5_000n;
+/** Default minimum remaining session-key lifetime required to consume a pre-proved ticket. */
+export const DEFAULT_MIN_SESSION_KEY_REMAINING_BLOCKS = 50n;
+
+const ZERO32 = new Uint8Array(SHIELD_FIELD_BYTES);
+const EMPTY_BYTES = new Uint8Array(0);
+const SESSION_ID_DOMAIN_BYTES = new TextEncoder().encode('TRUEOPEN_SESSION_V1');
+const NOOP_INGRESS_TRANSPORT = createRouterTransport(() => {});
+
+export interface ShieldNoteSourceSnapshot {
+  /** 1 or more spendable input notes with Merkle authentication paths against `merkleRoot`. */
+  readonly notes: readonly ShieldWitnessInputNote[];
+  /** 32-byte canonical BN254 Fr Merkle root of the tree snapshot. */
+  readonly merkleRoot: Uint8Array;
+  /** Latest known block height when this snapshot was read. */
+  readonly currentHeight: bigint;
+}
+
+export interface PreparedShieldedChangeNote {
+  readonly amount: bigint;
+  readonly rho: Uint8Array;
+  readonly noteSecret: Uint8Array;
+  readonly ownerBinding: Uint8Array;
+  readonly commitment: Uint8Array;
+  readonly encryptedMemo: Uint8Array;
+}
+
+export interface PreparedShieldedRefundTarget {
+  readonly rho: Uint8Array;
+  readonly noteSecret: Uint8Array;
+  readonly ownerBinding: Uint8Array;
+  readonly encryptedMemo: Uint8Array;
+}
+
+export interface PreparedShieldedSessionTicket {
+  readonly ticketId: string;
+  readonly createdAtMs: number;
+  readonly snapshotHeight: bigint;
+  readonly circuitVersion: number;
+  readonly merkleRoot: Uint8Array;
+  readonly merkleRootHex: string;
+  /** Unlinkable one-time isolated session owner keypair. */
+  readonly ownerKey: IsolatedOwnerKeyMaterial;
+  readonly ownerProof: SignedIsolatedSessionOwnerProof;
+  /** Deterministic session ID derived from `(ownerKey.addressBytes, nonce = 0)`. */
+  readonly expectedSessionId: string;
+  /** Delegated one-time session key registered in the same `MsgCreateShieldedSession`. */
+  readonly sessionKey: SessionKeyMaterial;
+  readonly sessionKeyGrant: SessionKeyGrant;
+  /** Spent input note leaf indices (real notes only). */
+  readonly inputLeafIndices: readonly bigint[];
+  /** Canonical 32-byte nullifiers (`[nf0, nf1]`, including any synthesized slot-1 dummy nullifier). */
+  readonly nullifiers: readonly Uint8Array[];
+  readonly initialDeposit: bigint;
+  readonly adminReserve: bigint;
+  readonly relayFee: bigint;
+  readonly relayerAddress: string;
+  readonly initialBuilder: string;
+  readonly changeNote: PreparedShieldedChangeNote;
+  readonly refundTarget: PreparedShieldedRefundTarget;
+  readonly proofResult: ShieldFastProofResult;
+  /** Fully assembled `RelayCreateShieldedSessionParams` ready for immediate 0ms submission. */
+  readonly relayParams: RelayCreateShieldedSessionParams;
+}
+
+export interface ShieldedRelayOutcome {
+  /** Confirmed or deterministic 32-byte session ID (`0x` + 64 hex or 32-byte `Uint8Array`). */
+  readonly sessionId?: string | Uint8Array;
+  readonly txHash?: string | Uint8Array;
+  readonly changeLeafIndex?: bigint;
+  readonly newRoot?: Uint8Array;
+  readonly confirmedHeight?: bigint;
+}
+
+export interface CloseAndReshieldOptions {
+  /**
+   * Estimated Cosmos tx fee in atomic units consumed by `MsgWithdrawSession(close=true)`
+   * (and optional reshield deposit), deducted from `ticket.adminReserve` to compute
+   * `unusedAdminReserve` (default `0n`).
+   */
+  readonly estimatedCloseFee?: bigint | string;
+  /**
+   * Optional explicit amount of unused `admin_reserve` to re-deposit into `x/shield` as an
+   * unlinkable self-encrypted deposit note from the one-time `ownerKey.address`. When omitted,
+   * uses `unusedAdminReserve` if `>= minReshieldAmount` (when `minReshieldAmount` is set and `> 0n`).
+   */
+  readonly reshieldAmount?: bigint | string;
+  /** Minimum shield denomination required to attach a `MsgDepositShield` reshield note (default `100_000n`). */
+  readonly minReshieldAmount?: bigint;
+  /** Optional chain writer bound to the one-time `ownerKey` to execute `withdrawSession({ close: true })` immediately. */
+  readonly ownerChainClient?: Pick<ChainClient, 'withdrawSession'>;
+}
+
+export interface PreparedReshieldDeposit {
+  readonly amount: bigint;
+  readonly depositorAddress: string;
+  readonly rho: Uint8Array;
+  readonly noteSecretCommitment: Uint8Array;
+  readonly ownerBinding: Uint8Array;
+  readonly expectedNoteCommitment: Uint8Array;
+  readonly encryptedMemo: Uint8Array;
+  readonly msgTypeUrl: typeof SHIELD_TYPE_URL.depositShield;
+  readonly msgBytes: Uint8Array;
+}
+
+export interface CloseAndReshieldResult {
+  readonly sessionId: string;
+  readonly ownerAddress: string;
+  readonly closeMsgTypeUrl: typeof SESSION_FUNDING_TYPE_URL.withdrawSession;
+  /** Protobuf-encoded `task.v1.MsgWithdrawSession` (`action = close`) signed by `ownerAddress`. */
+  readonly closeMsgBytes: Uint8Array;
+  /** Session's shielded refund note target (`refundOwnerBinding` + `refundRho`) where remaining session deposit returns. */
+  readonly sessionRefundTarget: PreparedShieldedRefundTarget;
+  /** Unused `admin_reserve` remaining on `ownerKey.address` after `estimatedCloseFee`. */
+  readonly unusedAdminReserve: bigint;
+  /** Optional prepared `shield.v1.MsgDepositShield` returning unused `admin_reserve` into the shielded pool without linking to the main wallet. */
+  readonly reshieldDeposit?: PreparedReshieldDeposit;
+  /** Populated when `ownerChainClient` (or `config.onCloseSession`) executed the close transaction. */
+  readonly closeTxResult?: WithdrawSessionResult;
+}
+
+export interface AcquiredShieldedSession {
+  readonly sessionId: string;
+  /** Initialized `FastInferenceSession` bound to the one-time `ownerKey` and delegated `sessionKey`. */
+  readonly fastSession: FastInferenceSession;
+  readonly client: TrueOpenClient;
+  readonly ticket: PreparedShieldedSessionTicket;
+  readonly relayOutcome: ShieldedRelayOutcome;
+  /** Resolves once background Builder connection & `drawCache` warmup finishes. */
+  readonly warmupPromise: Promise<FastWarmupResult | undefined>;
+  readonly metrics: {
+    /** Foreground Groth16 proving wait (`0` when a pre-proved background ticket was consumed!). */
+    readonly foregroundProveMs: number;
+    /** Background Groth16 proving duration (`ms`) that produced this ticket. */
+    readonly backgroundProveMs: number;
+    /** Total foreground ticket checkout + anchor check + relay confirmation latency (`ms`). */
+    readonly checkoutAndRelayMs: number;
+    readonly usedPreProvedTicket: boolean;
+    readonly regeneratedStaleTicket: boolean;
+  };
+  /** Prepares (and optionally broadcasts) session closure + unused `admin_reserve` reshielding. */
+  readonly closeAndReshield: (options?: CloseAndReshieldOptions) => Promise<CloseAndReshieldResult>;
+}
+
+export interface AcquireShieldedSessionOptions {
+  /** When `true`, waits for `fastSession.warmup()` before returning (default `false`: warms concurrently!). */
+  readonly awaitWarmup?: boolean;
+  readonly signal?: AbortSignal;
+}
+
+export interface ShieldedSessionManagerConfig {
+  readonly chainId: string;
+  /** 32-byte canonical spend secret `sk`. */
+  readonly spendSecret: Uint8Array;
+  /** Depositor account address (Bech32 `trueopen1...` or 20-byte raw address) bound into input/change/refund notes. */
+  readonly depositAddress: string | Uint8Array;
+  /** Path or bytes of `shield_joinsplit_v2.wasm`. */
+  readonly wasmFile: string | Uint8Array;
+  /** Path or bytes of finalized `shield_joinsplit_v2_final.zkey` (checked against mainnet dev-artifact guard!). */
+  readonly zkeyFile: string | Uint8Array;
+  /** Circuit version (defaults to `5`, `ShieldJoinSplitV2`). */
+  readonly circuitVersion?: number;
+  /** Explicit override for the mainnet dev-artifact guard. */
+  readonly allowDevArtifacts?: boolean;
+
+  /**
+   * Spendable note & Merkle root source: supply either `scanner` (`ShieldWalletScanner`) or a
+   * custom `noteSource` snapshot provider.
+   */
+  readonly scanner?: ShieldWalletScanner;
+  readonly noteSource?: () => Promise<ShieldNoteSourceSnapshot> | ShieldNoteSourceSnapshot;
+  /** Optional latest height reader used for anchor freshness checks (`hub.getLatestHeight` used if omitted). */
+  readonly getCurrentHeight?: () => Promise<bigint> | bigint;
+  /** Optional custom anchor freshness validator (`(ticket) => boolean`). */
+  readonly isAnchorFresh?: (ticket: PreparedShieldedSessionTicket) => Promise<boolean> | boolean;
+  /** Max block age allowed for a pre-proved ticket's Merkle root before transparent regeneration (default `100n`). */
+  readonly maxAnchorAgeBlocks?: bigint;
+
+  /** Optional model profile (`{ modelId, profileVersion }`) pre-warmed by `FastInferenceSession`. */
+  readonly modelId?: string;
+  readonly profileVersion?: number;
+  /** Session initial deposit in atomic units. */
+  readonly depositAmount: bigint | string;
+  /** Canonical `isolated_session_admin_reserve` in atomic units (read from `hub.getIsolatedSessionParams()` if omitted). */
+  readonly adminReserve?: bigint | string;
+  /** Relay fee in atomic units. */
+  readonly relayFee: bigint | string;
+  /** Relayer account address (`trueopen1...`). */
+  readonly relayerAddress: string;
+  /** Initial dispatching Builder operator address (`trueopen1...`; defaults to `relayerAddress`). */
+  readonly initialBuilder?: string;
+  /** Delegated session key grant lifetime in blocks (default `5000n`). */
+  readonly sessionKeyExpiryBlocks?: bigint | number;
+  /** Delegated session key spend cap in atomic units (defaults to `depositAmount`). */
+  readonly sessionKeySpendCap?: bigint | string;
+
+  /** Number of pre-proved tickets to maintain in the background pool (default `1`). */
+  readonly poolSize?: number;
+  /** Run background Groth16 proving inside a Node `worker_threads` Worker (default `true`, with automatic async fallback). */
+  readonly useWorkerThread?: boolean;
+  /** Additional `proveShieldFast` options (e.g. `rapidsnarkBin`, `snarkjsPath`, custom `prover`). */
+  readonly proverOptions?: Omit<ProveShieldFastOptions, 'chainId' | 'allowDevArtifacts'>;
+
+  /**
+   * Relayer callback (`relayCreateSession`) or `ShieldRelayClient` instance used to submit
+   * `MsgCreateShieldedSession` anonymously without user gas or wallet linkage.
+   */
+  readonly relayCreateSession?: (
+    params: RelayCreateShieldedSessionParams,
+    ticket: PreparedShieldedSessionTicket,
+  ) => Promise<ShieldedRelayOutcome>;
+  readonly relayClient?: Pick<ShieldRelayClient, 'relayCreateShieldedSession'>;
+
+  /**
+   * Optional factory or base `TrueOpenClientConfig` for building the `TrueOpenClient` bound to
+   * each session's unlinkable one-time `ownerKey` & delegated `sessionKey`.
+   */
+  readonly createSessionClient?: (context: {
+    readonly sessionId: string;
+    readonly ticket: PreparedShieldedSessionTicket;
+  }) => TrueOpenClient | Promise<TrueOpenClient>;
+  readonly baseClientConfig?: Omit<TrueOpenClientConfig, 'chainId' | 'userAddress' | 'wallet'>;
+  readonly hub?: FacadeHubReader;
+  readonly fastSessionOptions?: Omit<
+    FastInferenceSessionConfig,
+    'client' | 'sessionId' | 'defaultModel' | 'initialOrderSequence' | 'initialSessionState'
+  >;
+  readonly builderClientFactory?: (builder: OpenTaskBuilderResult) => FastBuilderStreamClient;
+  /** Optional callback executed by `closeAndReshield()` when closing a shielded session. */
+  readonly onCloseSession?: (plan: Omit<CloseAndReshieldResult, 'closeTxResult'>) => Promise<WithdrawSessionResult | undefined>;
+}
+
+function invalidManager(why: string): TrueOpenError {
+  return new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SHIELD_INVALID', `ShieldedSessionManager: ${why}`);
+}
+
+/** Derives deterministic `TRUEOPEN_SESSION_V1` session ID for `(ownerAddr20, nonce)`. */
+export function deriveExpectedSessionIdV1(ownerAddressBytes: Uint8Array, nonce = 0n): string {
+  if (ownerAddressBytes.length !== 20) {
+    throw invalidManager(`ownerAddressBytes must be 20 bytes, got ${ownerAddressBytes.length}`);
+  }
+  return hash32Text(canonicalHashBytes(SESSION_ID_DOMAIN_BYTES, ownerAddressBytes, uint64BE(nonce)));
+}
+
+function parsePositiveAmount(field: string, value: bigint | string): bigint {
+  const str = typeof value === 'bigint' ? value.toString(10) : value;
+  return BigInt(parseShieldAmount(field, str, true));
+}
+
+function parseNonNegativeAmount(field: string, value: bigint | string): bigint {
+  const str = typeof value === 'bigint' ? value.toString(10) : value;
+  return BigInt(parseShieldAmount(field, str, false));
+}
+
+/**
+ * Production Zero-Wait Privacy UX engine (`ShieldedSessionManager`):
+ *
+ * Pre-computes unlinkable one-time `(ownerKey, sessionKey)` credentials and real `ShieldJoinSplitV2`
+ * (`circuit_version = 5`) Groth16 `CreateShieldedSession` proofs **ahead of time in the background**
+ * (via `worker_threads` with automatic in-process async fallback), so foreground `acquireSession()`
+ * incurs **`0ms` Groth16 proving latency** and returns a ready-to-stream `FastInferenceSession`
+ * while warming Builder connections concurrently with relay confirmation.
+ */
+export class ShieldedSessionManager {
+  readonly chainId: string;
+  readonly keys: ShieldKeyMaterial;
+  readonly viewingKey: Uint8Array;
+  readonly depositAddressBytes: Uint8Array;
+  readonly circuitVersion: number;
+  readonly poolSize: number;
+
+  private readonly cfg: ShieldedSessionManagerConfig;
+  private readonly relayerAddress: string;
+  private readonly initialBuilder: string;
+  private readonly initialDeposit: bigint;
+  private readonly relayFee: bigint;
+  private cachedAdminReserve: bigint | undefined;
+
+  private readonly readyTickets: PreparedShieldedSessionTicket[] = [];
+  private readonly prebuiltSessions = new WeakMap<
+    PreparedShieldedSessionTicket,
+    { readonly client: TrueOpenClient; readonly fastSession: FastInferenceSession }
+  >();
+  private readonly reservedNullifiersHex = new Set<string>();
+  private readonly inflightJobs = new Set<Promise<PreparedShieldedSessionTicket>>();
+  private readonly pendingTreeAppends: {
+    readonly leafIndex: bigint;
+    readonly commitment: Uint8Array;
+  }[] = [];
+
+  constructor(config: ShieldedSessionManagerConfig) {
+    if (typeof config.chainId !== 'string' || config.chainId.trim() === '') {
+      throw invalidManager('chainId must be non-empty');
+    }
+    if (config.scanner === undefined && config.noteSource === undefined) {
+      throw invalidManager('either scanner (ShieldWalletScanner) or noteSource must be provided');
+    }
+    if (config.relayCreateSession === undefined && config.relayClient === undefined) {
+      throw invalidManager('either relayCreateSession callback or relayClient (ShieldRelayClient) must be provided');
+    }
+
+    this.cfg = config;
+    this.chainId = config.chainId;
+    this.keys = deriveShieldKeys(config.spendSecret);
+    this.viewingKey = deriveShieldViewingKey(config.spendSecret);
+    this.depositAddressBytes =
+      config.depositAddress instanceof Uint8Array
+        ? config.depositAddress.length === 20
+          ? new Uint8Array(config.depositAddress)
+          : (() => {
+              throw invalidManager(`depositAddress must be 20 bytes, got ${config.depositAddress.length}`);
+            })()
+        : canonicalAccountAddressBytes('deposit_address', config.depositAddress);
+
+    this.circuitVersion = config.circuitVersion ?? DEFAULT_SHIELD_V2_CIRCUIT_VERSION;
+    this.initialDeposit = parsePositiveAmount('depositAmount', config.depositAmount);
+    this.relayFee = parseNonNegativeAmount('relayFee', config.relayFee);
+    if (config.adminReserve !== undefined) {
+      this.cachedAdminReserve = parsePositiveAmount('adminReserve', config.adminReserve);
+    }
+
+    canonicalAccountAddressBytes('relayer_address', config.relayerAddress);
+    this.relayerAddress = config.relayerAddress;
+    this.initialBuilder = config.initialBuilder ?? config.relayerAddress;
+    canonicalOperatorAddressBytes('initial_builder', this.initialBuilder);
+
+    const poolSize = config.poolSize ?? 1;
+    if (!Number.isInteger(poolSize) || poolSize < 0) {
+      throw invalidManager('poolSize must be a non-negative integer');
+    }
+    this.poolSize = poolSize;
+  }
+
+  /** Number of pre-proved tickets currently ready in memory for 0ms checkout. */
+  get readyTicketCount(): number {
+    return this.readyTickets.length;
+  }
+
+  /** Number of background Groth16 ticket jobs currently proving. */
+  get inflightTicketCount(): number {
+    return this.inflightJobs.size;
+  }
+
+  /**
+   * Starts pre-proving 1 `PreparedShieldedSessionTicket` in the background (non-blocking when
+   * `useWorkerThread !== false`), adding it to the ready ticket pool on completion.
+   */
+  prepareNextSessionInBackground(): Promise<PreparedShieldedSessionTicket> {
+    let job!: Promise<PreparedShieldedSessionTicket>;
+    job = this.proveFreshTicket(true)
+      .then((ticket) => {
+        this.readyTickets.push(ticket);
+        return ticket;
+      })
+      .finally(() => {
+        this.inflightJobs.delete(job);
+      });
+    this.inflightJobs.add(job);
+    return job;
+  }
+
+  /** Fills the background pre-proved ticket pool up to `this.poolSize` (at least 1 if `poolSize === 0`). */
+  async warmupPool(targetCount = Math.max(1, this.poolSize)): Promise<readonly PreparedShieldedSessionTicket[]> {
+    const needed = Math.max(0, targetCount - (this.readyTickets.length + this.inflightJobs.size));
+    const jobs: Promise<PreparedShieldedSessionTicket>[] = [...this.inflightJobs];
+    for (let i = 0; i < needed; i++) {
+      jobs.push(this.prepareNextSessionInBackground());
+    }
+    await Promise.all(jobs);
+    return [...this.readyTickets];
+  }
+
+  private flushPendingTreeAppends(): void {
+    if (this.pendingTreeAppends.length === 0 || this.cfg.scanner === undefined) {
+      this.pendingTreeAppends.length = 0;
+      return;
+    }
+    const items = this.pendingTreeAppends.splice(0, this.pendingTreeAppends.length);
+    for (const item of items) {
+      if (item.leafIndex === this.cfg.scanner.tree.leafCount) {
+        this.cfg.scanner.tree.insert(item.commitment);
+      }
+    }
+  }
+
+  private maybeRefillPoolInBackground(): void {
+    const hasPendingTree = this.pendingTreeAppends.length > 0;
+    const needed = this.poolSize - (this.readyTickets.length + this.inflightJobs.size);
+    if (!hasPendingTree && needed <= 0) return;
+    // Defer 32-level Merkle tree hash update + next-ticket witness generation to the next macrotask
+    // so foreground acquireSession() checkout + relay completes in <1ms!
+    setTimeout(() => {
+      this.flushPendingTreeAppends();
+      const stillNeeded = this.poolSize - (this.readyTickets.length + this.inflightJobs.size);
+      for (let i = 0; i < stillNeeded; i++) {
+        void this.prepareNextSessionInBackground().catch(() => undefined);
+      }
+    }, 0);
+  }
+
+  private releaseTicketReservation(ticket: PreparedShieldedSessionTicket): void {
+    for (const nf of ticket.nullifiers) {
+      this.reservedNullifiersHex.delete(toHex(nf));
+    }
+  }
+
+  private async resolveAdminReserve(): Promise<bigint> {
+    if (this.cachedAdminReserve !== undefined) return this.cachedAdminReserve;
+    const hub = this.cfg.hub ?? this.cfg.baseClientConfig?.hub;
+    if (hub?.getIsolatedSessionParams !== undefined) {
+      const iso = await hub.getIsolatedSessionParams();
+      this.cachedAdminReserve = parsePositiveAmount('isolated_session_admin_reserve', iso.adminReserve);
+      return this.cachedAdminReserve;
+    }
+    throw invalidManager('adminReserve is required when hub.getIsolatedSessionParams is unavailable');
+  }
+
+  private async selectInputsAndSnapshot(requiredTotal: bigint): Promise<{
+    readonly selected: readonly [ShieldWitnessInputNote] | readonly [ShieldWitnessInputNote, ShieldWitnessInputNote];
+    readonly merkleRoot: Uint8Array;
+    readonly currentHeight: bigint;
+  }> {
+    this.flushPendingTreeAppends();
+    let candidates: readonly ShieldWitnessInputNote[];
+    let merkleRoot: Uint8Array;
+    let currentHeight: bigint;
+
+    if (this.cfg.noteSource !== undefined) {
+      const snap = await this.cfg.noteSource();
+      candidates = snap.notes.filter((n) => !this.reservedNullifiersHex.has(toHex(n.nullifier)));
+      merkleRoot = new Uint8Array(snap.merkleRoot);
+      currentHeight = snap.currentHeight;
+    } else {
+      const scanner = this.cfg.scanner!;
+      const tree: ShieldMerkleTree = scanner.tree;
+      if (tree.leafCount === 0n) {
+        throw invalidManager('scanner Merkle tree is empty; sync leaves before preparing a shielded session');
+      }
+      const rawHeight =
+        this.cfg.getCurrentHeight !== undefined
+          ? await this.cfg.getCurrentHeight()
+          : this.cfg.hub !== undefined
+            ? await this.cfg.hub.getLatestHeight()
+            : tree.leafCount;
+      currentHeight = rawHeight;
+      merkleRoot = tree.root;
+      const unspent = scanner
+        .getSpendableNotes()
+        .filter((n) => !this.reservedNullifiersHex.has(toHex(n.nullifier)));
+      candidates = unspent.map((n) => scanner.buildInputWitness(n.leafIndex));
+    }
+
+    const sorted = [...candidates]
+      .filter((n) => BigInt(n.amount) > 0n)
+      .sort((a, b) => (BigInt(b.amount) > BigInt(a.amount) ? 1 : BigInt(b.amount) < BigInt(a.amount) ? -1 : 0));
+
+    // Prefer a single note covering requiredTotal; else combine 2 notes (V2 2-in JoinSplit).
+    const single = sorted.find((n) => BigInt(n.amount) >= requiredTotal);
+    if (single !== undefined) {
+      return { selected: [single], merkleRoot, currentHeight };
+    }
+    for (let i = 0; i < sorted.length; i++) {
+      for (let j = i + 1; j < sorted.length; j++) {
+        const a = sorted[i]!;
+        const b = sorted[j]!;
+        if (!bytesEqual(a.nullifier, b.nullifier) && BigInt(a.amount) + BigInt(b.amount) >= requiredTotal) {
+          return { selected: [a, b], merkleRoot, currentHeight };
+        }
+      }
+    }
+
+    throw new TrueOpenError(
+      'SDK_LOCAL',
+      'SHIELD_INSUFFICIENT_SPENDABLE_NOTES',
+      `no 1 or 2 unreserved spendable shield notes cover required total ${requiredTotal.toString(10)}`,
+    );
+  }
+
+  private async proveFreshTicket(reserveNullifiers: boolean): Promise<PreparedShieldedSessionTicket> {
+    const adminReserve = await this.resolveAdminReserve();
+    const requiredOutflow = this.initialDeposit + adminReserve + this.relayFee;
+    const { selected, merkleRoot, currentHeight } = await this.selectInputsAndSnapshot(requiredOutflow);
+
+    const reservedHexes: string[] = [];
+    if (reserveNullifiers) {
+      for (const n of selected) {
+        const h = toHex(n.nullifier);
+        this.reservedNullifiersHex.add(h);
+        reservedHexes.push(h);
+      }
+    }
+
+    try {
+      const totalIn = selected.reduce((sum, n) => sum + BigInt(n.amount), 0n);
+      const changeAmount = totalIn - requiredOutflow;
+
+      // 1. Fresh unlinkable one-time owner key + distinct delegated session key.
+      const ownerKey = generateIsolatedOwnerKey();
+      let sessionKey = generateSessionKey();
+      while (bytesEqual(sessionKey.address, ownerKey.addressBytes)) {
+        sessionKey = generateSessionKey();
+      }
+      const expectedSessionId = deriveExpectedSessionIdV1(ownerKey.addressBytes, 0n);
+
+      const expiryBlocks = BigInt(this.cfg.sessionKeyExpiryBlocks ?? DEFAULT_SHIELD_SESSION_KEY_EXPIRY_BLOCKS);
+      const expiryHeight = (currentHeight > 0n ? currentHeight : 1n) + expiryBlocks;
+      const rawCap = this.cfg.sessionKeySpendCap ?? this.initialDeposit;
+      const spendCap = typeof rawCap === 'bigint' ? rawCap.toString(10) : parseShieldAmount('sessionKeySpendCap', rawCap, false);
+      const sessionKeyGrant: SessionKeyGrant = {
+        sessionKey: sessionKey.address,
+        expiryHeight,
+        spendCap,
+      };
+
+      // 2. Change note & session refund target commitments + 2-byte view-tag self-encrypted memos.
+      let changeNote: PreparedShieldedChangeNote;
+      if (changeAmount > 0n) {
+        const changeRho = generateNoteRandomness();
+        const changeSecret = deriveNoteSecret(this.keys.pk, changeRho);
+        const changeOwnerBinding = deriveOwnerBinding(this.depositAddressBytes, changeSecret);
+        const changeCommitment = deriveNoteCommitment(changeAmount, changeOwnerBinding);
+        const changeEncryptedMemo = encryptShieldMemo(this.viewingKey, {
+          noteKind: SHIELD_MEMO_NOTE_KIND.CHANGE,
+          amount: changeAmount,
+          rho: changeRho,
+        });
+        changeNote = {
+          amount: changeAmount,
+          rho: changeRho,
+          noteSecret: changeSecret,
+          ownerBinding: changeOwnerBinding,
+          commitment: changeCommitment,
+          encryptedMemo: changeEncryptedMemo,
+        };
+      } else {
+        changeNote = {
+          amount: 0n,
+          rho: ZERO32,
+          noteSecret: ZERO32,
+          ownerBinding: ZERO32,
+          commitment: ZERO32,
+          encryptedMemo: EMPTY_BYTES,
+        };
+      }
+
+      const refundRho = generateNoteRandomness();
+      const refundSecret = deriveNoteSecret(this.keys.pk, refundRho);
+      const refundOwnerBinding = deriveOwnerBinding(this.depositAddressBytes, refundSecret);
+      const refundEncryptedMemo = encryptShieldMemo(this.viewingKey, {
+        noteKind: SHIELD_MEMO_NOTE_KIND.REFUND,
+        amount: 0n,
+        rho: refundRho,
+      });
+      const refundTarget: PreparedShieldedRefundTarget = {
+        rho: refundRho,
+        noteSecret: refundSecret,
+        ownerBinding: refundOwnerBinding,
+        encryptedMemo: refundEncryptedMemo,
+      };
+
+      // 3. One-time owner possession proof (`TRUEOPEN_ISOLATED_SESSION_OWNER_PROOF_V1`).
+      const ownerProof = signIsolatedSessionOwnerProof(ownerKey.privateKey, {
+        chainId: this.chainId,
+        funder: { kind: 'SHIELD_POOL' },
+        refundTarget: { kind: 'SHIELD_NOTE', noteCommitment: hash32Text(refundOwnerBinding) },
+        initialBuilder: this.initialBuilder,
+        initialDeposit: this.initialDeposit.toString(10),
+        adminReserve: adminReserve.toString(10),
+        sessionKey: sessionKeyGrant,
+      });
+
+      // 4. `TRUEOPEN_SHIELD_CREATE_SESSION_BINDING_V1` & `ShieldJoinSplitV2` witness + Groth16 proof.
+      const binding = shieldCreateSessionBindingV1({
+        chainId: this.chainId,
+        circuitVersion: this.circuitVersion,
+        relayerAddress: this.relayerAddress,
+        ownerPubkey: ownerKey.compressedPublicKey,
+        initialBuilder: this.initialBuilder,
+        sessionKey: sessionKeyGrant,
+        refundOwnerBinding,
+        initialDeposit: this.initialDeposit,
+        adminReserve,
+        relayFee: this.relayFee,
+        changeCommitment: changeNote.commitment,
+        ...(changeNote.encryptedMemo.length > 0 ? { changeEncryptedMemo: changeNote.encryptedMemo } : {}),
+        refundEncryptedMemo,
+      });
+
+      const witness = buildCreateSessionV2Witness({
+        sk: this.cfg.spendSecret,
+        depositAddress: this.depositAddressBytes,
+        merkleRoot,
+        inputs: selected,
+        initialDeposit: this.initialDeposit,
+        adminReserve,
+        relayFee: this.relayFee,
+        changeAmount,
+        changeRho: changeNote.rho,
+        changeCommitment: changeNote.commitment,
+        refundRho,
+        refundOwnerBinding,
+        bindingHashFr: binding.fr253,
+      });
+      const nullifiers = witnessNullifiersBytes(witness);
+      if (reserveNullifiers) {
+        for (const nf of nullifiers) {
+          const h = toHex(nf);
+          this.reservedNullifiersHex.add(h);
+          reservedHexes.push(h);
+        }
+      }
+
+      const proofResult = await proveShieldFast(witness, this.cfg.wasmFile, this.cfg.zkeyFile, {
+        ...this.cfg.proverOptions,
+        useWorkerThread: this.cfg.useWorkerThread ?? true,
+        allowFallback: this.cfg.proverOptions?.allowFallback ?? true,
+        chainId: this.chainId,
+        ...(this.cfg.allowDevArtifacts !== undefined ? { allowDevArtifacts: this.cfg.allowDevArtifacts } : {}),
+      });
+
+      const relayParams: RelayCreateShieldedSessionParams = {
+        relayerAddress: this.relayerAddress,
+        circuitVersion: this.circuitVersion,
+        proof: proofResult.proof,
+        merkleRoot: new Uint8Array(merkleRoot),
+        nullifiers,
+        changeCommitment: changeNote.commitment,
+        refundOwnerBinding,
+        ownerPubkey: ownerKey.compressedPublicKey,
+        ownerProofSignature: ownerProof.signature,
+        sessionKey: sessionKeyGrant,
+        initialDeposit: this.initialDeposit.toString(10),
+        adminReserve: adminReserve.toString(10),
+        relayFee: this.relayFee.toString(10),
+        initialBuilder: this.initialBuilder,
+        ...(changeNote.encryptedMemo.length > 0 ? { changeEncryptedMemo: changeNote.encryptedMemo } : {}),
+        refundEncryptedMemo,
+      };
+
+      const preparedTicket: PreparedShieldedSessionTicket = {
+        ticketId: `shield-ticket-${toHex(randomBytes(8))}`,
+        createdAtMs: Date.now(),
+        snapshotHeight: currentHeight,
+        circuitVersion: this.circuitVersion,
+        merkleRoot: new Uint8Array(merkleRoot),
+        merkleRootHex: hash32Text(merkleRoot),
+        ownerKey,
+        ownerProof,
+        expectedSessionId,
+        sessionKey,
+        sessionKeyGrant,
+        inputLeafIndices: selected.map((s) => BigInt(s.leafIndex)),
+        nullifiers,
+        initialDeposit: this.initialDeposit,
+        adminReserve,
+        relayFee: this.relayFee,
+        relayerAddress: this.relayerAddress,
+        initialBuilder: this.initialBuilder,
+        changeNote,
+        refundTarget,
+        proofResult,
+        relayParams,
+      };
+
+      // Pre-initialize TrueOpenClient & FastInferenceSession off the foreground critical path!
+      const preClient = await this.buildClientForTicket(expectedSessionId, preparedTicket);
+      const preFastSession = this.buildFastSessionForTicket(expectedSessionId, preClient, preparedTicket);
+      this.prebuiltSessions.set(preparedTicket, { client: preClient, fastSession: preFastSession });
+
+      return preparedTicket;
+    } catch (err) {
+      for (const h of reservedHexes) {
+        this.reservedNullifiersHex.delete(h);
+      }
+      throw err;
+    }
+  }
+
+  private async isTicketAnchorFresh(ticket: PreparedShieldedSessionTicket): Promise<boolean> {
+    if (this.cfg.isAnchorFresh !== undefined) {
+      return await this.cfg.isAnchorFresh(ticket);
+    }
+
+    const maxAge = this.cfg.maxAnchorAgeBlocks ?? DEFAULT_SHIELD_MAX_ANCHOR_AGE_BLOCKS;
+    let currentHeight: bigint | undefined;
+    if (this.cfg.getCurrentHeight !== undefined) {
+      currentHeight = await this.cfg.getCurrentHeight();
+    }
+    if (currentHeight !== undefined) {
+      if (currentHeight > ticket.snapshotHeight && currentHeight - ticket.snapshotHeight > maxAge) {
+        return false;
+      }
+      if (ticket.sessionKeyGrant.expiryHeight <= currentHeight + DEFAULT_MIN_SESSION_KEY_REMAINING_BLOCKS) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private async buildClientForTicket(
+    sessionId: string,
+    ticket: PreparedShieldedSessionTicket,
+  ): Promise<TrueOpenClient> {
+    if (this.cfg.createSessionClient !== undefined) {
+      const custom = await this.cfg.createSessionClient({ sessionId, ticket });
+      if (typeof custom.registerLocalSessionKey === 'function') {
+        custom.registerLocalSessionKey(
+          sessionId,
+          ticket.sessionKey.privateKey,
+          ticket.sessionKeyGrant.expiryHeight,
+          ticket.snapshotHeight,
+        );
+      }
+      return custom;
+    }
+
+    const base = this.cfg.baseClientConfig;
+    const hub = base?.hub ?? this.cfg.hub;
+    const defaultSessionView: StreamStateView = {
+      sessionId,
+      owner: ticket.ownerKey.address,
+      status: 'ACTIVE',
+      boundBuilder: ticket.initialBuilder,
+      balance: ticket.initialDeposit.toString(10),
+      nextExpectedSequence: 0n,
+      lastActiveHeight: ticket.snapshotHeight,
+      openPendingCount: 0n,
+      sessionKey: ticket.sessionKey.address,
+      sessionKeyExpiryHeight: ticket.sessionKeyGrant.expiryHeight,
+      sessionKeySpendCap: ticket.sessionKeyGrant.spendCap,
+      sessionKeySpent: '0',
+      sessionKeySetHeight: ticket.snapshotHeight,
+    };
+
+    const fallbackChain: ChainClient =
+      base?.chain ?? {
+        querySession: async () => defaultSessionView,
+        querySessionNonce: async () => ({ nextSessionNonce: 1n }),
+        createSession: async () => {
+          throw new Error('shielded one-time owner client uses ShieldRelayService');
+        },
+        cancelOrder: async () => {
+          throw new Error('chain writer unconfigured on shielded session client');
+        },
+        updateSessionKey: async () => {
+          throw new Error('chain writer unconfigured on shielded session client');
+        },
+      };
+
+    const client = new TrueOpenClient({
+      ...base,
+      chainId: this.chainId,
+      userAddress: ticket.ownerKey.address,
+      wallet: privateKeyTypedDataSigner(ticket.ownerKey.privateKey),
+      chain: fallbackChain,
+      ingressTransport: base?.ingressTransport ?? NOOP_INGRESS_TRANSPORT,
+      ...(hub !== undefined ? { hub } : {}),
+      chainReadCache: base?.chainReadCache ?? true,
+    });
+
+    client.registerLocalSessionKey(
+      sessionId,
+      ticket.sessionKey.privateKey,
+      ticket.sessionKeyGrant.expiryHeight,
+      ticket.snapshotHeight,
+    );
+    return client;
+  }
+
+  private buildFastSessionForTicket(
+    sid: string,
+    c: TrueOpenClient,
+    t: PreparedShieldedSessionTicket,
+  ): FastInferenceSession {
+    const initialSessionState: StreamStateView = {
+      sessionId: sid,
+      owner: t.ownerKey.address,
+      status: 'ACTIVE',
+      boundBuilder: t.initialBuilder,
+      balance: t.initialDeposit.toString(10),
+      nextExpectedSequence: 0n,
+      lastActiveHeight: t.snapshotHeight,
+      openPendingCount: 0n,
+      sessionKey: t.sessionKey.address,
+      sessionKeyExpiryHeight: t.sessionKeyGrant.expiryHeight,
+      sessionKeySpendCap: t.sessionKeyGrant.spendCap,
+      sessionKeySpent: '0',
+      sessionKeySetHeight: t.snapshotHeight,
+    };
+    return new FastInferenceSession({
+      ...this.cfg.fastSessionOptions,
+      client: c,
+      sessionId: sid,
+      initialOrderSequence: 0n,
+      initialSessionState,
+      ...(this.cfg.modelId !== undefined
+        ? { defaultModel: { modelId: this.cfg.modelId, profileVersion: this.cfg.profileVersion ?? 1 } }
+        : {}),
+      ...(this.cfg.builderClientFactory !== undefined
+        ? { builderClientFactory: this.cfg.builderClientFactory }
+        : {}),
+    });
+  }
+
+  private async submitRelay(
+    ticket: PreparedShieldedSessionTicket,
+    signal?: AbortSignal,
+  ): Promise<ShieldedRelayOutcome> {
+    if (this.cfg.relayCreateSession !== undefined) {
+      return await this.cfg.relayCreateSession(ticket.relayParams, ticket);
+    }
+    const res = await this.cfg.relayClient!.relayCreateShieldedSession(ticket.relayParams, signal);
+    return {
+      ...(res.sessionId !== undefined ? { sessionId: res.sessionId } : {}),
+      ...(res.txHash !== undefined ? { txHash: res.txHash } : {}),
+      ...(res.changeLeafIndex !== undefined ? { changeLeafIndex: res.changeLeafIndex } : {}),
+      ...(res.newRoot !== undefined ? { newRoot: res.newRoot } : {}),
+    };
+  }
+
+  /**
+   * Acquires a ready-to-stream privacy-protected `FastInferenceSession`:
+   * - Checks out a pre-proved V2 Groth16 ticket in **`0ms` foreground proving time** when warm;
+   * - Validates anchor freshness (transparently regenerating if stale) and triggers background
+   *   refill for the next ticket (`poolSize >= 1`);
+   * - Warms Builder connections & `drawCache` concurrently while `relayCreateSession` confirms;
+   * - Returns `{ sessionId, fastSession, closeAndReshield, metrics }`.
+   */
+  async acquireSession(options?: AcquireShieldedSessionOptions): Promise<AcquiredShieldedSession> {
+    if (options?.signal?.aborted === true) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_ABORTED', 'acquireSession aborted');
+    }
+
+    const tAcquire0 = performance.now();
+    let foregroundProveMs = 0;
+    let usedPreProvedTicket = false;
+    let regeneratedStaleTicket = false;
+
+    let ticket: PreparedShieldedSessionTicket | undefined;
+    while (this.readyTickets.length > 0) {
+      const candidate = this.readyTickets.shift()!;
+      if (await this.isTicketAnchorFresh(candidate)) {
+        ticket = candidate;
+        usedPreProvedTicket = true;
+        break;
+      }
+      // Stale pre-proved ticket: release its reserved nullifiers and discard.
+      this.releaseTicketReservation(candidate);
+      regeneratedStaleTicket = true;
+    }
+
+    if (ticket === undefined) {
+      const tProve0 = performance.now();
+      if (this.inflightJobs.size > 0) {
+        const pendingJob = this.inflightJobs.values().next().value as Promise<PreparedShieldedSessionTicket>;
+        await pendingJob;
+        const fromInflight = this.readyTickets.shift();
+        if (fromInflight !== undefined && (await this.isTicketAnchorFresh(fromInflight))) {
+          ticket = fromInflight;
+        } else if (fromInflight !== undefined) {
+          this.releaseTicketReservation(fromInflight);
+          regeneratedStaleTicket = true;
+        }
+      }
+      if (ticket === undefined) {
+        ticket = await this.proveFreshTicket(true);
+      }
+      foregroundProveMs = Math.max(0, Math.round(performance.now() - tProve0));
+    }
+
+    const provisionalSessionId = ticket.expectedSessionId;
+    const prebuilt = this.prebuiltSessions.get(ticket);
+    let client = prebuilt?.client ?? (await this.buildClientForTicket(provisionalSessionId, ticket));
+    let fastSession = prebuilt?.fastSession ?? this.buildFastSessionForTicket(provisionalSessionId, client, ticket);
+    const hasWarmableHub = (client.config?.hub ?? this.cfg.hub) !== undefined;
+    let warmupPromise: Promise<FastWarmupResult | undefined> = hasWarmableHub
+      ? fastSession.warmup().catch(() => undefined)
+      : Promise.resolve(undefined);
+
+    let relayOutcome: ShieldedRelayOutcome;
+    try {
+      relayOutcome = await this.submitRelay(ticket, options?.signal);
+    } catch (relayErr) {
+      // Relay failed: release nullifier reservation so notes remain spendable.
+      this.releaseTicketReservation(ticket);
+      throw relayErr;
+    }
+
+    const resolvedSessionId =
+      relayOutcome.sessionId === undefined
+        ? provisionalSessionId
+        : relayOutcome.sessionId instanceof Uint8Array
+          ? hash32Text(relayOutcome.sessionId)
+          : hash32Text(strictHash32('session_id', relayOutcome.sessionId));
+
+    if (resolvedSessionId !== provisionalSessionId) {
+      client = await this.buildClientForTicket(resolvedSessionId, ticket);
+      fastSession = this.buildFastSessionForTicket(resolvedSessionId, client, ticket);
+      warmupPromise = hasWarmableHub ? fastSession.warmup().catch(() => undefined) : Promise.resolve(undefined);
+    }
+
+    if (options?.awaitWarmup === true) {
+      await warmupPromise;
+    }
+
+    const checkoutAndRelayMs = Math.max(0, Math.round(performance.now() - tAcquire0));
+
+    // Update local ShieldWalletScanner state (mark spent nullifiers & track contiguous change leaf if reported).
+    if (this.cfg.scanner !== undefined) {
+      for (const nf of ticket.nullifiers) {
+        this.cfg.scanner.markNullifierSpent(nf, relayOutcome.confirmedHeight);
+      }
+      if (
+        ticket.changeNote.amount > 0n &&
+        relayOutcome.changeLeafIndex !== undefined &&
+        relayOutcome.changeLeafIndex === this.cfg.scanner.tree.leafCount + BigInt(this.pendingTreeAppends.length)
+      ) {
+        this.cfg.scanner.recordKnownOwnedNote({
+          leafIndex: relayOutcome.changeLeafIndex,
+          insertedHeight: relayOutcome.confirmedHeight ?? ticket.snapshotHeight + 1n,
+          noteKind: SHIELD_MEMO_NOTE_KIND.CHANGE,
+          amount: ticket.changeNote.amount,
+          rho: ticket.changeNote.rho,
+          ownerBinding: ticket.changeNote.ownerBinding,
+          commitment: ticket.changeNote.commitment,
+          appendToTree: false,
+        });
+        this.pendingTreeAppends.push({
+          leafIndex: relayOutcome.changeLeafIndex,
+          commitment: ticket.changeNote.commitment,
+        });
+      }
+    }
+
+    // Schedule background refill for the next pre-proved ticket off the foreground path (poolSize >= 1).
+    this.maybeRefillPoolInBackground();
+
+    const activeTicket = ticket;
+    const closeAndReshield = async (closeOpts?: CloseAndReshieldOptions): Promise<CloseAndReshieldResult> => {
+      const closeMsgBytes = encodeWithdrawSession({
+        signer: activeTicket.ownerKey.address,
+        sessionId: resolvedSessionId,
+        close: true,
+      });
+
+      const fee =
+        closeOpts?.estimatedCloseFee !== undefined
+          ? parseNonNegativeAmount('estimatedCloseFee', closeOpts.estimatedCloseFee)
+          : 0n;
+      const unusedAdminReserve = activeTicket.adminReserve > fee ? activeTicket.adminReserve - fee : 0n;
+
+      const minReshield = closeOpts?.minReshieldAmount ?? 100_000n;
+      const explicitReshield =
+        closeOpts?.reshieldAmount !== undefined
+          ? parsePositiveAmount('reshieldAmount', closeOpts.reshieldAmount)
+          : undefined;
+      if (explicitReshield !== undefined && explicitReshield > unusedAdminReserve) {
+        throw invalidManager(
+          `reshieldAmount ${explicitReshield.toString(10)} exceeds unusedAdminReserve ${unusedAdminReserve.toString(10)}`,
+        );
+      }
+      const targetReshield =
+        explicitReshield ?? (unusedAdminReserve >= minReshield && unusedAdminReserve > 0n ? unusedAdminReserve : 0n);
+
+      let reshieldDeposit: PreparedReshieldDeposit | undefined;
+      if (targetReshield > 0n) {
+        // Re-deposit unused admin_reserve from the one-time owner account directly into x/shield
+        // with a self-encrypted memo so zero funds link back to the user's main wallet!
+        const rho = generateNoteRandomness();
+        const noteSecretCommitment = deriveNoteSecret(this.keys.pk, rho);
+        const ownerBinding = deriveOwnerBinding(activeTicket.ownerKey.addressBytes, noteSecretCommitment);
+        const expectedNoteCommitment = deriveNoteCommitment(targetReshield, ownerBinding);
+        const encryptedMemo = encryptShieldMemo(this.viewingKey, {
+          noteKind: SHIELD_MEMO_NOTE_KIND.DEPOSIT,
+          amount: targetReshield,
+          rho,
+        });
+        const msgBytes = encodeMsgDepositShield({
+          depositorAddress: activeTicket.ownerKey.address,
+          amount: targetReshield.toString(10),
+          noteSecretCommitment,
+          encryptedMemo,
+        });
+        reshieldDeposit = {
+          amount: targetReshield,
+          depositorAddress: activeTicket.ownerKey.address,
+          rho,
+          noteSecretCommitment,
+          ownerBinding,
+          expectedNoteCommitment,
+          encryptedMemo,
+          msgTypeUrl: SHIELD_TYPE_URL.depositShield,
+          msgBytes,
+        };
+      }
+
+      const planBase: Omit<CloseAndReshieldResult, 'closeTxResult'> = {
+        sessionId: resolvedSessionId,
+        ownerAddress: activeTicket.ownerKey.address,
+        closeMsgTypeUrl: SESSION_FUNDING_TYPE_URL.withdrawSession,
+        closeMsgBytes,
+        sessionRefundTarget: activeTicket.refundTarget,
+        unusedAdminReserve,
+        ...(reshieldDeposit !== undefined ? { reshieldDeposit } : {}),
+      };
+
+      let closeTxResult: WithdrawSessionResult | undefined;
+      if (closeOpts?.ownerChainClient?.withdrawSession !== undefined) {
+        closeTxResult = await closeOpts.ownerChainClient.withdrawSession({
+          sessionId: resolvedSessionId,
+          close: true,
+        });
+      } else if (this.cfg.onCloseSession !== undefined) {
+        closeTxResult = await this.cfg.onCloseSession(planBase);
+      }
+
+      return {
+        ...planBase,
+        ...(closeTxResult !== undefined ? { closeTxResult } : {}),
+      };
+    };
+
+    return {
+      sessionId: resolvedSessionId,
+      fastSession,
+      client,
+      ticket: activeTicket,
+      relayOutcome,
+      warmupPromise,
+      metrics: {
+        foregroundProveMs,
+        backgroundProveMs: activeTicket.proofResult.durationMs,
+        checkoutAndRelayMs,
+        usedPreProvedTicket,
+        regeneratedStaleTicket,
+      },
+      closeAndReshield,
+    };
+  }
+}

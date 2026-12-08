@@ -149,9 +149,9 @@ export function diffusionGenerationParams(workUnits: bigint): GenerationParamsV1
   return { ...p, decodingParams: { ...p.decodingParams, temperatureMilli: 0 } };
 }
 
-/** What max_output_tokens counts: work units for image/video orders (wire#69), tokens otherwise. */
+/** What max_output_tokens counts: work units for image, video and speech orders, tokens otherwise. */
 function outputUnits(taskType: number): string {
-  return taskType === 5 || taskType === 7 ? 'work units' : 'tokens';
+  return taskType === 5 || taskType === 7 || taskType === 8 ? 'work units' : 'tokens';
 }
 
 /**

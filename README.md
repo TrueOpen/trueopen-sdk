@@ -1004,6 +1004,14 @@ returns the order fields for a spec's work units W (task type, input bytes, gene
 max_output_tokens = W), which go into `openTask`; `client.fetchGeneratedFile` fetches the delivered
 PNG / MP4 and checks its SHA-256 against the accepted receipt (docs/reference.md §8.10).
 
+**Speech generation** (wire `docs/ANCHOR_SPEECH_GENERATION_V1.md`): a text-to-speech profile is a
+diffusion-class profile whose registry entry is a speech entry. `client.prepareSpeechOrder` takes
+phonemes (the application converts text before signing), a voice and an optional seed, picks the
+smallest open input length tier that fits and returns the order fields (task type
+`SPEECH_GENERATION`, input bytes, max_output_tokens = the tier's W); `client.fetchGeneratedFile`
+fetches the delivered WAV (`audio/wav`) and checks its SHA-256 against the accepted receipt
+(docs/reference.md §8.11).
+
 ---
 
 ## 5. Architecture / dependency injection

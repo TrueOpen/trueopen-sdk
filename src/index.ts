@@ -24,11 +24,12 @@ export type {
 } from './transport/chain-client';
 export { RestChainReader, withQueryRetry, DEFAULT_QUERY_RETRY } from './transport/rest-chain-reader';
 export type { FetchLike, FetchResponse, RestChainReaderOptions, QueryRetryPolicy } from './transport/rest-chain-reader';
+export { platformFetch } from './transport/rest-chain-reader';
 
 export { HubReader } from './transport/hub-reader';
 export type { HubReaderOptions } from './transport/hub-reader';
 export { BUILDER_DESCRIPTOR_SCHEMA_V1, SERVICE_ENDPOINT_KIND_NEXUS_GRPC, nexusGrpcUri, nexusGrpcEndpoint, nexusHttpBaseUri } from './types/hub';
-export type { ParticipantType, BuilderInfo, ServiceEndpointV1, ServiceDescriptorRef, BuilderDescriptorDoc, BuilderEndpoint, ModelState, ParserRefV1, ProfileInfo, ProfilePricing, TaskGenerationLimits, TaskFeeRates, BeaconView, ParameterBucketView } from './types/hub';
+export type { ParticipantType, BuilderInfo, ServiceEndpointV1, ServiceDescriptorRef, BuilderDescriptorDoc, BuilderEndpoint, ModelState, ParserRefV1, ProfileInfo, ProfilePricing, TaskGenerationLimits, TaskFeeRates, BeaconView, ParameterBucketView, TimeoutBucketEntry } from './types/hub';
 export { BUCKET_KIND, DEFAULT_PARAMETER_BUCKET_KEY, PARTICIPANT_TYPE, BEACON_SOURCE_PROPOSER_VRF_V1 } from './types/hub';
 export type { ParticipantTypeName, ServiceKeyBinding, BuilderVrfKey, CandidatePoolSnapshotHeader, CandidatePoolSnapshotMember } from './types/hub';
 export { verifyAndParseBuilderDescriptor, resolveBuilderEndpoints } from './hub/builder-discovery';
@@ -207,6 +208,10 @@ export type {
   DeadlinePolicyV1,
 } from './order/task-order';
 export { DEFAULT_SIGNATURE_CHAIN_ID, signatureChainIdBigInt } from './signature-chain-id';
+export { orderQuote, inferTimeoutBlocks } from './order/order-quote';
+export { CLIENT_FEATURES, missingClientConfig } from './client-features';
+export type { ClientFeature, FeatureConfigView } from './client-features';
+export type { OrderQuote } from './order/order-quote';
 export {
   buildTaskOrder,
   orderAdmissionCosts,

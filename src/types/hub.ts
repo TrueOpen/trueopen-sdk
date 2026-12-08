@@ -117,6 +117,7 @@ export interface ProfileInfo {
   readonly runtimeClass: string;
   readonly resourceTier: bigint;
   readonly requiredTopK: bigint;
+  /** Task type names without the enum prefix: TEXT_GENERATION, CHAT, IMAGE_GENERATION, VIDEO_GENERATION. */
   readonly taskTypes: readonly string[];
   readonly generationType: string;
   /**
@@ -193,6 +194,14 @@ export interface ParameterBucketView {
   /** The currently effective version -- this is the one signed into the order. */
   readonly currentVersion: bigint;
   readonly effectiveHeight: bigint;
+  /** The TIMEOUT bucket's steps (hub.v1 TimeoutBucketEntriesV1); see inferTimeoutBlocks. */
+  readonly timeoutEntries: readonly TimeoutBucketEntry[];
+}
+
+/** One step of a TIMEOUT bucket: orders up to `upperWorkUnitsInclusive` output units get `timeoutBlocks`. */
+export interface TimeoutBucketEntry {
+  readonly upperWorkUnitsInclusive: bigint;
+  readonly timeoutBlocks: bigint;
 }
 
 /** SDK view of node hub.v1 BuilderSetSnapshot (a term-frozen snapshot). */
@@ -336,8 +345,7 @@ export interface CandidatePoolSnapshotMember {
   readonly candidateWeight: bigint;
   /**
    * Whether the view carries the member's frozen weight_inputs. An in-pool member without them is
-   * an invalid snapshot (PHASE1_CONTRACT). HubReader always sets it; left undefined, it is not
-   * checked.
+   * an invalid snapshot (PHASE1_CONTRACT), which the dispatch draw check refuses.
    */
-  readonly weightInputsPresent?: boolean;
+  readonly weightInputsPresent: boolean;
 }

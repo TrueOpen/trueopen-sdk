@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { diffusionGenerationParams } from '../../src/order/task-order-input';
 import { imgvidOrderParts, imgvidTaskTypeOf } from '../../src/imgvid/order';
-import { imgvidModelForRegistration, IMGVID_TASK_TYPE } from '../../src/imgvid/assemble';
+import { imgvidModelForRegistration } from '../../src/imgvid/assemble';
+import { TASK_TYPE } from '../../src/order/task-order';
 import { parseImgvidOrderInput } from '../../src/imgvid/order-input';
 import { ManifestSource } from '../../src/manifest/manifest-source';
 import type { ProfileManifestState } from '../../src/manifest/model-manifest';
@@ -50,7 +51,7 @@ describe('imgvidOrderParts', () => {
   it('builds the input bytes, the generation params and the spec for W', () => {
     const spec = registered.model.specs.find((s) => s.workUnits !== undefined)!;
     const parts = imgvidOrderParts({ registered, taskType: imgvidTaskTypeOf(spec), workUnits: spec.workUnits!, input });
-    expect(parts.taskType).toBe(IMGVID_TASK_TYPE.IMAGE_GENERATION);
+    expect(parts.taskType).toBe(TASK_TYPE.IMAGE_GENERATION);
     expect(new TextDecoder().decode(parts.payload)).toBe('{"guidance_milli":7500,"negative_prompt":"","prompt":"a red bicycle","seed":"42"}');
     expect(parseImgvidOrderInput(parts.payload)).toEqual({ ok: true, input });
     expect(parts.generationParams).toEqual(diffusionGenerationParams(BigInt(spec.workUnits!)));
@@ -103,7 +104,10 @@ describe('TrueOpenClient.prepareImgvidOrder', () => {
     expect(parseImgvidOrderInput(parts.payload)).toEqual({ ok: true, input: parts.input });
     // Quoted at the profile's reference price (2000 per million work units, verify 10%).
     const fee = (BigInt(w) * 2000n) / 1_000_000n;
-    expect(parts.quote).toEqual({ workUnits: BigInt(w), priceBid: 2000n, inferenceFee: fee, verifyFee: fee / 10n, orderValue: fee + fee / 10n, minOrderValue: 100000n });
+    expect(parts.quote).toEqual({
+      workUnits: BigInt(w), maxOutputTokens: BigInt(w), priceBid: 2000n, referencePrice: 2000n, inferenceFee: fee, verifyFee: fee / 10n,
+      orderValue: fee + fee / 10n, minOrderValue: 100000n, routingFeeMax: 0n, modelRevenueMax: 0n, txFeeReserve: 0n, requiredMaxFee: fee + fee / 10n,
+    });
     const at = await client.prepareImgvidOrder({ modelId: PROJ.model_id, profileVersion: 1n, workUnits: w, prompt: 'p', guidanceMilli: 7500, priceBid: 300_000_000n });
     expect(at.quote.inferenceFee).toBe((BigInt(w) * 300_000_000n) / 1_000_000n);
   });

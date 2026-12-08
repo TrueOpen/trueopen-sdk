@@ -1,13 +1,15 @@
 import { TrueOpenError } from '../errors/errors';
 import { diffusionGenerationParams } from '../order/task-order-input';
 import type { GenerationParamsV1 } from '../order/task-order';
-import { IMGVID_TASK_TYPE, imgvidSpecForWorkUnits } from './assemble';
+import { imgvidSpecForWorkUnits } from './assemble';
+import { TASK_TYPE } from '../order/task-order';
 import type { ImgvidRegisteredModel, ImgvidTaskType } from './assemble';
 import { imgvidOrderInputJson } from './order-input';
 import type { ImgvidOrderInput } from './order-input';
 import { checkImgvidRequest } from './request';
 import type { ImgvidSpec } from './request';
 import type { DiffusionModelManifestV1 } from '../manifest/model-manifest';
+import type { OrderQuote } from '../order/order-quote';
 
 /** An image/video profile's step checker registration, as TrueOpenClient.imgvidRegistration reads it. */
 export interface ImgvidRegistration {
@@ -24,22 +26,10 @@ export interface ImgvidRegistration {
 }
 
 /**
- * The price of an image/video order at a price_bid (per million work units): what the user signs
- * for, shown in work units, never tokens.
+ * The quote of an image/video order (OrderQuote, prices per million work units): what the user
+ * signs for, shown in work units, never tokens. `workUnits` is `maxOutputTokens`.
  */
-export interface ImgvidQuote {
-  /** W, the order's max_output_tokens. */
-  readonly workUnits: bigint;
-  readonly priceBid: bigint;
-  /** floor(W x price_bid / 1e6), the Worker's maximum. */
-  readonly inferenceFee: bigint;
-  /** floor(inferenceFee x verify_ratio_bps / 1e4). */
-  readonly verifyFee: bigint;
-  /** inferenceFee + verifyFee; must be at least minOrderValue. */
-  readonly orderValue: bigint;
-  /** The profile's min_order_value. */
-  readonly minOrderValue: bigint;
-}
+export type ImgvidQuote = OrderQuote & { readonly workUnits: bigint };
 
 /**
  * The image/video fields of an order (wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §4.1–4.3), to be
@@ -106,5 +96,5 @@ export function imgvidOrderParts(p: {
 
 /** The task type an image/video spec is ordered with: IMAGE_GENERATION without frames, VIDEO_GENERATION with. */
 export function imgvidTaskTypeOf(spec: ImgvidSpec): ImgvidTaskType {
-  return spec.frames === null ? IMGVID_TASK_TYPE.IMAGE_GENERATION : IMGVID_TASK_TYPE.VIDEO_GENERATION;
+  return spec.frames === null ? TASK_TYPE.IMAGE_GENERATION : TASK_TYPE.VIDEO_GENERATION;
 }

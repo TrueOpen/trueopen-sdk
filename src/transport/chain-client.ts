@@ -24,6 +24,14 @@ export interface ChainClient extends ChainReader {
   createSession(input?: CreateSessionInput): Promise<CreateSessionResult>;
   /** Creates an isolated session whose funding and refund target are separated from the fresh one-time owner. */
   createIsolatedSession?(input: CreateIsolatedSessionInput): Promise<CreateIsolatedSessionResult>;
+  /**
+   * Settles a createSession whose outcome was unknown (CHAIN_TX_INCLUSION_UNKNOWN, `details.txHash`)
+   * by one lookup of that hash, never by signing again: undefined while the chain has not included
+   * the transaction, the result once it has, CHAIN_TX_FAILED when it landed and was rejected.
+   */
+  resumeCreateSession?(txHash: string): Promise<CreateSessionResult | undefined>;
+  /** The same for createIsolatedSession. */
+  resumeCreateIsolatedSession?(txHash: string): Promise<CreateIsolatedSessionResult | undefined>;
   /** Adds funds to the Session (owner wallet only). */
   depositSession?(input: DepositSessionInput): Promise<DepositSessionResult>;
   /** Registers a delayed withdrawal or CLOSE (owner wallet only). */

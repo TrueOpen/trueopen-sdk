@@ -23,6 +23,7 @@ import { TrueOpenError } from '../errors/errors';
 import type { CliConfig } from './config';
 import { resolveGasPrice } from './config';
 import type { OpenTaskStore } from '../order/open-task-store';
+import { createNodeManifestSource } from '../node';
 
 export interface Identity {
   readonly privkey: Uint8Array;
@@ -156,11 +157,19 @@ export interface BuildNeeds {
   deterministic?: boolean;
   /** Where openTask records sent orders (TrueOpenClientConfig.openTaskStore). */
   openTaskStore?: OpenTaskStore;
+  /**
+   * A verified manifest source (and the hub reader): what an image/video order needs to read the
+   * profile's registry (prepareImgvidOrder). Uses the Node downloader with the address policy,
+   * relaxed by cfg.allowPrivateManifestHosts.
+   */
+  manifest?: boolean;
 }
 
 export interface Ctx {
   client: TrueOpenClient;
   identity: Identity;
+  /** hub.v1 reads over REST (params, profiles, the latest height). */
+  hub: HubReader;
   /** All ACTIVE builder endpoints under --auto; contains only itself for an explicit --nexus-url. */
   nexusCandidates: string[];
   /** Same as nexusCandidates, but with the certificate fingerprint and the Builder operator address (the task data plane needs the latter). */
@@ -252,6 +261,10 @@ export async function buildContext(cfg: CliConfig, mnemonic: string | undefined,
 
   let hubReader: HubReader | undefined;
   let candidates: NexusCandidate[] = [{ serviceEndpoint: 'http://nexus.unused.invalid', tlsPubkeyHash: '', builderAddress: '' }];
+  if (needs.manifest) hubReader = paramsReader;
+  const manifestSource = needs.manifest
+    ? createNodeManifestSource({ reader: paramsReader, fetcherOptions: { allowPrivateAddresses: cfg.allowPrivateManifestHosts } })
+    : undefined;
   if (needs.nexus) {
     hubReader = paramsReader;
     // Deterministic routing: doesn't pre-resolve the endpoint (actual sending goes through transportFactory); other commands resolve all candidates.
@@ -280,6 +293,7 @@ export async function buildContext(cfg: CliConfig, mnemonic: string | undefined,
       taskReader,
       ...(needs.openTaskStore !== undefined ? { openTaskStore: needs.openTaskStore } : {}),
       ...(hubReader ? { hub: hubReader } : {}),
+      ...(manifestSource !== undefined ? { manifestSource } : {}),
       ...(needs.deterministic && hubReader
         ? {
             fetchDescriptor: fetchDescriptorBytes,
@@ -290,7 +304,7 @@ export async function buildContext(cfg: CliConfig, mnemonic: string | undefined,
     });
 
   const first = nexusCandidates[0] as string;
-  return { client: clientFor(first), identity, nexusCandidates, nexusEndpoints: candidates, clientFor, dispose };
+  return { client: clientFor(first), identity, hub: paramsReader, nexusCandidates, nexusEndpoints: candidates, clientFor, dispose };
 }
 
 /** The explicit StdFee for gasPrice x gas (rounded up; the chain charges in integer atomic units). */

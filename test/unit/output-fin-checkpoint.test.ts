@@ -60,6 +60,7 @@ function receipt(over: Partial<InferReceiptView> = {}): InferReceiptView {
     taskId: TASK_ID, winnerWorker: 'trueopen1worker', inferReceiptHash: `0x${'cc'.repeat(32)}`,
     outputHash: hash32Text(ROOT), outputLeafCount: 2n,
     outputSizeBytes: CHUNKS.reduce((n, c) => n + BigInt(c.length), 0n),
+    generatedTokenCount: 0n,
     ...over,
   };
 }

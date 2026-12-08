@@ -43,6 +43,7 @@ All global options go **before the subcommand**. Priority: `flag` > environment 
 | `--fee-denom <denom>` | `TRUEOPEN_FEE_DENOM` | - | optional check on the order fee denom. The chain's `business_denom` is always used; a different value is refused before signing |
 | `--key-file <path>` | - | - | path to the mnemonic file |
 | `--state-dir <dir>` | `TRUEOPEN_STATE_DIR` | `~/.trueopen` | local state; `order submit` records each order it sends under `<dir>/opentask` (one JSON file per idempotency key) |
+| `--allow-private-manifest-hosts` | `TRUEOPEN_ALLOW_PRIVATE_MANIFEST_HOSTS` | off | lets the manifest and registry downloader (`order submit-imgvid`) connect to non-public addresses: a proxy whose DNS answers fake IPs, a private mirror. The bytes are still checked against the hashes on chain |
 | `--json` | - | off | **only affects error output format** (see below) |
 | `--verbose` | - | off | also prints the stack trace on error |
 
@@ -135,10 +136,12 @@ Commands that need no key: `builders`, `session get`, `task status`.
 | `session create [label]` | v | v | v | v | | gas |
 | `session get <id>` | | v | | | | none |
 | `order submit ...` | v | v | | v | auto-selected | freezes max_fee[^1] |
+| `order submit-imgvid ...` | v | v | | v | auto-selected | freezes max_fee[^1] (`--quote-only`: none, no key) |
 | `order cancel ...` | v | v | v | v | | gas |
 | `task status <s> <t>` | | v | | | v | none |
 | `task watch <s> <t>` | v | v | | v | v | none |
 | `output get <s> <t> [task-hash] [output-hash]` | v | v | | v | v | none |
+| `output get-file <s> <t> [--out <path>]` | v | v | | v | v | none |
 | `output stream <s> <t> [task-hash] [worker-pubkey]` | v | v | | v | v | none |
 | `challenge prepare <s> <t> <kind>` | v | v | | v | v | none |
 
@@ -270,6 +273,49 @@ Returns:
 > an order that expired unrecorded is refused (`SDK_LOCAL_ORDER_EXPIRED`): submit it again under
 > a new key.
 
+### `trueopen order submit-imgvid`
+
+Places one image/video order (wire v0.6.3 `ANCHOR_DIFFUSION_STEP_SAMPLING_V1`, SDK
+`prepareImgvidOrder`) from the chain's facts, so no order file is written by hand:
+
+1. reads and verifies the profile's manifest (`DiffusionModelProfileManifestV1`) and the step
+   checker registry it names (SHA-256, the entry's model id = the profile's `registration_hash`);
+2. picks the spec whose work units are `--work-units` (`--quote-only` lists the open specs);
+3. builds the four-field input of §4.2 (`prompt`, `negative_prompt`, `seed`, `guidance_milli`), the
+   seed drawn at random unless `--seed` is given;
+4. prices it: `price_bid` defaults to the profile's reference price, `max_fee` to the quote's
+   `requiredMaxFee` (inference charge + Verifier share + fee rule 3 maxima) plus
+   `--tx-fee-reserve`;
+5. signs and sends it as `order submit` does, with `max_output_tokens` = W.
+
+| Parameter | Required | Description |
+|---|:--:|---|
+| `--model <id>` | v | model id of an image/video profile (`0x` + 64 lowercase hex) |
+| `--profile-version <n>` | | default `1` |
+| `--work-units <W>` | v | the spec, by its work units |
+| `--prompt <text>` / `--prompt-file <f>` | one | the prompt |
+| `--negative-prompt <text>` | | empty when omitted |
+| `--seed <n>` | | in [0, 2^63); drawn at random when omitted and printed in the result |
+| `--guidance-milli <n>` | v | guidance × 1000, an integer in (1000, 20000] |
+| `--price-bid <amount>` | | atomic units per million work units; default: the profile reference price |
+| `--max-fee <amount>` | | default: the quote's `requiredMaxFee` + `--tx-fee-reserve` |
+| `--tx-fee-reserve <amount>` | | default `0` |
+| `--expire-blocks <n>` | | order lifetime from the latest height; default `1000` |
+| `--latency-class <c>` | | `ECONOMY` / `STANDARD` / `FAST` / `EXPRESS`; default `STANDARD` |
+| `--input-bucket <n>` / `--output-budget-bucket <n>` | | default `1`; the chain only requires the second to be positive and looks the timeout up by W |
+| `--session <id>` | v* | the session; not needed with `--quote-only` |
+| `--seq <n>` / `--idempotency-key <k>` | | as for `order submit`; the default key is `<session>:<sha256(input)>` |
+| `--quote-only` | | print the open specs, the input and the quote; sign and send nothing (no key needed) |
+
+```bash
+trueopen --auto order submit-imgvid   --model 0xe475d441... --work-units 260   --prompt "a red fox in snow, watercolor" --guidance-milli 4500   --session 0x1a50a587...2e3f
+```
+
+The result is `order submit`'s, plus `imgvid`: the entry, the spec, the open specs, the input
+(with the seed) and the quote. A retry of the same order after a lost response must repeat the
+seed (`--seed`) or pass the same `--idempotency-key`: a fresh seed is a different order. Behind a
+proxy whose DNS answers fake IPs, the manifest download needs `--allow-private-manifest-hosts`.
+
 ### `trueopen order cancel`
 
 Cancels an order, **spends gas**.
@@ -334,6 +380,19 @@ the object only exists on the Task Builder(s) that received that order.
 ```bash
 trueopen output get 845ae6e6...bf8a 22284f6b...62a7 \
   --key-file /tmp/trueopen-key.txt --rest-url ... --chain-id ... --auto --json
+```
+
+### `trueopen output get-file <session> <task> [--out <path>]`
+
+The delivered file of an image/video task (`fetchGeneratedFile`): the PNG / MP4 the Worker
+uploaded whole, fetched from the task's Builders in turn and checked by SHA-256 against the
+accepted receipt's `output_hash` (and its size and media type). Written to `--out`, by default
+`<task>.png` / `.mp4` in the current directory. Prints the Builder, the size, the hash and the
+work units the task was charged for. The Builder releases the file only after the chain accepted
+the receipt, so the command waits for nothing: run it once `task status` shows the receipt.
+
+```bash
+trueopen --auto output get-file 0x1a50a587...2e3f 0x61ae9b89...4dd0 --out fox.png
 ```
 
 ### `trueopen output stream <session> <task> [task-hash] [worker-pubkey] [--no-ack]`

@@ -25,6 +25,67 @@
 - wire is pinned to the candidate commit `00c4051` (wire#73 head; was `12ca85c`, docs and vectors only in between) of the speech generation contract (not yet on
   wire `main`); re-pin to the merge commit before this is merged.
 
+### Changed: the configuration is checked per feature; one spelling of task types; the draw check always needs the weight inputs
+
+- **Added:** `TrueOpenClientConfig.features` names the features a client will serve
+  (`CLIENT_FEATURES`); the constructor refuses a configuration that cannot
+  (`SDK_LOCAL_CONFIG_INCOMPLETE`, naming every missing reader method or option), instead of the
+  feature failing with an `*_UNCONFIGURED` error when it runs. `client.missingConfigFor(feature)`
+  and `missingClientConfig(cfg, feature)` report the same list.
+- **Breaking:** `ProfileInfo.taskTypes` carries the names without the `TASK_TYPE_` prefix
+  (`CHAT`, not `TASK_TYPE_CHAT`), as `ProfileManifestState.taskTypes` always did.
+- **Breaking:** `IMGVID_TASK_TYPE` is gone; use `TASK_TYPE.IMAGE_GENERATION` / `VIDEO_GENERATION`
+  (`ImgvidTaskType` stays).
+- **Breaking:** `CandidatePoolSnapshotMember.weightInputsPresent` is required; a custom reader
+  must report it, and the dispatch draw check refuses an in-pool target without weight inputs.
+
+### Added: image/video orders from the CLI and the examples; a switch for the manifest downloader's address policy
+
+- **Added:** `trueopen order submit-imgvid` places an image/video order from the chain's facts
+  (the verified manifest and registry, the spec by `--work-units`, the four-field input with a
+  random or given seed, the price from the profile, `max_fee` from the quote); `--quote-only`
+  prints the open specs and the quote without a key. `trueopen output get-file` fetches the
+  delivered PNG / MP4 (`fetchGeneratedFile`) and writes it to a file. `examples/imgvid-order.mjs`
+  does the same with the client, and the examples' client now carries a manifest source.
+- **Added:** `NodeManifestFetcherOptions.allowPrivateAddresses` lets the Node downloader connect to
+  non-public addresses for a trusted environment (a proxy whose DNS answers fake IPs, a private
+  mirror); the bytes are still hash-checked. The refusal names the address and the switch. The CLI
+  exposes it as `--allow-private-manifest-hosts` / `TRUEOPEN_ALLOW_PRIVATE_MANIFEST_HOSTS=1`, the
+  examples as the same variable.
+
+### Added: the quote before signing, the receipt's count, the timeout bucket's steps
+
+- **Added:** `client.quoteOrder` and the pure `orderQuote`: the inference charge, the Verifier
+  share, the order value against the profile's `min_order_value`, the fee rule 3 maxima at the
+  rates in force and the smallest admissible `max_fee`, for a token or work-unit count at a bid
+  (default: the profile's reference price). `prepareImgvidOrder`'s `quote` is the same
+  (`ImgvidQuote = OrderQuote & { workUnits }`), so it now carries the maxima and `requiredMaxFee`.
+- **Added:** `HubReader.getParameterBucket` reads the TIMEOUT bucket's steps
+  (`ParameterBucketView.timeoutEntries`); `inferTimeoutBlocks(entries, maxOutputTokens)` is the
+  inference timeout the chain gives an order, and `quoteOrder` reports it as `inferTimeoutBlocks`.
+- **Added:** `InferReceiptView.generatedTokenCount` (the Worker-signed count the task is charged
+  for: tokens, or the work units W of an image/video task); `fetchGeneratedFile` returns it as
+  `workUnits`.
+
+### Changed: output paths know a task's kind; a broadcast of unknown outcome can be settled; readers default to the platform fetch
+
+- **Changed:** `resolveOutputTrustAnchors` reads the task's profile runtime class
+  (`config.hub.getProfile`, once per profile) into `OutputTrustAnchors.runtimeClass`. With it,
+  `fetchTaskOutput`, `fetchAssistantMessage` and `streamOutput` refuse an image/video task
+  (`SDK_LOCAL_OUTPUT_IS_A_FILE`: its output is one delivered file, `fetchGeneratedFile`), and
+  `fetchGeneratedFile` refuses a text task (`SDK_LOCAL_OUTPUT_NOT_A_FILE`). The chain's task view
+  carries no task type, so the profile is the source; anchors without a runtime class are not
+  checked.
+- **Added:** `client.resumeCreateSession(txHash)` and `resumeCreateIsolatedSession(txHash, ownerKey)`
+  settle a `CHAIN_TX_INCLUSION_UNKNOWN` broadcast (which now carries `details.txHash`) by one
+  lookup of the hash, never by signing again: the handle once included, `undefined` while not,
+  `CHAIN_TX_FAILED` when rejected. `CosmjsChainWriter` and `ChainClient` gain the matching
+  `resumeCreateSession` / `resumeCreateIsolatedSession`; `SessionManager.adopt` builds a handle
+  from a creation result. `IsolatedSessionHandle.adminReserve` is optional (absent on a handle
+  resumed without `config.hub`).
+- **Changed:** `HubReader` and `RestChainReader` default `fetch` to the platform `fetch`
+  (`platformFetch()`, exported); a platform without one is `SDK_LOCAL_FETCH_UNAVAILABLE`.
+
 ### Added: shielded pool client (wire #72)
 
 - **Added:** client side of `shield.v1` and `nexus.v1.ShieldRelayService`: circomlib Poseidon

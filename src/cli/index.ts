@@ -4,9 +4,10 @@ import type { CliOptions, CliConfig } from './config';
 import { printResult, printError, toJsonSafe } from './output';
 import { cmdAddress, cmdBuilders } from './commands/misc';
 import { cmdSessionCreate, cmdSessionGet, cmdSessionFunds } from './commands/session';
-import { cmdOrderSubmit, cmdOrderCancel } from './commands/order';
+import { cmdOrderSubmit, cmdOrderSubmitImgvid, cmdOrderCancel } from './commands/order';
+import type { OrderSubmitImgvidArgs } from './commands/order';
 import { cmdTaskStatus, cmdTaskWatch } from './commands/task';
-import { cmdOutputStream, cmdOutputGet } from './commands/output';
+import { cmdOutputStream, cmdOutputGet, cmdOutputGetFile } from './commands/output';
 import { cmdChallengePrepare } from './commands/challenge';
 
 const program = new Command();
@@ -25,6 +26,7 @@ program
   .option('--gas-price <p>', 'gas price amount (e.g. 0.025); the denom defaults to the chain business_denom, and any other denom is refused')
   .option('--key-file <path>', 'path to the mnemonic file')
   .option('--state-dir <dir>', 'local state directory (order submit records sent orders under <dir>/opentask); default ~/.trueopen, env TRUEOPEN_STATE_DIR')
+  .option('--allow-private-manifest-hosts', 'let the manifest and registry downloader connect to non-public addresses (a proxy with fake-IP DNS, a private mirror); the bytes are still hash-checked; env TRUEOPEN_ALLOW_PRIVATE_MANIFEST_HOSTS=1')
   .option('--json', 'JSON output')
   .option('--verbose', 'print stack trace');
 
@@ -70,6 +72,29 @@ order
     run((cfg, m) => cmdOrderSubmit(cfg, m, a)),
   );
 order
+  .command('submit-imgvid')
+  .requiredOption('--model <id>', 'model id (0x + 64 lowercase hex) of an image/video profile')
+  .option('--profile-version <n>', 'profile version', '1')
+  .requiredOption('--work-units <W>', 'the spec to order, by its work units W (--quote-only lists the open specs)')
+  .option('--prompt <text>')
+  .option('--prompt-file <f>', 'the prompt read from a UTF-8 file')
+  .option('--negative-prompt <text>', 'empty when omitted')
+  .option('--seed <n>', 'the seed, in [0, 2^63); drawn at random when omitted and printed in the result (repeat it to retry the same order)')
+  .requiredOption('--guidance-milli <n>', 'guidance x 1000, an integer in (1000, 20000]')
+  .option('--price-bid <amount>', 'atomic units per million work units; defaults to the profile reference price')
+  .option('--max-fee <amount>', 'defaults to the quote\'s requiredMaxFee plus --tx-fee-reserve')
+  .option('--tx-fee-reserve <amount>', 'atomic units', '0')
+  .option('--expire-blocks <n>', 'order lifetime in blocks from the latest height', '1000')
+  .option('--latency-class <c>', 'ECONOMY | STANDARD | FAST | EXPRESS', 'STANDARD')
+  .option('--input-bucket <n>', '', '1')
+  .option('--output-budget-bucket <n>', 'must be positive; the chain looks the timeout up by W', '1')
+  .option('--session <id>', 'session id; required unless --quote-only')
+  .option('--seq <n>', 'order_sequence; defaults to the chain\'s next_expected_sequence (or the recorded order\'s, on a retry)')
+  .option('--idempotency-key <k>', 'defaults to <session>:<seq> with --seq, else <session>:<sha256(input)>')
+  .option('--quote-only', 'print the open specs, the input and the quote; sign and send nothing (needs no key)')
+  .description('submit an image/video order: the spec by W from the verified registry, the four-field input, the price from the profile; prints the quote')
+  .action((a: OrderSubmitImgvidArgs) => run((cfg, m) => cmdOrderSubmitImgvid(cfg, m, a), a.quoteOnly !== true));
+order
   .command('cancel')
   .requiredOption('--session <id>')
   .requiredOption('--seq <n>')
@@ -95,6 +120,13 @@ output
   .argument('[output-hash]', 'override: the InferReceipt.output_hash (0x + 64 lowercase hex); read from chain by default')
   .description('retrieve the output body (GetTaskDataMetadata + ranged FetchTaskData, verified against the on-chain receipt; requires --auto)')
   .action((s: string, t: string, th?: string, oh?: string) => run((cfg, m) => cmdOutputGet(cfg, m, s, t, th, oh)));
+output
+  .command('get-file')
+  .argument('<session>')
+  .argument('<task>')
+  .option('--out <path>', 'where to write the file; default <task>.png / .mp4 in the current directory')
+  .description('retrieve the delivered file of an image/video task (fetchGeneratedFile: SHA-256 against the on-chain receipt; requires --auto)')
+  .action((s: string, t: string, a: { out?: string }) => run((cfg, m) => cmdOutputGetFile(cfg, m, s, t, a)));
 output
   .command('stream')
   .argument('<session>')

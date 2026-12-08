@@ -1,4 +1,6 @@
 import { TrueOpenError } from '../errors/errors';
+import { checkImgvidReferencePng, imgvidBase64Decode, imgvidOrderInputFormFromJson } from './reference';
+import type { ImgvidOrderInputForm } from './reference';
 
 /**
  * Image/video generation requests (TrueOpen/imgvid-check): the request parameters and the checks
@@ -20,6 +22,8 @@ export interface ImgvidSpec {
    * that is registered but not open.
    */
   readonly workUnits?: number;
+  /** How many reference images an order for this spec takes (`references`); absent means 0. */
+  readonly references?: number;
 }
 
 /** A model of the registration, as far as a client needs it. */
@@ -28,6 +32,8 @@ export interface ImgvidModel {
   /** Denoiser calls per step (fixes the number of leaves of the commitment). */
   readonly callsPerStep: number;
   readonly specs: readonly ImgvidSpec[];
+  /** The entry's order_input block (reference images, guidance range); absent for the base input. */
+  readonly orderInput?: ImgvidOrderInputForm;
   /** H(env_class_id, model section), when known. */
   readonly modelId?: string;
 }
@@ -52,8 +58,10 @@ export interface ImgvidRequest {
   readonly height: number;
   /** Null for an image. */
   readonly frames: number | null;
-  /** In (1, 20]: at 1 or below the pipeline drops CFG and the call layout changes. */
+  /** In (1, 20] for the base input; in the entry's order_input range otherwise (1 for a guidance-distilled model). */
   readonly guidance: number;
+  /** Base64 PNG reference images, for an entry with an order_input block ([] for text to image). */
+  readonly referenceImages?: readonly string[];
 }
 
 const SEED_LIMIT = 1n << 63n;
@@ -109,13 +117,17 @@ export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
         steps: int(s, 'steps', where),
         batchCap: int(s, 'batch_cap', where),
         ...(typeof w === 'number' ? { workUnits: w } : {}),
+        ...(s['references'] === undefined || s['references'] === null ? {} : { references: int(s, 'references', where) }),
       };
     });
     const modelId = ids[name];
+    const orderInput = imgvidOrderInputFormFromJson(m['order_input'], `models.${name}`);
+    if (orderInput === undefined && specs.some((sp) => (sp.references ?? 0) > 0)) throw malformed(`models.${name} has references without order_input`);
     models[name] = {
       kind,
       callsPerStep: int(m, 'calls_per_step', `models.${name}`),
       specs,
+      ...(orderInput !== undefined ? { orderInput } : {}),
       ...(typeof modelId === 'string' ? { modelId } : {}),
     };
   }
@@ -123,10 +135,12 @@ export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
 }
 
 /** The registered spec the request's size, frames and steps match, if any. */
-export function findImgvidSpec(reg: ImgvidRegistry, req: Pick<ImgvidRequest, 'model' | 'width' | 'height' | 'frames' | 'steps'>): ImgvidSpec | undefined {
+export function findImgvidSpec(reg: ImgvidRegistry, req: Pick<ImgvidRequest, 'model' | 'width' | 'height' | 'frames' | 'steps' | 'referenceImages'>): ImgvidSpec | undefined {
   const m = reg.models[req.model];
   if (m === undefined) return undefined;
-  return m.specs.find((s) => s.width === req.width && s.height === req.height && s.frames === (req.frames ?? null) && s.steps === req.steps);
+  const refs = req.referenceImages?.length ?? 0;
+  return m.specs.find((s) => s.width === req.width && s.height === req.height && s.frames === (req.frames ?? null) && s.steps === req.steps &&
+    (s.references ?? 0) === refs);
 }
 
 /** Whether a string is well-formed UTF-16 (no lone surrogate), so its UTF-8 bytes are defined. */
@@ -157,10 +171,26 @@ export function checkImgvidRequest(reg: ImgvidRegistry, req: ImgvidRequest): str
   if (reg.models[req.model] === undefined) return [`model ${req.model} not registered`];
   const errs: string[] = [];
   const dimsOk = isInt(req.width) && isInt(req.height) && isInt(req.steps) && (req.frames === null || req.frames === undefined || isInt(req.frames));
-  if (!dimsOk || findImgvidSpec(reg, req) === undefined) errs.push('size/frames/steps not registered');
+  const form = reg.models[req.model]!.orderInput;
+  if (!dimsOk || findImgvidSpec(reg, req) === undefined) {
+    errs.push(form === undefined ? 'size/frames/steps not registered' : 'size/frames/steps/reference count not registered');
+  }
   const g = req.guidance;
-  if (typeof g !== 'number' || !Number.isFinite(g) || !(g > 1 && g <= 20)) {
-    errs.push('guidance must be in (1, 20]: at <= 1 the pipeline drops CFG and the call layout changes');
+  if (form === undefined) {
+    if (typeof g !== 'number' || !Number.isFinite(g) || !(g > 1 && g <= 20)) {
+      errs.push('guidance must be in (1, 20]: at <= 1 the pipeline drops CFG and the call layout changes');
+    }
+    if (req.referenceImages !== undefined && req.referenceImages.length > 0) errs.push('this model takes no reference images');
+  } else {
+    if (typeof g !== 'number' || !Number.isFinite(g) || g < form.guidanceMilliMin / 1000 || g > form.guidanceMilliMax / 1000) {
+      errs.push(`guidance must be in [${form.guidanceMilliMin / 1000}, ${form.guidanceMilliMax / 1000}]`);
+    }
+    if (form.negativePrompt === 'empty' && req.negativePrompt) errs.push('negative_prompt must be empty: this model runs no negative branch');
+    (req.referenceImages ?? []).forEach((s, i) => {
+      const png = typeof s === 'string' ? imgvidBase64Decode(s) : undefined;
+      const why = png === undefined ? 'reference_encoding' : checkImgvidReferencePng(png, form);
+      if (why !== undefined) errs.push(`reference_images[${i}]: ${why}`);
+    });
   }
   if (typeof req.seed !== 'bigint' || req.seed < 0n || req.seed >= SEED_LIMIT) errs.push('seed must be an integer in [0, 2^63)');
   if (typeof req.prompt !== 'string' || req.prompt === '') errs.push('prompt must be a non-empty string');

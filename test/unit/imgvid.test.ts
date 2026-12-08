@@ -268,6 +268,17 @@ describe('order input (wire#69 §4.2)', () => {
     expect(parseImgvidOrderInput(new TextEncoder().encode(imgvidOrderInputJson(big)))).toEqual({ ok: true, input: big });
   });
 
+  it('nesting deeper than 64 is not_json, and very deep nesting does not overflow the stack (audit 2026-12-08 round 3 S5)', () => {
+    const enc = (s: string) => new TextEncoder().encode(s);
+    const nest = (n: number) => '['.repeat(n) + ']'.repeat(n);
+    // 64 levels (the object plus 63 arrays) is JSON; the value is just the wrong type
+    expect(parseImgvidOrderInput(enc(`{"prompt":${nest(63)}}`))).toMatchObject({ ok: false });
+    expect(parseImgvidOrderInput(enc(`{"prompt":${nest(63)}}`))).not.toMatchObject({ reason: 'not_json' });
+    expect(parseImgvidOrderInput(enc(`{"prompt":${nest(64)}}`))).toMatchObject({ ok: false, reason: 'not_json' });
+    expect(parseImgvidOrderInput(enc(nest(200_000)))).toMatchObject({ ok: false, reason: 'not_json' });
+    expect(parseImgvidOrderInput(enc('{"a":'.repeat(200_000)))).toMatchObject({ ok: false, reason: 'not_json' });
+  });
+
   it('refuses an input a reader would refuse', () => {
     const reason = (i: ImgvidOrderInput) => { try { imgvidOrderInputJson(i); return undefined; } catch (e) { return (e as { details: { reason: string } }).details.reason; } };
     expect(reason({ ...ok, prompt: '' })).toBe('prompt_empty');

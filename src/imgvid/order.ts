@@ -5,6 +5,7 @@ import { imgvidSpecForWorkUnits } from './assemble';
 import { TASK_TYPE } from '../order/task-order';
 import type { ImgvidRegisteredModel, ImgvidTaskType } from './assemble';
 import { imgvidOrderInputJson } from './order-input';
+import { imgvidBase64 } from './reference';
 import type { ImgvidOrderInput } from './order-input';
 import { checkImgvidRequest } from './request';
 import type { ImgvidSpec } from './request';
@@ -68,7 +69,17 @@ export function imgvidOrderParts(p: {
   readonly input: ImgvidOrderInput;
 }): ImgvidOrderParts {
   const spec = imgvidSpecForWorkUnits(p.registered.model, p.workUnits, p.taskType);
-  const json = imgvidOrderInputJson(p.input);
+  const form = p.registered.model.orderInput;
+  // W picks the spec, and the spec fixes how many reference images the order carries. The request
+  // check looks a spec up by size and steps (and the counts), so it would find a sibling spec with
+  // another W and pass: check the count against the spec W picked (the dispatch Builder and the
+  // checker refuse a mismatch).
+  const refs = p.input.referenceImages?.length ?? 0;
+  if (refs !== (spec.references ?? 0)) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
+      `the spec with work units ${p.workUnits} takes ${spec.references ?? 0} reference images, got ${refs}`, { details: { errors: ['reference_count'] } });
+  }
+  const json = imgvidOrderInputJson(p.input, form);
   const errors = checkImgvidRequest(p.registered.registry, {
     requestId: PLACEHOLDER_REQUEST_ID,
     model: p.registered.name,
@@ -80,6 +91,7 @@ export function imgvidOrderParts(p: {
     height: spec.height,
     frames: spec.frames,
     guidance: p.input.guidanceMilli / 1000,
+    ...(form !== undefined ? { referenceImages: (p.input.referenceImages ?? []).map(imgvidBase64) } : {}),
   });
   if (errors.length > 0) {
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID', `image/video request: ${errors.join('; ')}`, { details: { errors } });

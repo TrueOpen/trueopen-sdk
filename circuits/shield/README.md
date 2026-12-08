@@ -8,6 +8,14 @@ This directory contains the canonical Circom 2.2 circuits for the TrueOpen shiel
 | `DEPOSIT_SESSION` v1 | `deposit_session_v1.circom` | 1 | 1 (change) | 7 | 11,161 |
 | `MERGE_SPLIT` v1 | `merge_split_v1.circom` | 2 (slot 1 optional dummy) | 2 | 7 | 20,471 |
 | `WITHDRAW` v1 | `withdraw_v1.circom` | 1 | 1 (change) | 7 | 10,654 |
+| `UNIVERSAL_JOIN_SPLIT` v2 (`circuit_version = 5`) | `shield_joinsplit_v2.circom` | 2 (slot 1 optional dummy) | 2 | 10 | 21,057 |
+
+### Phase 2 Universal `ShieldJoinSplitV2(32, 2, 2)`
+
+`shield_joinsplit_v2.circom` unifies all four shielded pool spend actions (`1=CREATE_SESSION`, `2=DEPOSIT_SESSION`, `3=MERGE_SPLIT`, `4=WITHDRAW`) into a single 2-in, 2-out depth-32 circuit sharing the exact same on-chain Merkle tree as V1:
+- **Public inputs (`10` canonical BN254 `Fr` scalars)**: `[merkle_root, nullifiers[0], nullifiers[1], out_commitments[0], out_commitments[1], public_outflow, relay_fee, ext_lock_fr, action_kind, binding_hash_fr]`.
+- **Client bundle size reduction**: shrinks client proving artifacts (`.wasm` + `.zkey`) from `60.27 MiB` across 4 V1 circuits down to `22.27 MiB` (`-63.05%`), while unlocking 2-note spends on session creation/top-up/withdrawal and zero-change Dust-Sweep full exits.
+- **Dev V2 build & vector generation**: `npm run build:v2` compiles `shield_joinsplit_v2.circom`, exports `build/shield_joinsplit_v2.vk.bin`, and writes `testdata/real_groth16_v2_vectors.json`.
 
 ## Security Properties
 

@@ -2,7 +2,8 @@ import { randomBytes } from '@noble/hashes/utils';
 import { canonicalAccountAddressBytes, canonicalOperatorAddressBytes } from '../codec/address';
 import { boolByte, canonicalFrameBytes, uint32BE, uint64BE } from '../codec/domain-hash';
 import { sha256 } from '../codec/hash';
-import { strictHash32 } from '../codec/hash32';
+import { hash32Text, strictHash32 } from '../codec/hash32';
+import { base64ToBytes, bytesToBase64 } from '../codec/wire';
 import { TrueOpenError } from '../errors/errors';
 import type { SessionKeyGrant } from '../transport/task-msgs';
 import { validateGrant } from '../transport/task-msgs';
@@ -196,19 +197,60 @@ export interface ShieldMerkleProof {
   readonly pathElements: readonly Uint8Array[];
 }
 
+export interface ExportMerkleSnapshotOptions {
+  /**
+   * When `true`, omits bulk historical nodes and exports only the `O(depth)` incremental
+   * frontier (`filledSubtrees`) plus authentication paths for `pinnedLeafIndices`.
+   * Defaults to `false` (exports all precomputed levels so historical/arbitrary leaf proofs work
+   * while still reloading in `O(N)` memory copy with **zero** Poseidon hashes).
+   */
+  readonly compact?: boolean;
+  /** Owned leaf indices whose authentication paths must remain provable in `compact` mode. */
+  readonly pinnedLeafIndices?: readonly bigint[];
+}
+
+export interface ShieldMerklePinnedNode {
+  readonly level: number;
+  readonly index: string;
+  readonly hash: string;
+}
+
+export interface ShieldMerkleTreeSnapshot {
+  readonly schemaVersion: 1;
+  readonly depth: number;
+  /** Decimal uint64 string of `leafCount` (`next_leaf_index`). */
+  readonly nextLeafIndex: string;
+  /** Canonical `0x` + 64 lowercase hex of `root`. */
+  readonly currentRoot: string;
+  /**
+   * 32 canonical `0x` + 64 lowercase hex incremental frontier hashes (`d = 0..31`),
+   * matching on-chain `ShieldTreeState.filled_subtrees` (latest left subtree root at level `d`,
+   * or `zero[d]` if none yet).
+   */
+  readonly filledSubtrees: readonly string[];
+  readonly mode: 'full' | 'compact';
+  /** Present in `'full'` mode: base64-packed 32-byte nodes per level `0..32`. */
+  readonly packedLevelsBase64?: readonly string[];
+  /** Present in `'compact'` mode: sparse completed nodes (frontier tail + pinned leaf siblings). */
+  readonly pinnedNodes?: readonly ShieldMerklePinnedNode[];
+}
+
 /**
  * Deterministic depth-32 incremental Poseidon Merkle tree matching x/shield on chain.
- * Can be reconstructed incrementally from Query.Notes (see syncShieldMerkleTree) and queried
- * for proofs against either the latest root or any historical prefix atLeafCount.
+ * Can be reconstructed incrementally from Query.Notes (see syncShieldMerkleTree), persisted and
+ * reloaded instantaneously without rehashing via `exportSnapshot()` / `ShieldMerkleTree.fromSnapshot()`,
+ * and queried for proofs against either the latest root or any historical prefix atLeafCount.
  *
- * Every completed subtree node is kept per level, so a proof (current or historical) costs
- * O(depth) Poseidon hashes: only the right-edge nodes of a prefix tree are partially filled
- * (padded with zero[d]) and they are recomputed bottom-up; every other sibling is a stored
- * complete node or an empty-subtree hash. Memory is about two 32-byte nodes per leaf.
+ * Every completed subtree node is kept per level (or sparse frontier + pinned paths in compact mode),
+ * so a proof costs O(depth) Poseidon hashes: only the right-edge nodes of a prefix tree are partially
+ * filled (padded with zero[d]) and they are recomputed bottom-up; every other sibling is a stored
+ * complete node or an empty-subtree hash.
  */
 export class ShieldMerkleTree {
   /** levels[d][i] is the root of the complete subtree covering leaves [i * 2^d, (i + 1) * 2^d). */
   private readonly levels: Uint8Array[][] = Array.from({ length: SHIELD_MERKLE_DEPTH + 1 }, () => []);
+  private sparseLevels: Map<number, Uint8Array>[] | undefined;
+  private compactLeafCount = 0;
   private currentRoot: Uint8Array;
 
   constructor(initialLeaves?: readonly Uint8Array[]) {
@@ -220,12 +262,59 @@ export class ShieldMerkleTree {
     }
   }
 
+  private get totalLeavesNumber(): number {
+    return this.sparseLevels !== undefined ? this.compactLeafCount : this.levels[0]!.length;
+  }
+
+  get isCompact(): boolean {
+    return this.sparseLevels !== undefined;
+  }
+
   get leafCount(): bigint {
-    return BigInt(this.levels[0]!.length);
+    return BigInt(this.totalLeavesNumber);
   }
 
   get root(): Uint8Array {
     return new Uint8Array(this.currentRoot);
+  }
+
+  /**
+   * Returns the 32-element incremental left frontier (`d = 0..31`) matching on-chain
+   * `ShieldTreeState.filled_subtrees`.
+   */
+  get filledSubtrees(): readonly Uint8Array[] {
+    const n = this.totalLeavesNumber;
+    const zeros = shieldZeroHashes();
+    const out: Uint8Array[] = [];
+    for (let d = 0; d < SHIELD_MERKLE_DEPTH; d++) {
+      const completed = Math.floor(n / 2 ** d);
+      if (completed === 0) {
+        out.push(new Uint8Array(zeros[d]!));
+      } else {
+        // In incremental Merkle trees, filled_subtrees[d] holds the latest left child (even index).
+        const leftIdx = completed % 2 === 1 ? completed - 1 : completed >= 2 ? completed - 2 : 0;
+        const stored = this.tryGetCompletedNode(d, leftIdx);
+        out.push(new Uint8Array(stored ?? zeros[d]!));
+      }
+    }
+    return out;
+  }
+
+  private tryGetCompletedNode(d: number, i: number): Uint8Array | undefined {
+    if (this.sparseLevels !== undefined) {
+      return this.sparseLevels[d]!.get(i);
+    }
+    return this.levels[d]![i];
+  }
+
+  private getCompletedNode(d: number, i: number): Uint8Array {
+    const node = this.tryGetCompletedNode(d, i);
+    if (node === undefined) {
+      throw invalidShield(
+        `compact Merkle tree snapshot does not retain unpinned historical node (level=${d}, index=${i})`,
+      );
+    }
+    return node;
   }
 
   insert(commitment: Uint8Array): { readonly leafIndex: bigint; readonly root: Uint8Array } {
@@ -233,11 +322,27 @@ export class ShieldMerkleTree {
     if (isZero32(commitment)) {
       throw invalidShield('zero commitment cannot be inserted into Merkle tree');
     }
-    const leaves = this.levels[0]!;
-    if (BigInt(leaves.length) >= SHIELD_MAX_LEAVES) {
+    const currentCount = this.totalLeavesNumber;
+    if (BigInt(currentCount) >= SHIELD_MAX_LEAVES) {
       throw invalidShield('Merkle tree is full (2^32 leaves)');
     }
-    const leafIndex = leaves.length;
+    const leafIndex = currentCount;
+
+    if (this.sparseLevels !== undefined) {
+      this.compactLeafCount = currentCount + 1;
+      this.sparseLevels[0]!.set(leafIndex, new Uint8Array(commitment));
+      let idx = leafIndex;
+      for (let d = 0; d < SHIELD_MERKLE_DEPTH && idx % 2 === 1; d++) {
+        const left = this.getCompletedNode(d, idx - 1);
+        const right = this.getCompletedNode(d, idx);
+        this.sparseLevels[d + 1]!.set((idx - 1) / 2, poseidonHashBytes(left, right));
+        idx = (idx - 1) / 2;
+      }
+      this.currentRoot = this.rightEdge(this.compactLeafCount)[SHIELD_MERKLE_DEPTH]!;
+      return { leafIndex: BigInt(leafIndex), root: new Uint8Array(this.currentRoot) };
+    }
+
+    const leaves = this.levels[0]!;
     leaves.push(new Uint8Array(commitment));
     // Complete every subtree this leaf closes (amortised O(1) hashes per insert).
     let idx = leafIndex;
@@ -256,7 +361,7 @@ export class ShieldMerkleTree {
    * Query.MerkleProof's at_leaf_count does.
    */
   proof(leafIndex: bigint, atLeafCount?: bigint): ShieldMerkleProof {
-    const total = this.levels[0]!.length;
+    const total = this.totalLeavesNumber;
     const targetCount = atLeafCount ?? BigInt(total);
     if (typeof targetCount !== 'bigint' || targetCount <= 0n || targetCount > BigInt(total)) {
       throw invalidShield(`atLeafCount ${String(targetCount)} out of range [1, ${total}]`);
@@ -266,6 +371,7 @@ export class ShieldMerkleTree {
       throw invalidShield(`leafIndex ${leafIndex.toString(10)} out of range for leafCount ${targetCount.toString(10)}`);
     }
     const n = Number(targetCount);
+    const commitment = this.getCompletedNode(0, Number(leafIndex));
     const edge = this.rightEdge(n);
     const pathElements: Uint8Array[] = [];
     let idx = Number(leafIndex);
@@ -277,10 +383,188 @@ export class ShieldMerkleTree {
     return {
       leafIndex,
       leafCount: targetCount,
-      commitment: new Uint8Array(this.levels[0]![Number(leafIndex)]!),
+      commitment: new Uint8Array(commitment),
       root: new Uint8Array(edge[SHIELD_MERKLE_DEPTH]!),
       pathElements,
     };
+  }
+
+  /**
+   * Serializes local Merkle tree state into a portable JSON-safe snapshot (`full` precomputed
+   * tree or `compact` frontier + pinned owned note paths) so wallet startup restores state
+   * instantaneously without rehashing historical leaves from genesis.
+   */
+  exportSnapshot(options?: ExportMerkleSnapshotOptions): ShieldMerkleTreeSnapshot {
+    const n = this.totalLeavesNumber;
+    const compact = options?.compact ?? this.isCompact;
+    const frontierHex = this.filledSubtrees.map((h) => hash32Text(h));
+
+    if (!compact) {
+      const packedLevelsBase64: string[] = [];
+      for (let d = 0; d <= SHIELD_MERKLE_DEPTH; d++) {
+        const level = this.levels[d]!;
+        const buf = new Uint8Array(level.length * SHIELD_FIELD_BYTES);
+        for (let i = 0; i < level.length; i++) {
+          buf.set(level[i]!, i * SHIELD_FIELD_BYTES);
+        }
+        packedLevelsBase64.push(bytesToBase64(buf));
+      }
+      return {
+        schemaVersion: 1,
+        depth: SHIELD_MERKLE_DEPTH,
+        nextLeafIndex: BigInt(n).toString(10),
+        currentRoot: hash32Text(this.currentRoot),
+        filledSubtrees: frontierHex,
+        mode: 'full',
+        packedLevelsBase64,
+      };
+    }
+
+    const pinnedMap = new Map<string, ShieldMerklePinnedNode>();
+    const addNode = (level: number, index: number) => {
+      const key = `${level}:${index}`;
+      if (pinnedMap.has(key)) return;
+      const hash = this.getCompletedNode(level, index);
+      pinnedMap.set(key, {
+        level,
+        index: String(index),
+        hash: hash32Text(hash),
+      });
+    };
+
+    // Always retain the latest completed node at every populated level (<= 33 nodes total):
+    // guarantees O(depth) root verification, arbitrary future inserts, and partial-subtree resolution.
+    for (let d = 0; d <= SHIELD_MERKLE_DEPTH; d++) {
+      const completed = Math.floor(n / 2 ** d);
+      if (completed >= 1) {
+        addNode(d, completed - 1);
+      }
+    }
+
+    // Retain authentication path siblings for every pinned owned leaf.
+    for (const rawIdx of options?.pinnedLeafIndices ?? []) {
+      parseLeafIndex('pinnedLeafIndex', rawIdx);
+      if (rawIdx >= BigInt(n)) {
+        throw invalidShield(`pinnedLeafIndex ${rawIdx.toString(10)} >= leafCount ${n}`);
+      }
+      let idx = Number(rawIdx);
+      addNode(0, idx);
+      for (let d = 0; d < SHIELD_MERKLE_DEPTH; d++) {
+        const sib = idx % 2 === 0 ? idx + 1 : idx - 1;
+        if ((sib + 1) * 2 ** d <= n) {
+          addNode(d, sib);
+        }
+        idx = Math.floor(idx / 2);
+      }
+    }
+
+    return {
+      schemaVersion: 1,
+      depth: SHIELD_MERKLE_DEPTH,
+      nextLeafIndex: BigInt(n).toString(10),
+      currentRoot: hash32Text(this.currentRoot),
+      filledSubtrees: frontierHex,
+      mode: 'compact',
+      pinnedNodes: [...pinnedMap.values()],
+    };
+  }
+
+  /**
+   * Restores a `ShieldMerkleTree` from a snapshot produced by `exportSnapshot()` without
+   * rehashing historical leaves, and cryptographically verifies the frontier matches `currentRoot`.
+   */
+  static fromSnapshot(snapshot: ShieldMerkleTreeSnapshot): ShieldMerkleTree {
+    if (typeof snapshot !== 'object' || snapshot === null || snapshot.schemaVersion !== 1) {
+      throw invalidShield(`unsupported tree snapshot schemaVersion: ${String((snapshot as { schemaVersion?: unknown })?.schemaVersion)}`);
+    }
+    if (snapshot.depth !== SHIELD_MERKLE_DEPTH) {
+      throw invalidShield(`snapshot depth must be ${SHIELD_MERKLE_DEPTH}, got ${String(snapshot.depth)}`);
+    }
+    const nextLeafBig = parseU64('nextLeafIndex', snapshot.nextLeafIndex);
+    if (nextLeafBig > SHIELD_MAX_LEAVES) {
+      throw invalidShield('snapshot nextLeafIndex exceeds 2^32');
+    }
+    const n = Number(nextLeafBig);
+    const expectedRoot = strictHash32('currentRoot', snapshot.currentRoot);
+    validateCanonicalFrBytes(expectedRoot);
+
+    if (!Array.isArray(snapshot.filledSubtrees) || snapshot.filledSubtrees.length !== SHIELD_MERKLE_DEPTH) {
+      throw invalidShield(`snapshot filledSubtrees must have length ${SHIELD_MERKLE_DEPTH}`);
+    }
+    const frontier = snapshot.filledSubtrees.map((h, d) => {
+      const b = strictHash32(`filledSubtrees[${d}]`, h);
+      validateCanonicalFrBytes(b);
+      return b;
+    });
+
+    const tree = new ShieldMerkleTree();
+
+    if (snapshot.mode === 'full') {
+      if (!Array.isArray(snapshot.packedLevelsBase64) || snapshot.packedLevelsBase64.length !== SHIELD_MERKLE_DEPTH + 1) {
+        throw invalidShield(`full snapshot packedLevelsBase64 must have length ${SHIELD_MERKLE_DEPTH + 1}`);
+      }
+      for (let d = 0; d <= SHIELD_MERKLE_DEPTH; d++) {
+        const expectedCount = Math.floor(n / 2 ** d);
+        let rawBytes: Uint8Array;
+        try {
+          rawBytes = base64ToBytes(snapshot.packedLevelsBase64[d]!);
+        } catch {
+          throw invalidShield(`snapshot packedLevelsBase64[${d}] is not valid base64`);
+        }
+        if (rawBytes.length !== expectedCount * SHIELD_FIELD_BYTES) {
+          throw invalidShield(
+            `snapshot packedLevelsBase64[${d}] byte length ${rawBytes.length} != expected ${expectedCount * SHIELD_FIELD_BYTES}`,
+          );
+        }
+        const levelArr = tree.levels[d]!;
+        for (let i = 0; i < expectedCount; i++) {
+          const slice = rawBytes.slice(i * SHIELD_FIELD_BYTES, (i + 1) * SHIELD_FIELD_BYTES);
+          validateCanonicalFrBytes(slice);
+          if (d === 0 && isZero32(slice)) {
+            throw invalidShield(`snapshot leaf ${i} cannot be zero`);
+          }
+          levelArr.push(slice);
+        }
+      }
+    } else if (snapshot.mode === 'compact') {
+      tree.sparseLevels = Array.from({ length: SHIELD_MERKLE_DEPTH + 1 }, () => new Map<number, Uint8Array>());
+      tree.compactLeafCount = n;
+      // Seed odd-completed frontier slots from filledSubtrees.
+      for (let d = 0; d < SHIELD_MERKLE_DEPTH; d++) {
+        const completed = Math.floor(n / 2 ** d);
+        if (completed % 2 === 1) {
+          tree.sparseLevels[d]!.set(completed - 1, new Uint8Array(frontier[d]!));
+        }
+      }
+      for (const entry of snapshot.pinnedNodes ?? []) {
+        if (!Number.isInteger(entry.level) || entry.level < 0 || entry.level > SHIELD_MERKLE_DEPTH) {
+          throw invalidShield(`snapshot pinnedNode level out of range: ${String(entry.level)}`);
+        }
+        const idxBig = parseU64('pinnedNode.index', entry.index);
+        const completed = BigInt(Math.floor(n / 2 ** entry.level));
+        if (idxBig >= completed) {
+          throw invalidShield(`snapshot pinnedNode (level=${entry.level}, index=${entry.index}) exceeds completed count`);
+        }
+        const h = strictHash32('pinnedNode.hash', entry.hash);
+        validateCanonicalFrBytes(h);
+        if (entry.level === 0 && isZero32(h)) {
+          throw invalidShield('snapshot pinned leaf cannot be zero');
+        }
+        tree.sparseLevels[entry.level]!.set(Number(idxBig), h);
+      }
+    } else {
+      throw invalidShield(`unknown snapshot mode: ${String((snapshot as { mode?: unknown }).mode)}`);
+    }
+
+    const computedRoot =
+      n === 0
+        ? new Uint8Array(shieldZeroHashes()[SHIELD_MERKLE_DEPTH]!)
+        : tree.rightEdge(n)[SHIELD_MERKLE_DEPTH]!;
+    if (!bytesEqual(computedRoot, expectedRoot)) {
+      throw invalidShield('snapshot currentRoot does not match reconstructed frontier root');
+    }
+    tree.currentRoot = new Uint8Array(expectedRoot);
+    return tree;
   }
 
   /**
@@ -289,7 +573,7 @@ export class ShieldMerkleTree {
    */
   private nodeAt(d: number, i: number, n: number, edge: readonly (Uint8Array | undefined)[]): Uint8Array {
     const span = 2 ** d;
-    if ((i + 1) * span <= n) return this.levels[d]![i]!;
+    if ((i + 1) * span <= n) return this.getCompletedNode(d, i);
     if (i * span >= n) return shieldZeroHashes()[d]!;
     return edge[d]!;
   }
@@ -303,7 +587,7 @@ export class ShieldMerkleTree {
     for (let d = 1; d <= SHIELD_MERKLE_DEPTH; d++) {
       const i = Math.floor((n - 1) / 2 ** d);
       if ((i + 1) * 2 ** d <= n) {
-        edge[d] = this.levels[d]![i]!;
+        edge[d] = this.getCompletedNode(d, i);
         continue;
       }
       edge[d] = poseidonHashBytes(this.nodeAt(d - 1, 2 * i, n, edge), this.nodeAt(d - 1, 2 * i + 1, n, edge));

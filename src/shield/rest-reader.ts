@@ -20,6 +20,7 @@ import {
 import type { FetchResponse, QueryRetryPolicy } from '../transport/rest-chain-reader';
 import { SHIELD_MAX_LEAVES, SHIELD_MERKLE_DEPTH, ShieldMerkleTree, parseCircuitVersion } from './notes';
 import { isCanonicalFrBytes, isZero32 } from './poseidon';
+import { ShieldCircuitKindV1 } from '../gen/shield/v1/shield_pb.js';
 
 export interface ShieldParamsView {
   readonly schemaVersion: number;
@@ -98,9 +99,55 @@ export interface ShieldNullifierView {
 }
 
 /** Short names of shield.v1.ShieldCircuitKindV1 (proto prefix stripped). */
-export type ShieldCircuitKind = 'CREATE_SESSION' | 'DEPOSIT_SESSION' | 'MERGE_SPLIT' | 'WITHDRAW';
+export type ShieldCircuitKind =
+  | 'CREATE_SESSION'
+  | 'DEPOSIT_SESSION'
+  | 'MERGE_SPLIT'
+  | 'WITHDRAW'
+  | 'UNIVERSAL_JOIN_SPLIT';
+
+export const SHIELD_CIRCUIT_KINDS: readonly ShieldCircuitKind[] = [
+  'CREATE_SESSION',
+  'DEPOSIT_SESSION',
+  'MERGE_SPLIT',
+  'WITHDRAW',
+  'UNIVERSAL_JOIN_SPLIT',
+];
+
 /** Short names of shield.v1.ShieldCircuitStatusV1. */
 export type ShieldCircuitStatus = 'ACTIVE' | 'WITHDRAW_ONLY' | 'DISABLED';
+
+/** Parses a `ShieldCircuitKindV1` enum value, numeric tag (`1..5`), or REST enum string into `ShieldCircuitKind`. */
+export function parseCircuitKind(
+  value: string | number | ShieldCircuitKindV1,
+  label = 'kind',
+): ShieldCircuitKind {
+  if (typeof value === 'number') {
+    switch (value) {
+      case ShieldCircuitKindV1.CREATE_SESSION:
+        return 'CREATE_SESSION';
+      case ShieldCircuitKindV1.DEPOSIT_SESSION:
+        return 'DEPOSIT_SESSION';
+      case ShieldCircuitKindV1.MERGE_SPLIT:
+        return 'MERGE_SPLIT';
+      case ShieldCircuitKindV1.WITHDRAW:
+        return 'WITHDRAW';
+      case ShieldCircuitKindV1.UNIVERSAL_JOIN_SPLIT:
+        return 'UNIVERSAL_JOIN_SPLIT';
+      default:
+        throw invalidArg(`unknown ${label} enum number ${String(value)}`);
+    }
+  }
+  if (typeof value === 'string') {
+    const stripped = value.startsWith('SHIELD_CIRCUIT_KIND_V1_')
+      ? value.slice('SHIELD_CIRCUIT_KIND_V1_'.length)
+      : value;
+    if ((SHIELD_CIRCUIT_KINDS as readonly string[]).includes(stripped)) {
+      return stripped as ShieldCircuitKind;
+    }
+  }
+  throw invalidArg(`unknown ${label} ${JSON.stringify(value)}`);
+}
 
 /** shield.v1.ShieldCircuitRecordV1. */
 export interface ShieldCircuitView {
@@ -134,6 +181,29 @@ export interface ShieldPageOptions {
 /** fetch as the reader calls it; globalThis.fetch fits. */
 export type ShieldFetchLike = (url: string, init?: { readonly signal?: AbortSignal }) => Promise<FetchResponse>;
 
+export const SHIELD_LINKABLE_QUERY_BLOCKED = 'SHIELD_LINKABLE_QUERY_BLOCKED' as const;
+
+/**
+ * Thrown when a privacy-mode `ShieldRestReader` (`strictPrivacyMode: true` or
+ * `allowLinkableQueries: false`, e.g. `ShieldPrivateRestReader`) refuses a single-leaf,
+ * single-nullifier, or single-depositor RPC query that would leak note/account linkage
+ * to the REST operator.
+ */
+export class ShieldLinkableQueryBlockedError extends TrueOpenError {
+  readonly queryMethod: string;
+
+  constructor(queryMethod: string) {
+    super(
+      'SDK_LOCAL',
+      SHIELD_LINKABLE_QUERY_BLOCKED,
+      `shield privacy guard: linkable RPC query ${queryMethod}() is blocked in strict privacy mode; use syncShieldMerkleTree / ShieldWalletScanner over sequential getNotes() pages instead`,
+    );
+    this.name = 'ShieldLinkableQueryBlockedError';
+    this.queryMethod = queryMethod;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
 export interface ShieldRestReaderOptions {
   /** gRPC-gateway REST root, e.g. http://localhost:1317 */
   readonly baseUrl: string;
@@ -141,9 +211,20 @@ export interface ShieldRestReaderOptions {
   readonly fetch?: ShieldFetchLike;
   /** Overrides DEFAULT_QUERY_RETRY; pass `{ attempts: 1 }` to opt out. */
   readonly retry?: Partial<QueryRetryPolicy>;
+  /**
+   * Explicitly enables (`true`) or blocks (`false`) single-item linkable RPC queries
+   * (`getNote`, `getMerkleProof`, `getNullifier`, `getDepositorTotal`).
+   */
+  readonly allowLinkableQueries?: boolean;
+  /**
+   * When `true` (default in `ShieldPrivateRestReader` / `createPrivateShieldReader`),
+   * throws `ShieldLinkableQueryBlockedError` on `getNote`, `getMerkleProof`, `getNullifier`,
+   * and `getDepositorTotal` unless `allowLinkableQueries: true` is explicitly set.
+   */
+  readonly strictPrivacyMode?: boolean;
 }
 
-const CIRCUIT_KINDS: readonly string[] = ['CREATE_SESSION', 'DEPOSIT_SESSION', 'MERGE_SPLIT', 'WITHDRAW'];
+const CIRCUIT_KINDS: readonly string[] = SHIELD_CIRCUIT_KINDS;
 const CIRCUIT_STATUSES: readonly string[] = ['ACTIVE', 'WITHDRAW_ONLY', 'DISABLED'];
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
 
@@ -166,11 +247,23 @@ export class ShieldRestReader {
   private readonly baseUrl: string;
   private readonly fetchFn: ShieldFetchLike;
   private readonly retry: QueryRetryPolicy;
+  private readonly linkableAllowed: boolean;
 
   constructor(options: ShieldRestReaderOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.fetchFn = options.fetch ?? ((url, init) => globalThis.fetch(url, init));
     this.retry = { ...DEFAULT_QUERY_RETRY, ...options.retry };
+    this.linkableAllowed = options.allowLinkableQueries ?? !(options.strictPrivacyMode ?? false);
+  }
+
+  get isLinkableQueriesAllowed(): boolean {
+    return this.linkableAllowed;
+  }
+
+  private assertLinkableAllowed(methodName: string): void {
+    if (!this.linkableAllowed) {
+      throw new ShieldLinkableQueryBlockedError(methodName);
+    }
   }
 
   private async getJson(path: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -232,6 +325,7 @@ export class ShieldRestReader {
    * in. Prefer syncShieldMerkleTree.
    */
   async getNote(leafIndex: bigint, signal?: AbortSignal): Promise<ShieldNoteLeafView> {
+    this.assertLinkableAllowed('getNote');
     const idx = leafIndexArg(leafIndex);
     const body = await this.getJson(`/TrueOpen/shield/v1/note/${idx}`, signal);
     const note = parseNoteLeaf(obj(body, 'note'), 'note');
@@ -266,6 +360,7 @@ export class ShieldRestReader {
     leafIndex: bigint,
     options?: { readonly atLeafCount?: bigint; readonly signal?: AbortSignal },
   ): Promise<ShieldMerkleProofView> {
+    this.assertLinkableAllowed('getMerkleProof');
     const idx = leafIndexArg(leafIndex);
     let suffix = '';
     if (options?.atLeafCount !== undefined) {
@@ -302,6 +397,7 @@ export class ShieldRestReader {
    * to you, and with a leaf-keyed read ties the spend to the deposit.
    */
   async getNullifier(nullifierHex: string, signal?: AbortSignal): Promise<ShieldNullifierView> {
+    this.assertLinkableAllowed('getNullifier');
     canonicalFrArg('nullifier', nullifierHex);
     const body = await this.getJson(`/TrueOpen/shield/v1/nullifier/${nullifierHex}`, signal);
     return { spent: boolField(body, 'spent'), spentHeight: u64Field(body, 'spent_height') };
@@ -321,6 +417,7 @@ export class ShieldRestReader {
 
   /** Cumulative deposits of one address. Linkable: names the depositor you care about. */
   async getDepositorTotal(depositorAddress: string, signal?: AbortSignal): Promise<string> {
+    this.assertLinkableAllowed('getDepositorTotal');
     canonicalAccountAddressBytes('depositor_address', depositorAddress);
     const body = await this.getJson(`/TrueOpen/shield/v1/depositor/${encodeURIComponent(depositorAddress)}`, signal);
     return amountField(body, 'total_deposited');
@@ -346,6 +443,32 @@ export class ShieldRestReader {
       nextPageTokenBase64: nextPageToken(body),
     };
   }
+}
+
+export type ShieldPrivateRestReaderOptions = Omit<
+  ShieldRestReaderOptions,
+  'strictPrivacyMode' | 'allowLinkableQueries'
+>;
+
+/**
+ * Privacy-hardened `ShieldRestReader` preset (`strictPrivacyMode: true`, `allowLinkableQueries: false`)
+ * that blocks linkable single-leaf / single-nullifier / single-depositor RPC queries by construction.
+ */
+export class ShieldPrivateRestReader extends ShieldRestReader {
+  constructor(options: ShieldPrivateRestReaderOptions) {
+    super({
+      ...options,
+      strictPrivacyMode: true,
+      allowLinkableQueries: false,
+    });
+  }
+}
+
+/** Creates a `ShieldPrivateRestReader` with linkable single-item queries blocked by construction. */
+export function createPrivateShieldReader(
+  options: ShieldPrivateRestReaderOptions,
+): ShieldPrivateRestReader {
+  return new ShieldPrivateRestReader(options);
 }
 
 /**

@@ -10,6 +10,8 @@ import {
   imgvidRefOrderInputJson,
   imgvidRegistryFromJson,
 } from '../../src/imgvid';
+import { imgvidOrderParts } from '../../src/imgvid/order';
+import { imgvidModelForRegistration } from '../../src/imgvid/assemble';
 import { sha256 } from '../../src/codec/hash';
 import { toHex } from '../../src/util/bytes';
 
@@ -87,6 +89,21 @@ describe('imgvid reference images (imgvid-ref-v1)', () => {
     expect(checkImgvidRequest(reg, { ...req, referenceImages: refs, guidance: 5 })).toHaveLength(1);
     expect(checkImgvidRequest(reg, { ...req, referenceImages: refs, negativePrompt: 'x' })).toHaveLength(1);
     expect(checkImgvidRequest(reg, { ...req, referenceImages: ['@@@@'] })).toHaveLength(1);
+  });
+
+  it('imgvidOrderParts takes exactly the reference count of the spec W picks (audit 2026-12-08 round 3 S2)', () => {
+    const regJson = { format: 'ivc-registry-1', env_class_id: '0'.repeat(64), models: { test: { ...V.entry, kind: 'image', calls_per_step: 1 } } };
+    const reg = imgvidRegistryFromJson(regJson);
+    const registered = { registry: reg, name: 'test', model: reg.models['test']!, modelId: '0'.repeat(64) } as ReturnType<typeof imgvidModelForRegistration>;
+    const png = imgvidBase64Decode(JSON.parse(V.input_cases.find((c: { name: string }) => c.name === 'one_reference').input_utf8).reference_images[0])!;
+    const input = { prompt: 'p', negativePrompt: '', seed: 1n, guidanceMilli: 1000 };
+    // W = 20 is the one-reference spec
+    expect(imgvidOrderParts({ registered, taskType: 5, workUnits: 20, input: { ...input, referenceImages: [png] } }).spec.references).toBe(1);
+    // the request check alone finds the two-reference sibling (W = 30) and passes; imgvidOrderParts refuses
+    expect(() => imgvidOrderParts({ registered, taskType: 5, workUnits: 20, input: { ...input, referenceImages: [png, png] } }))
+      .toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_REQUEST_INVALID', details: { errors: ['reference_count'] } }));
+    expect(() => imgvidOrderParts({ registered, taskType: 5, workUnits: 20, input: { ...input, referenceImages: [] } }))
+      .toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_REQUEST_INVALID' }));
   });
 });
 

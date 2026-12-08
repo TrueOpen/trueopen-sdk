@@ -824,6 +824,16 @@ describe('fetchGeneratedFile (wire#69 §4.4: a delivered file checked by SHA-256
     await expect(call(png(), fileReceipt({ outputLeafCount: 3n }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_SIZE_MISMATCH' });
   });
 
+  it('without a receipt, the Builder\'s size is bounded by maxBytes (default 1 GiB) before anything is allocated (audit 2026-12-08 round 3 S4)', async () => {
+    const call = (maxBytes?: number) =>
+      makeClient(png(), taskReader()).fetchGeneratedFile({
+        sessionId: SESSION, taskId: TASK, builderAddress: BUILDER, taskHash: `0x${'1'.repeat(64)}`, outputHash: FILE_HASH, ...(maxBytes !== undefined ? { maxBytes } : {}),
+      });
+    expect((await call()).bytes).toEqual(FILE);
+    expect((await call(FILE.length)).bytes).toEqual(FILE);
+    await expect(call(FILE.length - 1)).rejects.toMatchObject({ code: 'DATA_OUTPUT_SIZE_MISMATCH' });
+  });
+
   it('refuses a media type that is not the task type\'s, or that the file does not match', async () => {
     const call = (t: Transport, taskType?: number) =>
       makeClient(t, taskReader({ receipt: fileReceipt() })).fetchGeneratedFile({ sessionId: SESSION, taskId: TASK, builderAddress: BUILDER, ...(taskType !== undefined ? { taskType } : {}) });

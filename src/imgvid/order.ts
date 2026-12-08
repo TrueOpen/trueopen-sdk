@@ -78,6 +78,11 @@ export function imgvidOrderParts(p: {
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
       `the spec with work units ${p.workUnits} takes ${spec.references ?? 0} reference images, got ${refs}`, { details: { errors: ['reference_count'] } });
   }
+  const loras = p.input.loras?.length ?? 0;
+  if (loras !== (spec.loras ?? 0)) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
+      `the spec with work units ${p.workUnits} takes ${spec.loras ?? 0} LoRAs, got ${loras}`, { details: { errors: ['lora_count'] } });
+  }
   const json = imgvidOrderInputJson(p.input, form);
   const errors = checkImgvidRequest(p.registered.registry, {
     requestId: PLACEHOLDER_REQUEST_ID,

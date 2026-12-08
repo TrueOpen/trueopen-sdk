@@ -32,8 +32,8 @@ import { toHex } from './util/bytes';
 
 /** Default fresh TTL for cached `latestHeight` / `TaskOrderChainContext` (0ms blocking reads). */
 export const DEFAULT_FAST_HEIGHT_TTL_MS = 350;
-/** Default stale-while-revalidate ceiling for non-blocking background height refresh. */
-export const DEFAULT_FAST_MAX_STALE_HEIGHT_MS = 1_500;
+/** Default stale-while-revalidate ceiling for non-blocking background height refresh (~5-6 blocks). */
+export const DEFAULT_FAST_MAX_STALE_HEIGHT_MS = 5_000;
 /** Default relative order lifetime window when rebasing heights automatically. */
 export const DEFAULT_FAST_ORDER_LIFETIME_BLOCKS = 20n;
 
@@ -869,6 +869,9 @@ export class FastInferenceSession {
         }
         if ((ev.kind === 'chunk' || ev.kind === 'fin') && ev.recorded === true && recordedMs === undefined) {
           recordedMs = elapsed;
+        }
+        if (this.cachedHeight === undefined || Date.now() - this.cachedHeight.atMs > this.heightTtlMs) {
+          this.triggerBackgroundRefresh();
         }
       };
 

@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { diffusionGenerationParams } from '../../src/order/task-order-input';
 import { imgvidOrderParts, imgvidTaskTypeOf } from '../../src/imgvid/order';
-import { imgvidModelForRegistration, IMGVID_TASK_TYPE } from '../../src/imgvid/assemble';
+import { imgvidModelForRegistration } from '../../src/imgvid/assemble';
+import { TASK_TYPE } from '../../src/order/task-order';
 import { parseImgvidOrderInput } from '../../src/imgvid/order-input';
 import { ManifestSource } from '../../src/manifest/manifest-source';
 import type { ProfileManifestState } from '../../src/manifest/model-manifest';
@@ -50,7 +51,7 @@ describe('imgvidOrderParts', () => {
   it('builds the input bytes, the generation params and the spec for W', () => {
     const spec = registered.model.specs.find((s) => s.workUnits !== undefined)!;
     const parts = imgvidOrderParts({ registered, taskType: imgvidTaskTypeOf(spec), workUnits: spec.workUnits!, input });
-    expect(parts.taskType).toBe(IMGVID_TASK_TYPE.IMAGE_GENERATION);
+    expect(parts.taskType).toBe(TASK_TYPE.IMAGE_GENERATION);
     expect(new TextDecoder().decode(parts.payload)).toBe('{"guidance_milli":7500,"negative_prompt":"","prompt":"a red bicycle","seed":"42"}');
     expect(parseImgvidOrderInput(parts.payload)).toEqual({ ok: true, input });
     expect(parts.generationParams).toEqual(diffusionGenerationParams(BigInt(spec.workUnits!)));

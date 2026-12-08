@@ -84,7 +84,7 @@ export function drawChain(): DrawChain {
         chain.reads.push(`member:${id}/${operator}/${modelId}/${profileVersion}`);
         await wait();
         if (!chain.snapshots.has(id)) throw notFound(`snapshot ${id}`);
-        return chain.members.get(`${id}/${operator}/${modelId}/${profileVersion}`) ?? { inPool: false, slot: 0, slotVersion: 0n, candidateWeight: 0n };
+        return chain.members.get(`${id}/${operator}/${modelId}/${profileVersion}`) ?? { inPool: false, slot: 0, slotVersion: 0n, candidateWeight: 0n, weightInputsPresent: false };
       },
     },
   };
@@ -126,7 +126,7 @@ export function seedDrawChain(chain: DrawChain, order: DrawOrder, epochSeed: Uin
   chain.vrfKeys.set(target.builder, { activeVrfPubKey: ecvrfPublicKey(vrfSeed), activeFromEpoch: epoch, vrfAuthorizationNonce: 1n });
   chain.snapshots.set(snapshotId, { snapshotId, epoch, status: 'CANDIDATE_POOL_SNAPSHOT_STATUS_ACTIVE' });
   chain.members.set(`${snapshotId}/${target.operator}/${DRAW_MODEL_ID}/${DRAW_PROFILE_VERSION}`,
-    { inPool: true, slot: target.slot, slotVersion: target.slotVersion, candidateWeight: 7n });
+    { inPool: true, slot: target.slot, slotVersion: target.slotVersion, candidateWeight: 7n, weightInputsPresent: true });
 }
 
 interface WireDispatchDoc {

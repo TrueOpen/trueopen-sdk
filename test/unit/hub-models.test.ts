@@ -61,7 +61,7 @@ describe('HubReader Models/Profiles discovery queries', () => {
     expect(r[0]?.resourceTier).toBe(1n);
     expect(r[0]?.requiredTopK).toBe(20n);
     expect(r[0]?.runtimeClass).toBe('CAUSAL_LM_PREFILL_LOGPROBS_V1');
-    expect(r[0]?.taskTypes).toEqual(['TASK_TYPE_CHAT', 'TASK_TYPE_TEXT_GENERATION']);
+    expect(r[0]?.taskTypes).toEqual(['CHAT', 'TEXT_GENERATION']);
     // No tool_call_parser on the profile: the zero value, the sole "no tool calling" encoding.
     expect(r[0]?.toolCallParser).toEqual({ name: '', version: 0 });
     expect(r[0]?.reasoningParser).toEqual({ name: '', version: 0 });

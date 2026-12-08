@@ -1,6 +1,7 @@
 import { randomBytes } from '@noble/hashes/utils';
 import { sha256 } from '../codec/hash';
 import { TrueOpenError } from '../errors/errors';
+import { TASK_TYPE } from '../order/task-order';
 import { toHex } from '../util/bytes';
 import { imgvidOrderInputJson } from './order-input';
 import type { ImgvidOrderInput } from './order-input';
@@ -24,9 +25,8 @@ import type { ImgvidModel, ImgvidRegistry, ImgvidRequest, ImgvidSpec } from './r
  * - guidance: guidance_milli / 1000.
  */
 
-/** shared.v1.TaskType values of image and video generation (VIDEO_GENERATION is wire#69's). */
-export const IMGVID_TASK_TYPE = { IMAGE_GENERATION: 5, VIDEO_GENERATION: 7 } as const;
-export type ImgvidTaskType = (typeof IMGVID_TASK_TYPE)[keyof typeof IMGVID_TASK_TYPE];
+/** The task types of image and video generation: TASK_TYPE.IMAGE_GENERATION (5) and VIDEO_GENERATION (7). */
+export type ImgvidTaskType = typeof TASK_TYPE.IMAGE_GENERATION | typeof TASK_TYPE.VIDEO_GENERATION;
 
 function invalid(code: string, message: string): TrueOpenError {
   return new TrueOpenError('SDK_LOCAL', code, message);
@@ -112,8 +112,8 @@ export function imgvidSpecForWorkUnits(model: ImgvidModel, workUnits: number | b
       hits.length === 0 ? `no open spec has work units ${w}` : `several specs have work units ${w}: W must be unique within a model`);
   }
   const spec = hits[0]!;
-  const video = taskType === IMGVID_TASK_TYPE.VIDEO_GENERATION;
-  if (taskType !== IMGVID_TASK_TYPE.IMAGE_GENERATION && !video) throw invalid('SDK_LOCAL_IMGVID_SPEC_NOT_OPEN', `task type ${taskType} is not image or video generation`);
+  const video = taskType === TASK_TYPE.VIDEO_GENERATION;
+  if (taskType !== TASK_TYPE.IMAGE_GENERATION && !video) throw invalid('SDK_LOCAL_IMGVID_SPEC_NOT_OPEN', `task type ${taskType} is not image or video generation`);
   if ((spec.frames !== null) !== video) {
     throw invalid('SDK_LOCAL_IMGVID_SPEC_NOT_OPEN', `the spec with work units ${w} is ${spec.frames === null ? 'an image' : 'a video'} spec, not for task type ${taskType}`);
   }

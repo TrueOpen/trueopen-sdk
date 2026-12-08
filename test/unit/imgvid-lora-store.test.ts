@@ -64,15 +64,16 @@ describe('LoRA store client', () => {
 
   it('plain http: no token to a non-loopback host without allowInsecureHttp; a pin or CA needs https (audit 2026-12-08 round 3 S5)', async () => {
     const before = seen.length;
-    // a non-loopback name that would resolve to nothing: refused before any connection
-    const far = 'http://lora-store.invalid:9';
+    // a non-loopback address (TEST-NET-1, nothing answers): refused before any connection
+    const far = 'http://192.0.2.1:9';
+    const tried = expect.objectContaining({ code: expect.stringMatching(/^SDK_LOCAL_LORA_STORE_(UNREACHABLE|TIMEOUT)$/) });
     await expect(putImgvidLora({ baseUrl: far, sha256: sha, file, token: 't0k', checked: [reg] })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_URL', category: 'invalid' });
-    await expect(putImgvidLora({ baseUrl: far, sha256: sha, file, token: 't0k', checked: [reg], allowInsecureHttp: true })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_UNREACHABLE' });
+    await expect(putImgvidLora({ baseUrl: far, sha256: sha, file, token: 't0k', checked: [reg], allowInsecureHttp: true, timeoutMs: 200 })).rejects.toEqual(tried);
     await expect(fetchImgvidLoraMeta({ baseUrl, sha256: sha, tlsPubkeyHash: `0x${'ab'.repeat(32)}` })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_URL' });
     await expect(putImgvidLora({ baseUrl, sha256: sha, file, token: 't0k', checked: [reg], ca: 'PEM' })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_URL' });
     expect(seen.length).toBe(before);
     // meta carries no token: plain http to any host is fine
-    await expect(fetchImgvidLoraMeta({ baseUrl: far, sha256: sha })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_UNREACHABLE' });
+    await expect(fetchImgvidLoraMeta({ baseUrl: far, sha256: sha, timeoutMs: 200 })).rejects.toEqual(tried);
   });
 
   it('uploadImgvidLora posts multipart to the platform API', async () => {

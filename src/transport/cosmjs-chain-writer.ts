@@ -112,23 +112,43 @@ export class CosmjsChainWriter {
       throw classifyBroadcastError(e);
     }
     const tx = await this.awaitInclusion(hash);
-    if (tx.code !== 0) {
-      // Included but rejected by the state machine. Not retriable: the same bytes will be
-      // rejected the same way, and the sequence has already advanced. A session-key
-      // registration failure gets its own code (CHAIN_SESSION_KEY_INVALID, ...; see
-      // sessionTxFailureCode), with details.txFailure 'CHAIN_TX_FAILED'.
-      const session = sessionTxFailureCode(tx.code, tx.rawLog);
-      throw new TrueOpenError(
-        'CHAIN_REJECT',
-        session ?? 'CHAIN_TX_FAILED',
-        `tx ${hash} failed on chain with code ${tx.code}: ${tx.rawLog}`,
-        {
-          category: 'chain-rejected',
-          details: { txHash: hash, code: tx.code, log: tx.rawLog, ...(session !== undefined ? { txFailure: 'CHAIN_TX_FAILED' } : {}) },
-        },
-      );
+    return requireExecuted(tx, hash);
+  }
+
+  /**
+   * Settles a broadcast whose outcome was unknown (CHAIN_TX_INCLUSION_UNKNOWN, `details.txHash`)
+   * without signing again: one lookup by hash. Undefined while the chain has not included the
+   * transaction (it may still sit in a mempool, or never land); the first message response once
+   * it has; the same CHAIN_TX_FAILED as broadcast when it landed and the state machine rejected
+   * it. A failed lookup is CHAIN_QUERY_UNAVAILABLE (retriable).
+   */
+  private async resume(txHash: string, typeUrl: string): Promise<Uint8Array | undefined> {
+    let tx: IndexedTx | null;
+    try {
+      tx = await this.opts.broadcaster.getTx(txHash);
+    } catch (cause) {
+      throw new TrueOpenError('CHAIN_REJECT', 'CHAIN_QUERY_UNAVAILABLE', `tx ${txHash} lookup failed`, { retriable: true, cause });
     }
-    return tx;
+    if (tx === null) return undefined;
+    return firstResponse(requireExecuted(tx, txHash), typeUrl);
+  }
+
+  /** createSession's result for a transaction whose inclusion was unknown; see resume. */
+  async resumeCreateSession(txHash: string): Promise<CreateSessionResult | undefined> {
+    const bytes = await this.resume(txHash, TYPE_URL.createSession);
+    if (bytes === undefined) return undefined;
+    const r = decodeMsgCreateSessionResponse(bytes);
+    return { sessionId: r.sessionId, owner: this.opts.signerAddress, nonce: r.sessionNonce, status: r.status };
+  }
+
+  /** createIsolatedSession's result for a transaction whose inclusion was unknown; see resume. */
+  async resumeCreateIsolatedSession(txHash: string): Promise<CreateIsolatedSessionResult | undefined> {
+    const bytes = await this.resume(txHash, TYPE_URL.createIsolatedSession);
+    if (bytes === undefined) return undefined;
+    const r = decodeMsgCreateIsolatedSessionResponse(bytes);
+    // Account funding: the refund target is always ACCOUNT = the funder (msg_session.proto).
+    const funder = { kind: 'ACCOUNT' as const, accountAddress: this.opts.signerAddress };
+    return { sessionId: r.sessionId, owner: r.owner, nonce: r.sessionNonce, status: r.status, funder, refundTarget: funder };
   }
 
   private async awaitInclusion(hash: string): Promise<IndexedTx> {
@@ -152,8 +172,14 @@ export class CosmjsChainWriter {
     throw new TrueOpenError(
       'CHAIN_REJECT',
       'CHAIN_TX_INCLUSION_UNKNOWN',
-      `tx ${hash} was broadcast but not observed on chain within ${attempts} lookups; it may still be included -- query this hash before resubmitting`,
-      { retriable: false, userAction: `query tx ${hash} on chain`, ...(lastLookupError !== undefined ? { cause: lastLookupError } : {}) },
+      `tx ${hash} was broadcast but not observed on chain within ${attempts} lookups; it may still be included -- ` +
+        'settle it by hash (resumeCreateSession / resumeCreateIsolatedSession, or query the tx) before resubmitting',
+      {
+        retriable: false,
+        userAction: `query tx ${hash} on chain`,
+        details: { txHash: hash },
+        ...(lastLookupError !== undefined ? { cause: lastLookupError } : {}),
+      },
     );
   }
 
@@ -227,6 +253,26 @@ export class CosmjsChainWriter {
   }
 }
 
+/**
+ * The included transaction, or the error of one the state machine rejected. Not retriable: the
+ * same bytes will be rejected the same way, and the sequence has already advanced. A session-key
+ * registration failure gets its own code (CHAIN_SESSION_KEY_INVALID, ...; see
+ * sessionTxFailureCode), with details.txFailure 'CHAIN_TX_FAILED'.
+ */
+function requireExecuted(tx: IndexedTx, hash: string): IndexedTx {
+  if (tx.code === 0) return tx;
+  const session = sessionTxFailureCode(tx.code, tx.rawLog);
+  throw new TrueOpenError(
+    'CHAIN_REJECT',
+    session ?? 'CHAIN_TX_FAILED',
+    `tx ${hash} failed on chain with code ${tx.code}: ${tx.rawLog}`,
+    {
+      category: 'chain-rejected',
+      details: { txHash: hash, code: tx.code, log: tx.rawLog, ...(session !== undefined ? { txFailure: 'CHAIN_TX_FAILED' } : {}) },
+    },
+  );
+}
+
 function firstResponse(res: IndexedTx, typeUrl: string): Uint8Array {
   const first = res.msgResponses[0];
   if (!first) {
@@ -242,6 +288,8 @@ export function composeChainClient(reader: ChainReader, writer: CosmjsChainWrite
     querySessionNonce: (a) => reader.querySessionNonce(a),
     createSession: (i) => writer.createSession(i),
     createIsolatedSession: (i) => writer.createIsolatedSession(i),
+    resumeCreateSession: (h) => writer.resumeCreateSession(h),
+    resumeCreateIsolatedSession: (h) => writer.resumeCreateIsolatedSession(h),
     depositSession: (i) => writer.depositSession(i),
     withdrawSession: (i) => writer.withdrawSession(i),
     cancelOrder: (i) => writer.cancelOrder(i),

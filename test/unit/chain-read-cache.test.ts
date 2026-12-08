@@ -55,7 +55,7 @@ describe('hubOrderReads', () => {
     const h: CacheableHubReads = {
       getLatestHeight: async () => { calls.push('height'); return 1n; },
       getBuilderSetAtHeight: async (height) => { calls.push(`set@${height}`); return sets(height); },
-      getParameterBucket: async () => { calls.push('bucket'); return { bucketKind: 'TIMEOUT', bucketKey: 'default', version: 1n, currentVersion: 1n, effectiveHeight: 0n }; },
+      getParameterBucket: async () => { calls.push('bucket'); return { bucketKind: 'TIMEOUT', bucketKey: 'default', version: 1n, currentVersion: 1n, effectiveHeight: 0n, timeoutEntries: [] }; },
       getTaskGenerationLimits: async () => { throw new Error('unused'); },
       getServiceDescriptor: async () => { throw new Error('unused'); },
     };

@@ -559,6 +559,7 @@ describe('TrueOpenClient facade', () => {
         outputHash: hash32Text(frames[frames.length - 1]!.mmrRoot),
         outputSizeBytes: size,
         outputLeafCount: BigInt(frames.length),
+        generatedTokenCount: 0n,
       },
     });
     expect(event).toMatchObject({
@@ -697,7 +698,7 @@ describe('TrueOpenClient tool-call views', () => {
         receipt: {
           taskId: TASK, winnerWorker: 'trueopen1worker', inferReceiptHash: `0x${'d'.repeat(64)}`,
           outputHash: hash32Text(frames[frames.length - 1]!.mmrRoot),
-          outputSizeBytes: BigInt(new TextEncoder().encode(OUTPUT).length), outputLeafCount: BigInt(frames.length),
+          outputSizeBytes: BigInt(new TextEncoder().encode(OUTPUT).length), outputLeafCount: BigInt(frames.length), generatedTokenCount: 0n,
         },
         ...extra,
       } as never);
@@ -766,7 +767,7 @@ describe('TrueOpenClient tool-call views', () => {
         receipt: {
           taskId: TASK, winnerWorker: 'trueopen1worker', inferReceiptHash: `0x${'d'.repeat(64)}`,
           outputHash: hash32Text(frames[frames.length - 1]!.mmrRoot),
-          outputSizeBytes: BigInt(new TextEncoder().encode(CODER).length), outputLeafCount: BigInt(frames.length),
+          outputSizeBytes: BigInt(new TextEncoder().encode(CODER).length), outputLeafCount: BigInt(frames.length), generatedTokenCount: 0n,
         },
         toolCallParser: { name: 'qwen3_coder', version: 1 },
       });

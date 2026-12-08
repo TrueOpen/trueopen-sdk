@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### Added: the quote before signing, the receipt's count, the timeout bucket's steps
+
+- **Added:** `client.quoteOrder` and the pure `orderQuote`: the inference charge, the Verifier
+  share, the order value against the profile's `min_order_value`, the fee rule 3 maxima at the
+  rates in force and the smallest admissible `max_fee`, for a token or work-unit count at a bid
+  (default: the profile's reference price). `prepareImgvidOrder`'s `quote` is the same
+  (`ImgvidQuote = OrderQuote & { workUnits }`), so it now carries the maxima and `requiredMaxFee`.
+- **Added:** `HubReader.getParameterBucket` reads the TIMEOUT bucket's steps
+  (`ParameterBucketView.timeoutEntries`); `inferTimeoutBlocks(entries, maxOutputTokens)` is the
+  inference timeout the chain gives an order, and `quoteOrder` reports it as `inferTimeoutBlocks`.
+- **Added:** `InferReceiptView.generatedTokenCount` (the Worker-signed count the task is charged
+  for: tokens, or the work units W of an image/video task); `fetchGeneratedFile` returns it as
+  `workUnits`.
+
+### Changed: output paths know a task's kind; a broadcast of unknown outcome can be settled; readers default to the platform fetch
+
+- **Changed:** `resolveOutputTrustAnchors` reads the task's profile runtime class
+  (`config.hub.getProfile`, once per profile) into `OutputTrustAnchors.runtimeClass`. With it,
+  `fetchTaskOutput`, `fetchAssistantMessage` and `streamOutput` refuse an image/video task
+  (`SDK_LOCAL_OUTPUT_IS_A_FILE`: its output is one delivered file, `fetchGeneratedFile`), and
+  `fetchGeneratedFile` refuses a text task (`SDK_LOCAL_OUTPUT_NOT_A_FILE`). The chain's task view
+  carries no task type, so the profile is the source; anchors without a runtime class are not
+  checked.
+- **Added:** `client.resumeCreateSession(txHash)` and `resumeCreateIsolatedSession(txHash, ownerKey)`
+  settle a `CHAIN_TX_INCLUSION_UNKNOWN` broadcast (which now carries `details.txHash`) by one
+  lookup of the hash, never by signing again: the handle once included, `undefined` while not,
+  `CHAIN_TX_FAILED` when rejected. `CosmjsChainWriter` and `ChainClient` gain the matching
+  `resumeCreateSession` / `resumeCreateIsolatedSession`; `SessionManager.adopt` builds a handle
+  from a creation result. `IsolatedSessionHandle.adminReserve` is optional (absent on a handle
+  resumed without `config.hub`).
+- **Changed:** `HubReader` and `RestChainReader` default `fetch` to the platform `fetch`
+  (`platformFetch()`, exported); a platform without one is `SDK_LOCAL_FETCH_UNAVAILABLE`.
 ### Added: speech generation orders (wire `docs/ANCHOR_SPEECH_GENERATION_V1.md`)
 
 - **Added:** `TASK_TYPE.SPEECH_GENERATION` (8) and the reserved `TASK_TYPE.AUDIO_GENERATION` (9).
@@ -18,7 +50,11 @@
   speech order.
 - **Changed:** `imgvidRegistryFromJson` no longer refuses a registry that holds a `kind: "speech"`
   entry: it leaves that entry out of its image/video models.
-- wire is pinned to the candidate commit `12ca85c` of the speech generation contract (not yet on
+- **Changed:** `checkSpeechDeliveredFile` / `verifySpeechDeliveredFile` take the order's tier (`maxUnits`);
+  with a Qwen3-TTS text-form model the delivered WAV must hold whole model frames (`samples_per_frame`) and
+  at most the tier's `max_frames`, as the Task Builder requires (wire §5 item 2). `SpeechModel.samplesPerFrame`
+  and `SpeechSpec.maxFrames` are read from the registry; `speechFramesWithinCap` is exported.
+- wire is pinned to the candidate commit `00c4051` (wire#73 head; was `12ca85c`, docs and vectors only in between) of the speech generation contract (not yet on
   wire `main`); re-pin to the merge commit before this is merged.
 
 ### Added: shielded pool client (wire #72)

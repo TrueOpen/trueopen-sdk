@@ -160,4 +160,18 @@ describe('imgvid LoRA requests (W -> spec -> LoRA count)', () => {
       expect(JSON.parse(new TextDecoder().decode(parts.payload)).loras).toEqual(want['loras']);
     });
   }
+
+  it('imgvidOrderParts takes exactly the LoRA count of the spec W picks, not a sibling spec\'s (audit 2026-12-08 round 3 S2)', () => {
+    const registered = imgvidModelForRegistration(registryJson, registrationHash);
+    const specs = registered.model.specs.filter((s) => s.workUnits !== undefined);
+    const one = specs.find((s) => s.loras === 1)!;
+    const two = specs.find((s) => s.loras === 2 && s.width === one.width && s.height === one.height && s.steps === one.steps && (s.references ?? 0) === (one.references ?? 0));
+    expect(two).toBeDefined();
+    const base = { prompt: 'p', negativePrompt: '', seed: 1n, guidanceMilli: 5000, referenceImages: [] as Uint8Array[] };
+    const l = (c: string) => ({ sha256: c.repeat(64), scaleMilli: 1000 });
+    expect(one.references ?? 0).toBe(0);
+    expect(imgvidOrderParts({ registered, taskType: IMGVID_TASK_TYPE.IMAGE_GENERATION, workUnits: one.workUnits!, input: { ...base, loras: [l('a')] } }).spec).toEqual(one);
+    expect(() => imgvidOrderParts({ registered, taskType: IMGVID_TASK_TYPE.IMAGE_GENERATION, workUnits: one.workUnits!, input: { ...base, loras: [l('a'), l('b')] } }))
+      .toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_REQUEST_INVALID', details: { errors: ['lora_count'] } }));
+  });
 });

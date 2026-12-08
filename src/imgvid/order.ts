@@ -9,6 +9,7 @@ import type { ImgvidOrderInput } from './order-input';
 import { checkImgvidRequest } from './request';
 import type { ImgvidSpec } from './request';
 import type { DiffusionModelManifestV1 } from '../manifest/model-manifest';
+import type { OrderQuote } from '../order/order-quote';
 
 /** An image/video profile's step checker registration, as TrueOpenClient.imgvidRegistration reads it. */
 export interface ImgvidRegistration {
@@ -25,22 +26,10 @@ export interface ImgvidRegistration {
 }
 
 /**
- * The price of an image/video order at a price_bid (per million work units): what the user signs
- * for, shown in work units, never tokens.
+ * The quote of an image/video order (OrderQuote, prices per million work units): what the user
+ * signs for, shown in work units, never tokens. `workUnits` is `maxOutputTokens`.
  */
-export interface ImgvidQuote {
-  /** W, the order's max_output_tokens. */
-  readonly workUnits: bigint;
-  readonly priceBid: bigint;
-  /** floor(W x price_bid / 1e6), the Worker's maximum. */
-  readonly inferenceFee: bigint;
-  /** floor(inferenceFee x verify_ratio_bps / 1e4). */
-  readonly verifyFee: bigint;
-  /** inferenceFee + verifyFee; must be at least minOrderValue. */
-  readonly orderValue: bigint;
-  /** The profile's min_order_value. */
-  readonly minOrderValue: bigint;
-}
+export type ImgvidQuote = OrderQuote & { readonly workUnits: bigint };
 
 /**
  * The image/video fields of an order (wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §4.1–4.3), to be
@@ -80,6 +69,20 @@ export function imgvidOrderParts(p: {
 }): ImgvidOrderParts {
   const spec = imgvidSpecForWorkUnits(p.registered.model, p.workUnits, p.taskType);
   const form = p.registered.model.orderInput;
+  // W picks the spec, and the spec fixes how many reference images the order carries. The request
+  // check looks a spec up by size and steps (and the counts), so it would find a sibling spec with
+  // another W and pass: check the count against the spec W picked (the dispatch Builder and the
+  // checker refuse a mismatch).
+  const refs = p.input.referenceImages?.length ?? 0;
+  if (refs !== (spec.references ?? 0)) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
+      `the spec with work units ${p.workUnits} takes ${spec.references ?? 0} reference images, got ${refs}`, { details: { errors: ['reference_count'] } });
+  }
+  const loras = p.input.loras?.length ?? 0;
+  if (loras !== (spec.loras ?? 0)) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
+      `the spec with work units ${p.workUnits} takes ${spec.loras ?? 0} LoRAs, got ${loras}`, { details: { errors: ['lora_count'] } });
+  }
   const json = imgvidOrderInputJson(p.input, form);
   const errors = checkImgvidRequest(p.registered.registry, {
     requestId: PLACEHOLDER_REQUEST_ID,

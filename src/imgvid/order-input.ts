@@ -56,6 +56,12 @@ export type ImgvidOrderInputRejection =
 const SEED_LIMIT = 1n << 63n;
 const KEYS = ['prompt', 'negative_prompt', 'seed', 'guidance_milli'] as const;
 
+/**
+ * Objects and arrays nest at most this deep; deeper is not_json (the Task Builder's limit, nexus
+ * internal/diffusion/input.go maxJSONDepth, and the checker's MAX_JSON_DEPTH).
+ */
+export const MAX_JSON_DEPTH = 64;
+
 /** Thrown by JsonParser for bytes that are not one RFC 8259 value. */
 export class NotJson extends Error {}
 
@@ -85,6 +91,7 @@ export type JValue = JStr | JNum | JObj | { readonly kind: 'other'; readonly ite
  */
 export class JsonParser {
   pos = 0;
+  private depth = 0;
   constructor(private readonly s: string) {}
 
   space(): void {
@@ -93,6 +100,20 @@ export class JsonParser {
 
   value(): JValue {
     this.space();
+    const c = this.s[this.pos];
+    if (c !== '{' && c !== '[') return this.scalarOrContainer();
+    // Objects and arrays nest at most MAX_JSON_DEPTH deep (deeper is not JSON to a reader); this also
+    // keeps a hostile input from exhausting the stack of this recursive parser.
+    if (this.depth >= MAX_JSON_DEPTH) throw new NotJson();
+    this.depth++;
+    try {
+      return this.scalarOrContainer();
+    } finally {
+      this.depth--;
+    }
+  }
+
+  private scalarOrContainer(): JValue {
     const c = this.s[this.pos];
     if (c === '{') {
       this.pos++;
@@ -289,8 +310,9 @@ export function imgvidOrderInputJson(input: ImgvidOrderInput, form?: ImgvidOrder
 /**
  * The five-member input of an entry with an order_input block (wire ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1
  * section 2): compact JSON, members in sorted order, references as standard base64. Throws
- * SDK_LOCAL_IMGVID_INPUT_INVALID (`details.reason`) for an input a reader would refuse. The PNG rules
- * that need decompression are left to the dispatch Builder.
+ * SDK_LOCAL_IMGVID_INPUT_INVALID (`details.reason`) for an input a reader would refuse, including
+ * every PNG rule the dispatch Builder applies (the image data is inflated and its rows checked), and
+ * any reference with a chunk other than IHDR, IDAT and IEND (checkImgvidReferencePng).
  *
  * With a lora block in the form (wire ANCHOR_DIFFUSION_LORA_V1 section 2) the input has a sixth
  * member, `loras`, written in the caller's order (application order) with each element's members

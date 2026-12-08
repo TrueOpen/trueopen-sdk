@@ -67,6 +67,7 @@ export {
   speechFileLeafHash,
   speechLeafCount,
   checkSpeechDeliveredFile,
+  speechFramesWithinCap,
   verifySpeechDeliveredFile,
 } from './speech';
 export type {

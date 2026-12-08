@@ -55,6 +55,7 @@ function receipt(overrides: Partial<InferReceiptView> = {}): InferReceiptView {
     outputHash: hash32Text(outputHash(CHUNKS)),
     outputSizeBytes: CHUNKS.reduce((total, chunk) => total + BigInt(chunk.length), 0n),
     outputLeafCount: BigInt(CHUNKS.length),
+    generatedTokenCount: 0n,
     ...overrides,
   };
 }

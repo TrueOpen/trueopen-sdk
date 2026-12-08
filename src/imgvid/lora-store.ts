@@ -15,7 +15,9 @@ import type { ImgvidLoraStoreMeta } from './lora';
  *
  * A Builder serves it with its self-signed certificate: give `tlsPubkeyHash` (the descriptor's
  * tls_pubkey_hash, `0x` + 64 hex) to trust only that key, as the SDK does for the IngressAPI; `ca`
- * for a private CA; neither for the system CAs (or plain http on a local network).
+ * for a private CA; neither for the system CAs. A pin or a CA with a plain http URL is refused
+ * (SDK_LOCAL_LORA_STORE_URL), not ignored. Plain http is for a local network: a PUT sends the upload
+ * token in the clear, so it needs `allowInsecureHttp` unless the host is a loopback address.
  */
 export interface ImgvidLoraStoreTarget {
   /** The store's base URL, e.g. https://builder.example:9443 (the path /v1/loras/... is appended). */
@@ -25,7 +27,12 @@ export interface ImgvidLoraStoreTarget {
   /** PEM of a CA to trust instead of the system CAs (ignored with tlsPubkeyHash). */
   readonly ca?: string;
   readonly timeoutMs?: number;
+  /** Send the upload token over plain http to a non-loopback host (a PUT refuses it otherwise). */
+  readonly allowInsecureHttp?: boolean;
 }
+
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+const isLoopback = (host: string): boolean => LOOPBACK.has(host) || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 
 const META_MAX_BYTES = 64 * 1024;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -40,6 +47,13 @@ function call(t: ImgvidLoraStoreTarget, method: 'GET' | 'PUT', path: string, hea
   const url = new URL(path, t.baseUrl.replace(/\/*$/, '/'));
   const https = url.protocol === 'https:';
   if (!https && url.protocol !== 'http:') return Promise.reject(storeError('SDK_LOCAL_LORA_STORE_URL', `${t.baseUrl} is not an http(s) URL`, {}, 'invalid'));
+  if (!https && (t.tlsPubkeyHash || t.ca)) {
+    return Promise.reject(storeError('SDK_LOCAL_LORA_STORE_URL', `${t.baseUrl} is plain http: a tlsPubkeyHash or ca needs an https URL`, {}, 'invalid'));
+  }
+  if (!https && headers['authorization'] !== undefined && t.allowInsecureHttp !== true && !isLoopback(url.hostname)) {
+    return Promise.reject(storeError('SDK_LOCAL_LORA_STORE_URL',
+      `${t.baseUrl} is plain http: the upload token would be sent in the clear (use https, or set allowInsecureHttp)`, {}, 'invalid'));
+  }
   let agent: HttpsAgent | undefined;
   if (https && t.tlsPubkeyHash) agent = sharedPinnedHttpsAgent(t.tlsPubkeyHash);
   else if (https && t.ca) {
@@ -94,10 +108,14 @@ function name(sha256: string): string {
   return sha256;
 }
 
-/** The store's meta of a file, or undefined when it does not hold it (404). */
-export async function fetchImgvidLoraMeta(t: ImgvidLoraStoreTarget & { readonly sha256: string }): Promise<ImgvidLoraStoreMeta | undefined> {
+/**
+ * The store's meta of a file, or undefined when it does not hold it (404). A store answers the meta
+ * of a file it holds only to the uploader (`token`, the upload token) or to a Worker / Auditor of a
+ * profile the file was checked against; without either it is 401.
+ */
+export async function fetchImgvidLoraMeta(t: ImgvidLoraStoreTarget & { readonly sha256: string; readonly token?: string }): Promise<ImgvidLoraStoreMeta | undefined> {
   const sha = name(t.sha256);
-  const r = await call(t, 'GET', `v1/loras/${sha}/meta`, { accept: 'application/json' });
+  const r = await call(t, 'GET', `v1/loras/${sha}/meta`, { accept: 'application/json', ...(t.token !== undefined ? { authorization: `Bearer ${t.token}` } : {}) });
   if (r.status === 404) return undefined;
   if (r.status !== 200) throw storeError('SDK_LOCAL_LORA_STORE_STATUS', `GET meta of ${sha}: HTTP ${r.status}`, { status: r.status });
   return readMeta(r.body, sha);
@@ -113,15 +131,30 @@ export async function putImgvidLora(t: ImgvidLoraStoreTarget & {
   readonly file: Uint8Array;
   readonly token: string;
   readonly checked: readonly string[];
+  /**
+   * Who the upload is for (X-Lora-Uploader, at most 128 printable ASCII characters): the store
+   * counts a new file against that uploader's quota. A platform uploading for many users names each
+   * one (an opaque id); omitted, every upload shares the store's quota for the empty uploader.
+   */
+  readonly uploader?: string;
 }): Promise<ImgvidLoraStoreMeta> {
   const sha = name(t.sha256);
+  if (t.uploader !== undefined && (t.uploader.length === 0 || t.uploader.length > 128 || !/^[\x21-\x7e]+$/.test(t.uploader))) {
+    throw storeError('SDK_LOCAL_LORA_STORE_NAME', 'uploader must be 1 to 128 printable ASCII characters without spaces', {}, 'invalid');
+  }
   const checked = t.checked.map((c) => c.toLowerCase().replace(/^0x/, ''));
   if (checked.length === 0 || !checked.every((c) => HEX64.test(c))) {
     throw storeError('SDK_LOCAL_LORA_STORE_NAME', 'checked registrations must be 64 hex digits each', {}, 'invalid');
   }
-  const r = await call(t, 'PUT', `v1/loras/${sha}`, { authorization: `Bearer ${t.token}`, 'x-lora-checked-registrations': checked.join(','), accept: 'application/json' }, t.file);
+  const r = await call(t, 'PUT', `v1/loras/${sha}`, {
+    authorization: `Bearer ${t.token}`,
+    'x-lora-checked-registrations': checked.join(','),
+    ...(t.uploader !== undefined ? { 'x-lora-uploader': t.uploader } : {}),
+    accept: 'application/json',
+  }, t.file);
   if (r.status !== 200) {
-    const why = r.status === 401 ? 'upload token refused' : r.status === 413 ? 'file too large' : r.status === 400 ? 'body does not hash to the name' : `HTTP ${r.status}`;
+    const why = r.status === 401 ? 'upload token refused' : r.status === 413 ? 'file too large' : r.status === 400 ? 'body does not hash to the name'
+      : r.status === 429 ? 'too many uploads for this uploader' : r.status === 507 ? "the uploader's quota is used" : `HTTP ${r.status}`;
     throw storeError('SDK_LOCAL_LORA_STORE_STATUS', `PUT ${sha}: ${why}`, { status: r.status }, r.status === 401 ? 'auth' : r.status === 400 || r.status === 413 ? 'invalid' : 'transport');
   }
   return readMeta(r.body, sha);

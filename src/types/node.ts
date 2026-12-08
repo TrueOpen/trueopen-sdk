@@ -104,4 +104,10 @@ export interface InferReceiptView {
   readonly outputSizeBytes: bigint;
   /** Number of chunks (>= 1). An empty output is a single zero-length leaf, not an empty tree. */
   readonly outputLeafCount: bigint;
+  /**
+   * The Worker-signed output count the task is charged for: generated tokens for a text task,
+   * the order's work units W for an image/video one (wire#69 §4.4). Shown as units, never as
+   * tokens, for a diffusion profile.
+   */
+  readonly generatedTokenCount: bigint;
 }

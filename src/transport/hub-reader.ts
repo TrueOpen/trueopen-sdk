@@ -1,7 +1,7 @@
 import { stringToU64, base64ToBytes, restHash32 } from '../codec/wire';
 import { TrueOpenError } from '../errors/errors';
 import type { FetchLike, FetchResponse, QueryRetryPolicy } from './rest-chain-reader';
-import { DEFAULT_QUERY_RETRY, withQueryRetry } from './rest-chain-reader';
+import { DEFAULT_QUERY_RETRY, platformFetch, withQueryRetry } from './rest-chain-reader';
 import type {
   BuilderInfo,
   BuilderSetSnapshot,
@@ -18,6 +18,7 @@ import type {
   ServiceKeyBinding,
   BeaconView,
   ParameterBucketView,
+  TimeoutBucketEntry,
   BuilderVrfKey,
   CandidatePoolSnapshotHeader,
   CandidatePoolSnapshotMember,
@@ -45,7 +46,8 @@ function hash32HexOpt(o: Record<string, unknown>, snakeKey: string): string {
 export interface HubReaderOptions {
   /** gRPC gateway REST root, e.g. http://localhost:1317 */
   readonly baseUrl: string;
-  readonly fetch: FetchLike;
+  /** Defaults to the platform `fetch` (Node 18+, browsers); required where there is none. */
+  readonly fetch?: FetchLike;
   /** Overrides DEFAULT_QUERY_RETRY; pass `{ attempts: 1 }` to opt out. */
   readonly retry?: Partial<QueryRetryPolicy>;
 }
@@ -65,7 +67,7 @@ export class HubReader {
 
   constructor(opts: HubReaderOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
-    this.fetch = opts.fetch;
+    this.fetch = opts.fetch ?? platformFetch();
     this.retry = { ...DEFAULT_QUERY_RETRY, ...opts.retry };
   }
 
@@ -403,6 +405,7 @@ export class HubReader {
       // current_version is at the top level of the response, not inside bucket.
       currentVersion: u64(body, 'current_version'),
       effectiveHeight: u64opt(bucket, 'effective_height'),
+      timeoutEntries: timeoutEntries(bucket),
     };
   }
 
@@ -587,6 +590,19 @@ function toParserRef(raw: unknown): ParserRefV1 {
   if (raw === undefined || raw === null) return { name: '', version: 0 };
   const o = asObject(raw);
   return { name: strOpt(o, 'name'), version: Number(u32(o, 'version')) };
+}
+
+/** The steps of a TIMEOUT bucket (`timeout_entries.entries`), each with both bounds present. */
+function timeoutEntries(bucket: Record<string, unknown>): TimeoutBucketEntry[] {
+  const wrap = bucket['timeout_entries'] ?? bucket['timeoutEntries'];
+  if (wrap === undefined || wrap === null) return [];
+  const entries = asObject(wrap)['entries'];
+  if (entries === undefined || entries === null) return [];
+  if (!Array.isArray(entries)) throw malformed('field timeout_entries.entries');
+  return entries.map((e) => {
+    const o = asObject(e);
+    return { upperWorkUnitsInclusive: uintFlex(o, 'upper_work_units_inclusive'), timeoutBlocks: uintFlex(o, 'timeout_blocks') };
+  });
 }
 
 /**

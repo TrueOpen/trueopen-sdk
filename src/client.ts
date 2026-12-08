@@ -45,6 +45,8 @@ import { toolCallIdFormatOf, isDiffusionManifest, RUNTIME_CLASS_DIFFUSION, type 
 import { imgvidOrderParts, imgvidTaskTypeOf } from './imgvid/order';
 import type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './imgvid/order';
 import type { ImgvidLora } from './imgvid/lora';
+import { orderQuote } from './order/order-quote';
+import type { OrderQuote } from './order/order-quote';
 import { randomImgvidSeed } from './imgvid/assemble';
 import { speechOrderParts } from './imgvid/speech';
 import type { SpeechOrderParts, SpeechRegistration } from './imgvid/speech';
@@ -76,6 +78,7 @@ import type { ConfirmedOutputEvent } from './output/output-confirmation';
 import type { FinishReasonV1 } from './gen/task/v1/evidence_pb.js';
 import type { InferReceiptView, ChainTaskSnapshot } from './types/node';
 import type { BuilderVrfKey, CandidatePoolSnapshotHeader, CandidatePoolSnapshotMember, ProfileInfo, ProfilePricing, ServiceKeyBinding, ParticipantTypeName } from './types/hub';
+import { BUCKET_KIND } from './types/hub';
 import { PARTICIPANT_TYPE } from './types/hub';
 import { resolveFeeDenom } from './order/fee-denom';
 import type { TaskBuilderEndpoint } from './hub/stage1-routing';
@@ -384,6 +387,13 @@ export type FetchGeneratedFileParams = Omit<FetchTaskOutputParams, 'builderAddre
    * when known: the file's media type must then be image/png, video/mp4 or audio/wav respectively.
    */
   taskType?: number;
+  /**
+   * The largest file to accept when no accepted receipt pins the size (the caller passed
+   * taskHash / outputHash itself): the size then comes from the Builder's metadata, so this bounds
+   * what is allocated. Default DEFAULT_MAX_GENERATED_FILE_BYTES (1 GiB). With the receipt read, its
+   * output_size_bytes decides.
+   */
+  maxBytes?: number | bigint;
 };
 
 export interface OutputTaskReader {
@@ -416,6 +426,14 @@ export interface OutputTrustAnchors {
   readonly receipt?: InferReceiptView;
   /** receipt.outputHash, Hash32 text (`0x` + 64 lowercase hex). */
   readonly outputHash?: string;
+  /**
+   * The runtime class of the task's profile, read through config.hub.getProfile when it has one
+   * (absent otherwise): CAUSAL_LM_PREFILL_LOGPROBS_V1 for a text task, whose output is streamed
+   * and fetched as chunks, DIFFUSION_STEP_SAMPLE_V1 for an image/video task, whose output is one
+   * file (fetchGeneratedFile). The chain's task view carries no task type, so this is how the
+   * output paths tell the two apart.
+   */
+  readonly runtimeClass?: string;
 }
 
 /** Options for waitForOutputTrustAnchors. */
@@ -745,7 +763,8 @@ export interface IsolatedSessionHandle {
   readonly status: string;
   readonly funder: SessionFunder;
   readonly refundTarget: SessionRefundTarget;
-  readonly adminReserve: string;
+  /** Absent on a handle resumed by tx hash without config.hub. */
+  readonly adminReserve?: string;
   readonly label?: string;
   /**
    * The registered session key, when one was requested. It is not loaded into this (the
@@ -1401,6 +1420,46 @@ export class TrueOpenClient {
     const handle = await this.sessionManager.create(o.label, { ...funding, sessionKey: { sessionKey: key.address, expiryHeight, spendCap } });
     this.registeredKeys.set(registeredSessionKey(handle.sessionId, key.privateKey), expiryHeight, await this.keyChangeHeight(latest + 1n));
     return { ...handle, sessionKey: keyHandle(key, expiryHeight, spendCap) };
+  }
+
+  /**
+   * Settles a createSession whose broadcast ended in CHAIN_TX_INCLUSION_UNKNOWN (`details.txHash`)
+   * without signing again: one lookup of the transaction by hash. Returns the session handle
+   * once the chain has included it, undefined while it has not (it may still sit in a mempool;
+   * ask again later, or decide it is lost), and throws CHAIN_TX_FAILED when it landed and was
+   * rejected. Creating another session instead would fund a second one if the first lands.
+   * A session key requested in that createSession is not restored (its material was never
+   * returned); register one with updateSessionKey.
+   */
+  async resumeCreateSession(txHash: string, label?: string): Promise<SessionHandle | undefined> {
+    if (this.cfg.chain.resumeCreateSession === undefined) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TX_RESUME_UNSUPPORTED', 'the chain adapter cannot look transactions up by hash (CosmjsChainWriter can)');
+    }
+    const r = await this.cfg.chain.resumeCreateSession(txHash);
+    return r === undefined ? undefined : this.sessionManager.adopt(r, label);
+  }
+
+  /**
+   * The same for createIsolatedSession: the handle of the session the transaction created, for
+   * the owner key the call was made with (the chain's owner must be its address). `adminReserve`
+   * is read from config.hub when it can be.
+   */
+  async resumeCreateIsolatedSession(txHash: string, ownerKey: IsolatedOwnerKeyMaterial, label?: string): Promise<IsolatedSessionHandle | undefined> {
+    if (this.cfg.chain.resumeCreateIsolatedSession === undefined) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TX_RESUME_UNSUPPORTED', 'the chain adapter cannot look transactions up by hash (CosmjsChainWriter can)');
+    }
+    const r = await this.cfg.chain.resumeCreateIsolatedSession(txHash);
+    if (r === undefined) return undefined;
+    if (r.owner !== ownerKey.address) {
+      throw new TrueOpenError('CHAIN_REJECT', 'CHAIN_ISOLATED_SESSION_OWNER_MISMATCH',
+        `the chain reports owner ${r.owner || '(none)'} for session ${r.sessionId}, the one-time key is ${ownerKey.address}`);
+    }
+    const adminReserve = this.cfg.hub?.getIsolatedSessionParams === undefined ? undefined : (await this.cfg.hub.getIsolatedSessionParams()).adminReserve;
+    return {
+      sessionId: r.sessionId, owner: r.owner, ownerKey, nonce: r.nonce, status: r.status, funder: r.funder, refundTarget: r.refundTarget,
+      ...(adminReserve !== undefined ? { adminReserve } : {}),
+      ...(label !== undefined ? { label } : {}),
+    };
   }
 
   /**
@@ -3099,7 +3158,15 @@ export class TrueOpenClient {
         `winner Worker ${task.winnerWorker} service key status is ${key.status || 'unset'}, not ACTIVE`,
       );
     }
-    const base = { ...(task.dispatchTicketHash !== undefined ? { dispatchTicketHash: task.dispatchTicketHash } : {}), taskId, taskHash, winnerWorker: task.winnerWorker, workerServicePubKey: key.servicePubKey };
+    const runtimeClass = await this.profileRuntimeClass(task.modelId, task.profileVersion);
+    const base = {
+      ...(task.dispatchTicketHash !== undefined ? { dispatchTicketHash: task.dispatchTicketHash } : {}),
+      taskId,
+      taskHash,
+      winnerWorker: task.winnerWorker,
+      workerServicePubKey: key.servicePubKey,
+      ...(runtimeClass !== undefined ? { runtimeClass } : {}),
+    };
     if (opts?.withReceipt === false) return base;
 
     const receipt = await taskReader.queryInferReceipt(taskId);
@@ -3417,6 +3484,7 @@ export class TrueOpenClient {
     if (taskHash === undefined || outputHash === undefined) {
       throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TRUST_ANCHORS_MISSING', 'taskHash and outputHash are both required');
     }
+    refuseFileOutput(anchors, 'fetchTaskOutput');
     strictHash32('task_hash', taskHash);
     strictHash32('output_hash', outputHash);
     // The receipt only binds the size when it is the receipt for this output hash.
@@ -3568,9 +3636,13 @@ export class TrueOpenClient {
     builderAddress: string;
     /** The accepted InferReceipt the file was checked against, when it was read. */
     receipt?: InferReceiptView;
+    /** The work units W the task is charged for (the receipt's count), when the receipt was read. */
+    workUnits?: bigint;
   }> {
     const maxRange = BigInt(p.maxRangeBytes ?? DEFAULT_MAX_RANGE_BYTES);
     if (maxRange <= 0n) throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_RANGE_INVALID', 'maxRangeBytes must be positive');
+    const maxBytes = BigInt(p.maxBytes ?? DEFAULT_MAX_GENERATED_FILE_BYTES);
+    if (maxBytes <= 0n) throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_RANGE_INVALID', 'maxBytes must be positive');
     if (p.taskType !== undefined && p.taskType !== TASK_TYPE.IMAGE_GENERATION && p.taskType !== TASK_TYPE.VIDEO_GENERATION &&
       p.taskType !== TASK_TYPE.SPEECH_GENERATION) {
       throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TASK_TYPE_INVALID', `task type ${p.taskType} is not image, video or speech generation`);
@@ -3586,6 +3658,10 @@ export class TrueOpenClient {
     }
     strictHash32('task_hash', taskHash);
     strictHash32('output_hash', outputHash);
+    if (anchors?.runtimeClass !== undefined && anchors.runtimeClass !== RUNTIME_CLASS_DIFFUSION) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_OUTPUT_NOT_A_FILE',
+        `task ${p.taskId} is of a ${anchors.runtimeClass} profile: its output is streamed and fetched as chunks (fetchTaskOutput / streamOutput), not as one file`);
+    }
     const receipt = anchors?.receipt !== undefined && anchors.receipt.outputHash === outputHash ? anchors.receipt : undefined;
     if (receipt !== undefined && receipt.outputLeafCount !== 1n) {
       throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `the accepted receipt has ${receipt.outputLeafCount} output leaves; a delivered file has 1`);
@@ -3625,6 +3701,9 @@ export class TrueOpenClient {
       if (meta.sizeBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
         throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata size ${meta.sizeBytes} is not addressable`);
       }
+      if (receipt === undefined && meta.sizeBytes > maxBytes) {
+        throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata says ${meta.sizeBytes} bytes, above the ${maxBytes} accepted without a receipt (maxBytes)`);
+      }
       checkGeneratedMediaType(meta.mediaType, p.taskType);
       if (bytes === undefined || BigInt(bytes.length) !== meta.sizeBytes) {
         bytes = new Uint8Array(Number(meta.sizeBytes));
@@ -3658,7 +3737,7 @@ export class TrueOpenClient {
         const file = bytes!;
         return {
           bytes: file, mediaType, outputHash, taskHash, sizeBytes: BigInt(file.length), builderAddress: address,
-          ...(receipt !== undefined ? { receipt } : {}),
+          ...(receipt !== undefined ? { receipt, workUnits: receipt.generatedTokenCount } : {}),
         };
       } catch (error) {
         if (addresses.length === 1) throw error;
@@ -3910,6 +3989,7 @@ export class TrueOpenClient {
       let ticketHex = givenTicket;
       if (taskHashHex === undefined || key === undefined || ticketHex === undefined) {
         const anchors = await this.resolveOutputTrustAnchors(p.taskId, { withReceipt: false });
+        refuseFileOutput(anchors, 'streamOutput');
         taskHashHex ??= anchors.taskHash;
         key ??= anchors.workerServicePubKey;
         ticketHex ??= anchors.dispatchTicketHash;
@@ -3950,7 +4030,7 @@ export class TrueOpenClient {
     const lifeEnded = new Promise<'abort'>((resolve) => life.signal.addEventListener('abort', () => resolve('abort'), { once: true }));
 
     type AnchorOutcome =
-      | { readonly ok: true; readonly taskHash: string; readonly workerServicePubKey: Uint8Array; readonly dispatchTicketHash?: string }
+      | { readonly ok: true; readonly taskId: string; readonly taskHash: string; readonly workerServicePubKey: Uint8Array; readonly dispatchTicketHash?: string; readonly runtimeClass?: string }
       | { readonly ok: false; readonly error: unknown };
     type ConfirmOutcome = { readonly ok: true; readonly anchors: OutputTrustAnchors } | { readonly ok: false; readonly error: unknown };
     let anchorsP: Promise<AnchorOutcome> | undefined;
@@ -3961,7 +4041,7 @@ export class TrueOpenClient {
 
     try {
       if (early) {
-        let source: PromiseLike<{ readonly taskHash: string; readonly workerServicePubKey: Uint8Array; readonly dispatchTicketHash?: string }>;
+        let source: PromiseLike<{ readonly taskHash: string; readonly workerServicePubKey: Uint8Array; readonly dispatchTicketHash?: string; readonly runtimeClass?: string }>;
         if (p.pendingAnchors !== undefined) {
           source = p.pendingAnchors;
         } else {
@@ -3987,9 +4067,11 @@ export class TrueOpenClient {
         anchorsP = Promise.resolve(source).then(
           (a): AnchorOutcome => ({
             ok: true,
+            taskId: p.taskId,
             taskHash: p.taskHash ?? a.taskHash,
             workerServicePubKey: p.workerServicePubKey ?? a.workerServicePubKey,
             ...(givenTicket ?? a.dispatchTicketHash) !== undefined ? { dispatchTicketHash: (givenTicket ?? a.dispatchTicketHash)! } : {},
+            ...(a.runtimeClass !== undefined ? { runtimeClass: a.runtimeClass } : {}),
           }),
           (error: unknown): AnchorOutcome => ({ ok: false, error }),
         );
@@ -4035,6 +4117,11 @@ export class TrueOpenClient {
         if (life.signal.aborted) throw fatal(aborted());
         if (!o.ok) throw fatal(o.error);
         const a = o.anchors;
+        try {
+          refuseFileOutput(a, 'streamOutput');
+        } catch (e) {
+          throw fatal(e);
+        }
         const current = dispatchTicketHash === undefined ? '' : hash32Text(dispatchTicketHash);
         if (a.taskHash !== hash32Text(taskHash) || a.dispatchTicketHash === undefined) {
           throw fatal(dataError('DATA_OUTPUT_DISPATCH_ANCHOR_MISMATCH', `the chain does not record task ${p.taskId} with the signed task_hash and a dispatch ticket`));
@@ -4160,6 +4247,7 @@ export class TrueOpenClient {
             // anchor error is the answer.
             if (!settled.ok) throw fatal(settled.error);
             try {
+              refuseFileOutput(settled, 'streamOutput');
               verifier = setAnchors(settled.taskHash, settled.workerServicePubKey, settled.dispatchTicketHash);
             } catch (e) {
               throw fatal(e);
@@ -4248,6 +4336,7 @@ export class TrueOpenClient {
                 anchors = p.resolveDispatchResult === undefined
                   ? await this.resolveOutputTrustAnchors(p.taskId, { withReceipt: false })
                   : await p.resolveDispatchResult(header);
+                refuseFileOutput(anchors, 'streamOutput');
               }
               if (anchors.taskId !== p.taskId || anchors.taskHash !== hash32Text(taskHash) || anchors.dispatchTicketHash !== hash32Text(replacement) || anchors.winnerWorker !== header.accept!.member!.operatorAddress) {
                 throw dataError('DATA_OUTPUT_DISPATCH_ANCHOR_MISMATCH', 'Replacement header does not match trusted output anchors');
@@ -4539,6 +4628,24 @@ export class TrueOpenClient {
   }
 
   /** The parsers a model profile pins (ProfileState.tool_call_parser / reasoning_parser). */
+  /** A profile version never changes, so its runtime class is read once per client. */
+  private readonly profileRuntimeClasses = new Map<string, Promise<string>>();
+
+  /** The profile's runtime class through config.hub.getProfile; undefined without one. */
+  private profileRuntimeClass(modelId: string, profileVersion: bigint): Promise<string | undefined> {
+    const getProfile = this.cfg.hub?.getProfile?.bind(this.cfg.hub);
+    if (getProfile === undefined) return Promise.resolve(undefined);
+    const key = `${modelId}/${profileVersion}`;
+    let read = this.profileRuntimeClasses.get(key);
+    if (read === undefined) {
+      read = getProfile(modelId, profileVersion).then((p) => p.runtimeClass);
+      // A failed read is not cached: the next caller reads again.
+      read.catch(() => this.profileRuntimeClasses.delete(key));
+      this.profileRuntimeClasses.set(key, read);
+    }
+    return read;
+  }
+
   private async profileParsersOf(modelId: string, profileVersion: bigint): Promise<ProfileParsers> {
     const getProfile = this.cfg.hub?.getProfile?.bind(this.cfg.hub);
     if (getProfile === undefined) {
@@ -4829,6 +4936,53 @@ export class TrueOpenClient {
   }
 
   /**
+   * What an order costs and how long its inference may take, before anything is signed: the
+   * inference charge floor(maxOutputTokens x price_bid / 1e6) and the Verifier share (the order
+   * value, which the chain requires to be at least the profile's min_order_value), the fee rule 3
+   * maxima at the rates in force, and the smallest max_fee admission accepts. `maxOutputTokens`
+   * counts tokens for a text profile and work units W for an image/video one; the prices are per
+   * million of them. `priceBid` defaults to the profile's reference price.
+   *
+   * Reads the profile's pricing (or takes `pricing`), the fee rates (config.hub.getTaskFeeRates,
+   * when it has it) and the TIMEOUT bucket (getParameterBucket, when it has it) for
+   * `inferTimeoutBlocks`, the inference timeout the chain gives the order; absent when no step of
+   * the bucket covers the count, which the chain refuses.
+   */
+  async quoteOrder(p: {
+    readonly modelId?: string;
+    readonly profileVersion?: bigint;
+    /** The profile's pricing, when the caller holds it; else read from modelId / profileVersion. */
+    readonly pricing?: ProfilePricing;
+    readonly maxOutputTokens: bigint | number;
+    readonly priceBid?: bigint;
+    readonly txFeeReserve?: bigint;
+  }): Promise<OrderQuote> {
+    const hub = this.cfg.hub;
+    let pricing = p.pricing;
+    if (pricing === undefined) {
+      if (p.modelId === undefined || p.profileVersion === undefined) {
+        throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_PROFILE_UNREADABLE', 'quoteOrder needs the profile (modelId and profileVersion) or its pricing');
+      }
+      if (hub?.getProfile === undefined) {
+        throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_PROFILE_UNREADABLE', 'reading the profile pricing needs config.hub with getProfile; or pass pricing');
+      }
+      pricing = (await hub.getProfile(p.modelId, p.profileVersion)).pricing;
+    }
+    const [feeRates, bucket] = await Promise.all([
+      hub?.getTaskFeeRates === undefined ? undefined : hub.getTaskFeeRates(),
+      hub?.getParameterBucket === undefined ? undefined : hub.getParameterBucket(BUCKET_KIND.TIMEOUT),
+    ]);
+    return orderQuote({
+      pricing,
+      maxOutputTokens: p.maxOutputTokens,
+      ...(p.priceBid !== undefined ? { priceBid: p.priceBid } : {}),
+      ...(p.txFeeReserve !== undefined ? { txFeeReserve: p.txFeeReserve } : {}),
+      ...(feeRates !== undefined ? { feeRates } : {}),
+      ...(bucket !== undefined ? { timeoutEntries: bucket.timeoutEntries } : {}),
+    });
+  }
+
+  /**
    * An image/video (diffusion) profile's step checker registration: the verified manifest, the
    * registry it names (SHA-256 checked) and the entry the profile pins, with its open specs (those
    * with work units W). Needs config.manifestSource. A profile of another runtime class is
@@ -4885,8 +5039,9 @@ export class TrueOpenClient {
     readonly guidanceMilli?: number;
     /**
      * PNG files of the reference images (wire ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1): exactly the
-     * number the spec of `workUnits` takes, each 8-bit RGB of the registered size. Only for an entry
-     * with an order_input block.
+     * number the spec of `workUnits` takes, each 8-bit RGB of the registered size with only the
+     * IHDR, IDAT and IEND chunks (convert and strip ancillary chunks first). Only for an entry with
+     * an order_input block.
      */
     readonly referenceImages?: readonly Uint8Array[];
     /**
@@ -4935,17 +5090,9 @@ export class TrueOpenClient {
         { details: { errors: ['lora_count'] } });
     }
     // The profile's pricing, from the verified manifest (its projection matched the chain).
-    const pricing = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
-    const priceBid = p.priceBid ?? (pricing['initial_output_price'] as bigint);
-    const costs = orderAdmissionCosts({ maxOutputTokens: w, priceBid, verifyRatioBps: pricing['verify_ratio_bps'] as bigint, txFeeReserve: 0n });
-    const quote: ImgvidQuote = {
-      workUnits: w,
-      priceBid,
-      inferenceFee: costs.workerMax,
-      verifyFee: costs.verifyMax,
-      orderValue: costs.orderValue,
-      minOrderValue: pricing['min_order_value'] as bigint,
-    };
+    const raw = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
+    const pricing = { initialOutputPrice: raw['initial_output_price'] as bigint, minOrderValue: raw['min_order_value'] as bigint, verifyRatioBps: raw['verify_ratio_bps'] as bigint };
+    const quote: ImgvidQuote = { ...(await this.quoteOrder({ pricing, maxOutputTokens: w, ...(p.priceBid !== undefined ? { priceBid: p.priceBid } : {}) })), workUnits: w };
     return { ...parts, registration, quote };
   }
 
@@ -5044,17 +5191,10 @@ export class TrueOpenClient {
       });
     }
     const w = BigInt(parts.spec.workUnits!);
-    const pricing = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
-    const priceBid = p.priceBid ?? (pricing['initial_output_price'] as bigint);
-    const costs = orderAdmissionCosts({ maxOutputTokens: w, priceBid, verifyRatioBps: pricing['verify_ratio_bps'] as bigint, txFeeReserve: 0n });
-    const quote: ImgvidQuote = {
-      workUnits: w,
-      priceBid,
-      inferenceFee: costs.workerMax,
-      verifyFee: costs.verifyMax,
-      orderValue: costs.orderValue,
-      minOrderValue: pricing['min_order_value'] as bigint,
-    };
+    // The profile's pricing, from the verified manifest (its projection matched the chain); quoted as image/video orders are.
+    const raw = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
+    const pricing = { initialOutputPrice: raw['initial_output_price'] as bigint, minOrderValue: raw['min_order_value'] as bigint, verifyRatioBps: raw['verify_ratio_bps'] as bigint };
+    const quote: ImgvidQuote = { ...(await this.quoteOrder({ pricing, maxOutputTokens: w, ...(p.priceBid !== undefined ? { priceBid: p.priceBid } : {}) })), workUnits: w };
     return { ...parts, registration, quote };
   }
 
@@ -5136,6 +5276,17 @@ export class TrueOpenClient {
   }
 }
 
+/**
+ * An image/video task delivers one file, which fetchTaskOutput and streamOutput cannot read:
+ * there are no chunk_lengths, no Fin and no output frames (wire#69 §4.4). Known from the
+ * profile's runtime class on the anchors; anchors without one are not checked.
+ */
+function refuseFileOutput(anchors: { readonly runtimeClass?: string; readonly taskId: string } | undefined, api: string): void {
+  if (anchors?.runtimeClass !== RUNTIME_CLASS_DIFFUSION) return;
+  throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_OUTPUT_IS_A_FILE',
+    `task ${anchors.taskId} is of a ${anchors.runtimeClass} profile: its output is one delivered file, fetched with fetchGeneratedFile, not with ${api}`);
+}
+
 /** The delivered file's media type by task type (wire ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §4.4, ANCHOR_SPEECH_GENERATION_V1 §5). */
 const GENERATED_MEDIA_TYPES: Readonly<Record<string, number>> = {
   'image/png': TASK_TYPE.IMAGE_GENERATION,
@@ -5203,6 +5354,8 @@ export const DEFAULT_TASK_DATA_EXPIRY_BLOCKS = 10;
 
 /** nexus's default max range (task_data.max_range_bytes); a larger single read is refused. */
 export const DEFAULT_MAX_RANGE_BYTES = 8 << 20;
+/** fetchGeneratedFile: the largest file accepted when no receipt pins the size (1 GiB). */
+export const DEFAULT_MAX_GENERATED_FILE_BYTES = 1 << 30;
 
 /** waitForOutputTrustAnchors chain poll interval: about one block. */
 export const DEFAULT_TRUST_ANCHOR_POLL_MS = 1000;

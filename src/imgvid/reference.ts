@@ -1,4 +1,5 @@
 import { TrueOpenError } from '../errors/errors';
+import { zlibInflateStrict } from './inflate';
 import { imgvidLoraFormFromJson } from './lora';
 import type { ImgvidLoraForm } from './lora';
 
@@ -6,8 +7,8 @@ import type { ImgvidLoraForm } from './lora';
  * Reference images in image orders (wire docs/ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1.md). A registry
  * entry with an `order_input` block of form `imgvid-ref-v1` takes a five-member input: the base
  * input plus `reference_images`, standard base64 PNGs of one registered size (8-bit RGB, not
- * interlaced). Guidance range and an empty negative prompt are per entry; each spec says how many
- * references it takes (`references`).
+ * interlaced, only the IHDR, IDAT and IEND chunks). Guidance range and an empty negative prompt
+ * are per entry; each spec says how many references it takes (`references`).
  */
 
 export const IMGVID_REF_INPUT_FORM = 'imgvid-ref-v1';
@@ -106,11 +107,13 @@ function crc32(parts: readonly Uint8Array[]): number {
 const SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 /**
- * The PNG rules of section 3.2 that need no decompression: size limit, signature, chunk CRCs and
- * types, IHDR first with the registered size, 8-bit RGB, not interlaced, one run of IDAT, IEND last
- * and empty, nothing after it, no other critical chunk, no animation. Returns why it fails, or
- * undefined. (That the IDAT stream inflates to exactly the image is checked by the dispatch Builder
- * and the checker.)
+ * The PNG rules of section 3.2, as the dispatch Builder applies them, plus the canonical chunk
+ * set: size limit, signature, chunk CRCs and types, IHDR first with the registered size, 8-bit
+ * RGB, not interlaced, IEND last and empty, nothing after it, and **no chunk other than IHDR, IDAT
+ * and IEND** (a canonical reference PNG carries no ancillary chunk and no PLTE: a reader that
+ * applied or choked on one would see other pixels or refuse the order after dispatch). The IDAT
+ * run is one complete zlib stream that inflates to exactly height x (1 + 3 x width) bytes (never
+ * more is inflated), with every row's filter type in 0..4. Returns why it fails, or undefined.
  */
 export function checkImgvidReferencePng(png: Uint8Array, form: ImgvidOrderInputForm): string | undefined {
   const { width, height, maxBytes } = form.reference;
@@ -119,6 +122,7 @@ export function checkImgvidReferencePng(png: Uint8Array, form: ImgvidOrderInputF
   const dv = new DataView(png.buffer, png.byteOffset, png.byteLength);
   const types: string[] = [];
   let ihdr: Uint8Array | undefined;
+  const idatData: Uint8Array[] = [];
   let iendEmpty = false;
   let pos = 8;
   for (;;) {
@@ -132,6 +136,7 @@ export function checkImgvidReferencePng(png: Uint8Array, form: ImgvidOrderInputF
     const t = String.fromCharCode(...typeBytes);
     types.push(t);
     if (t === 'IHDR' && ihdr === undefined) ihdr = data;
+    if (t === 'IDAT') idatData.push(data);
     pos += 12 + n;
     if (t === 'IEND') {
       iendEmpty = n === 0;
@@ -143,8 +148,7 @@ export function checkImgvidReferencePng(png: Uint8Array, form: ImgvidOrderInputF
     return 'IHDR/IEND placement';
   }
   for (const t of types) {
-    const critical = t.charCodeAt(0) >= 65 && t.charCodeAt(0) <= 90;
-    if ((critical && !['IHDR', 'PLTE', 'IDAT', 'IEND'].includes(t)) || ['acTL', 'fcTL', 'fdAT'].includes(t)) return `chunk ${t} not allowed`;
+    if (t !== 'IHDR' && t !== 'IDAT' && t !== 'IEND') return `chunk ${t} not allowed (a reference PNG has only IHDR, IDAT and IEND)`;
   }
   if (ihdr === undefined || ihdr.length !== 13) return 'IHDR length';
   const hv = new DataView(ihdr.buffer, ihdr.byteOffset, 13);
@@ -154,5 +158,20 @@ export function checkImgvidReferencePng(png: Uint8Array, form: ImgvidOrderInputF
   if (ihdr[8] !== 8 || ihdr[9] !== 2 || ihdr[10] !== 0 || ihdr[11] !== 0 || ihdr[12] !== 0) return 'must be 8-bit RGB, not interlaced';
   const idat = types.flatMap((t, i) => (t === 'IDAT' ? [i] : []));
   if (idat.length === 0 || idat[idat.length - 1]! - idat[0]! !== idat.length - 1) return 'IDAT chunks missing or not consecutive';
+  const rowLen = 1 + 3 * width;
+  const raw = zlibInflateStrict(concat(idatData), height * rowLen);
+  if (raw === undefined || raw.length !== height * rowLen) return 'image data does not inflate to the image size';
+  for (let y = 0; y < height; y++) if (raw[y * rowLen]! > 4) return 'row filter type';
   return undefined;
+}
+
+function concat(parts: readonly Uint8Array[]): Uint8Array {
+  if (parts.length === 1) return parts[0]!;
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
 }

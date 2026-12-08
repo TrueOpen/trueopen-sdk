@@ -58,6 +58,7 @@ new TrueOpenClient(cfg: TrueOpenClientConfig)
 ```ts
 createSession(opts?: string | CreateSessionOptions): Promise<SessionHandle>
 // CreateSessionOptions: { label?, initialBuilder, initialDeposit?, sessionKey?: RegisterSessionKeyOptions }
+resumeCreateSession(txHash: string, label?: string): Promise<SessionHandle | undefined>
 getSession(sessionId: string): Promise<SessionHandle>
 depositSession({ sessionId, amount }): Promise<DepositSessionResult>
 withdrawSession({ sessionId, amount } | { sessionId, close: true }): Promise<WithdrawSessionResult>
@@ -72,6 +73,13 @@ cancelOrder(sessionId: string, orderSequence: bigint): Promise<CancelOrderResult
   it and every order goes to it. `initialDeposit` (atomic units, default `"0"`) prefunds the
   Session. `sessionKey` registers a key in the same Msg (§6.1). `SessionHandle` wraps `sessionId`
   plus the signer so later orders in the same session reuse it.
+- A broadcast whose inclusion was not observed in time fails with `CHAIN_TX_INCLUSION_UNKNOWN`
+  (`details.txHash`); the transaction may still land. `resumeCreateSession(txHash)` settles it
+  with one lookup of that hash, never by signing again: the handle once the chain included it,
+  `undefined` while it has not (ask again later), `CHAIN_TX_FAILED` when it landed and was
+  rejected. Calling `createSession` again instead would fund a second session if the first
+  lands. A session key requested in that call is not restored; register one with
+  `updateSessionKey`. `resumeCreateIsolatedSession(txHash, ownerKey)` is the same for §6.2.
 - `depositSession` adds funds (wallet-signed `MsgDepositSession`); `withdrawSession` /
   `closeSession` register a delayed withdrawal or CLOSE (`MsgWithdrawSession`): read
   `effectiveHeight` on the result. A chain adapter without them throws
@@ -367,6 +375,31 @@ limits), the `model` profile, and the `sessionId`'s bound Builder descriptor, wh
 it prewarms through `config.ingressPrewarm`. It never rejects for a failed read (each is in
 `errors`); it needs `config.hub` (`SDK_LOCAL_ROUTING_UNCONFIGURED`). Without the cache only the
 connection prewarm lasts. Call it again within the TTL to stay warm.
+
+### 1.3b The quote: price and timeout before signing
+
+```ts
+quoteOrder({ modelId?, profileVersion?, pricing?, maxOutputTokens, priceBid?, txFeeReserve? }): Promise<OrderQuote>
+orderQuote({ pricing, maxOutputTokens, priceBid?, txFeeReserve?, feeRates?, timeoutEntries? }): OrderQuote   // pure
+inferTimeoutBlocks(entries: TimeoutBucketEntry[], maxOutputTokens): bigint | undefined
+// OrderQuote: { maxOutputTokens, priceBid, referencePrice, inferenceFee, verifyFee, orderValue, minOrderValue,
+//               routingFeeMax, modelRevenueMax, txFeeReserve, requiredMaxFee, feeRates?, inferTimeoutBlocks? }
+```
+
+What the user signs for, before anything is signed. Prices are per million output units:
+tokens for a text profile, work units W for an image/video one, so `maxOutputTokens` is the unit
+count in both cases and `priceBid` defaults to the profile's reference price
+(`initial_output_price`). `inferenceFee` = floor(maxOutputTokens × price_bid / 1e6) is the
+Worker's maximum; `verifyFee` the Verifier share; their sum `orderValue` must reach the profile's
+`minOrderValue`; `routingFeeMax` and `modelRevenueMax` are the fee rule 3 maxima at the rates in
+force (`config.hub.getTaskFeeRates`); `requiredMaxFee` is the smallest `max_fee` admission
+accepts (what `buildTaskOrder` checks, §2). `quoteOrder` reads the profile's pricing (or takes
+`pricing`), the rates and the TIMEOUT bucket (`getParameterBucket`); `inferTimeoutBlocks` is the
+inference timeout the chain gives the order: the `timeout_blocks` of the first step of the bucket
+(ascending `upper_work_units_inclusive`) that covers the count, absent when none does (the chain
+refuses such an order) or when the bucket was not read. `prepareImgvidOrder`'s `quote` is the
+same, with `workUnits`. `inputBucket` and `outputBudgetBucket` are opaque to the SDK: the chain
+only requires `outputBudgetBucket > 0` and looks the timeout up by the unit count.
 
 ### 1.4 Task status and events
 
@@ -1155,7 +1188,7 @@ async *streamOutput(p: StreamOutputParams): AsyncIterable<OutputStreamEvent>
 | Field | Notes |
 |---|---|
 | `sessionId` / `taskId` | Required. |
-| `taskHash?` / `workerServicePubKey?` / `dispatchTicketHash?` | Default to `resolveOutputTrustAnchors(taskId, { withReceipt: false })` (the ticket also from `checkpoint`). Subscriptions carry the ticket when it is known. |
+| `taskHash?` / `workerServicePubKey?` / `dispatchTicketHash?` | Default to `resolveOutputTrustAnchors(taskId, { withReceipt: false })` (the ticket also from `checkpoint`). Subscriptions carry the ticket when it is known. Anchors read from the chain carry the profile's `runtimeClass`; an image/video task is refused (`SDK_LOCAL_OUTPUT_IS_A_FILE`): nothing is ever streamed for it, see `fetchGeneratedFile`. |
 | `checkpoint?` / `resumeAfterSeq?` | Resume from a persisted verifier checkpoint. Resuming after a cursor uses the `ResumeOutput` RPC, so a source needs `ingress.resumeOutput` to resume. |
 | `onCheckpoint?` | Persist a defensive checkpoint after each frame. |
 | `ack?` | Report delivery progress after fin (default true). Only a Worker-signed fin is ever acked. |
@@ -1258,7 +1291,12 @@ async fetchTaskOutput(p): Promise<{ bytes, text, outputHash, taskHash, chunks, s
 ```
 
 `p` = `{ sessionId, taskId, taskHash?, outputHash?, anchors?, builderAddress,
-expiresAtHeight?, maxRangeBytes?, rangeAttempts? }`. Fetches in ranges (≤
+expiresAtHeight?, maxRangeBytes?, rangeAttempts? }`. An image/video task (its profile's runtime
+class is `DIFFUSION_STEP_SAMPLE_V1`, read through `config.hub.getProfile` into
+`anchors.runtimeClass`) is refused with `SDK_LOCAL_OUTPUT_IS_A_FILE`: its output is one delivered
+file, `fetchGeneratedFile` (§8.10); that method refuses a text task with
+`SDK_LOCAL_OUTPUT_NOT_A_FILE`. Anchors without a runtime class (no `getProfile`, or caller-made)
+are not checked. Fetches in ranges (≤
 `DEFAULT_MAX_RANGE_BYTES` = 8 MiB), checks each range's `served_range` and chunk offsets,
 retries a range that failed on transport (with backoff), checks the metadata against the
 accepted receipt, and computes the MMR root against `output_hash`. A size-0 object is
@@ -1596,7 +1634,7 @@ client.imgvidRegistration(modelId, profileVersion): Promise<ImgvidRegistration> 
 client.prepareImgvidOrder({ modelId, profileVersion, workUnits, prompt, negativePrompt?, seed?, guidanceMilli, priceBid? })
   : Promise<ImgvidOrderParts & { registration, quote }>                            // { taskType, payload, generationParams, inputMediaType, spec, input }
 client.fetchGeneratedFile({ sessionId, taskId, builderAddress?, taskType?, ... })
-  : Promise<{ bytes, mediaType, outputHash, sizeBytes, builderAddress, receipt? }>
+  : Promise<{ bytes, mediaType, outputHash, sizeBytes, builderAddress, receipt?, workUnits? }>   // workUnits: the receipt's count
 imgvidOrderParts({ registered, taskType, workUnits, input }): ImgvidOrderParts    // the same without the client
 diffusionGenerationParams(workUnits: bigint): GenerationParamsV1
 ManifestSource.fetchIvcRegistry(manifest: DiffusionModelManifestV1): Promise<IvcRegistryFetchResult>
@@ -1726,7 +1764,7 @@ request `language_not_registered`, `voice_not_registered`, `instruct_too_long`, 
 ```ts
 interface StreamStateView    // { sessionId, owner, nextExpectedSequence, lastActiveHeight, openPendingCount, status }
 interface ChainTaskSnapshot  // { view: 'active'|'terminal', terminalPhase?, taskId, acceptedTaskHash, acceptedInputHash?, winnerWorker, receiptStatus?, assignmentStatus?, modelId, profileVersion, orderSequence }
-interface InferReceiptView   // { taskId, winnerWorker, inferReceiptHash, outputHash, outputSizeBytes, outputLeafCount }
+interface InferReceiptView   // { taskId, winnerWorker, inferReceiptHash, outputHash, outputSizeBytes, outputLeafCount, generatedTokenCount }
 ```
 
 `ChainTaskSnapshot` has a `view` discriminator. **Branch on `view`** before reading
@@ -1740,7 +1778,8 @@ class HubReader        // hub.v1.Query over the gRPC-gateway REST API
 class RestChainReader  // task.v1.Query (session / task / infer receipt)
 ```
 
-`HubReader` (`baseUrl`, `fetch`, `retry?`) reads: models (`listModels`), profiles
+`HubReader` (`baseUrl`, `fetch?`, `retry?`; `fetch` defaults to the platform `fetch`, bound by
+`platformFetch()`, and `SDK_LOCAL_FETCH_UNAVAILABLE` names the gap where there is none) reads: models (`listModels`), profiles
 (`getProfile`), pricing, builder set by height (`getBuilderSetAtHeight`), service
 descriptors (`getServiceDescriptor`), current service keys (`getCurrentServiceKey`, with the
 previous proof key and an explicit `revokedHeight` when the chain reports them), the dispatch

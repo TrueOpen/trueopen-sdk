@@ -53,7 +53,7 @@ const TICKET_HEX = `0x${'33'.repeat(32)}`;
 const TICKET = fromHex(TICKET_HEX.slice(2));
 
 function receiptFor(root: string, size: bigint, leaves: bigint): InferReceiptView {
-  return { taskId: TASK, winnerWorker: WINNER, inferReceiptHash: `0x${'e'.repeat(64)}`, outputHash: root, outputSizeBytes: size, outputLeafCount: leaves };
+  return { taskId: TASK, winnerWorker: WINNER, inferReceiptHash: `0x${'e'.repeat(64)}`, outputHash: root, outputSizeBytes: size, outputLeafCount: leaves, generatedTokenCount: 0n };
 }
 
 function taskReader(over: { task?: Partial<ChainTaskSnapshot>; receipt?: InferReceiptView | null } = {}): OutputTaskReader & { receiptReads: number } {
@@ -751,8 +751,17 @@ describe('assistantTurn (sdk_详细设计 §5.2, §5.5)', () => {
     const events = await run(makeClient(streamTransport(1), readerWithReceipt(0), h), {
       allowUnverified: true, model: { modelId: MODEL, profileVersion: 7 },
     });
-    expect(asked).toEqual([[MODEL, 7n]]);
+    // The parsers come from `model`; the only other profile read is the task's runtime class for
+    // the output trust anchors (the task itself is read for those anyway).
+    expect(asked).toContainEqual([MODEL, 7n]);
+    expect(asked.filter(([id]) => id === MODEL)).toEqual([[MODEL, 7n]]);
     expect(events.at(-1)!.message).toMatchObject({ toolCalls: [{ name: 'get_weather' }] });
+  });
+
+  it('refuses to stream an image/video task: its output is one delivered file', async () => {
+    const h = { ...profileHub(), getProfile: async () => ({ ...(await profileHub().getProfile()), runtimeClass: 'DIFFUSION_STEP_SAMPLE_V1' }) };
+    await expect(run(makeClient(streamTransport(1), readerWithReceipt(0), h), { allowUnverified: true }))
+      .rejects.toMatchObject({ code: 'SDK_LOCAL_OUTPUT_IS_A_FILE' });
   });
 
   it('gives up waiting for a task that never reaches the chain', async () => {
@@ -793,10 +802,12 @@ describe('fetchGeneratedFile (wire#69 §4.4: a delivered file checked by SHA-256
 
   it('fetches the whole file in ranges and checks it against the accepted receipt', async () => {
     const log = newLog();
-    const got = await makeClient(png(log), taskReader({ receipt: fileReceipt() })).fetchGeneratedFile({
+    const got = await makeClient(png(log), taskReader({ receipt: fileReceipt({ generatedTokenCount: 260n }) })).fetchGeneratedFile({
       sessionId: SESSION, taskId: TASK, builderAddress: BUILDER, maxRangeBytes: 16, taskType: 5,
     });
     expect(got.bytes).toEqual(FILE);
+    // The receipt's count is the order's work units W.
+    expect(got.workUnits).toBe(260n);
     expect(got.outputHash).toBe(FILE_HASH);
     expect(got.mediaType).toBe('image/png');
     expect(got.sizeBytes).toBe(37n);
@@ -811,6 +822,16 @@ describe('fetchGeneratedFile (wire#69 §4.4: a delivered file checked by SHA-256
     await expect(call(png(newLog(), {}, other), fileReceipt())).rejects.toMatchObject({ code: 'DATA_OUTPUT_HASH_MISMATCH' });
     await expect(call(png(), fileReceipt({ outputSizeBytes: 36n }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_SIZE_MISMATCH' });
     await expect(call(png(), fileReceipt({ outputLeafCount: 3n }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_SIZE_MISMATCH' });
+  });
+
+  it('without a receipt, the Builder\'s size is bounded by maxBytes (default 1 GiB) before anything is allocated (audit 2026-12-08 round 3 S4)', async () => {
+    const call = (maxBytes?: number) =>
+      makeClient(png(), taskReader()).fetchGeneratedFile({
+        sessionId: SESSION, taskId: TASK, builderAddress: BUILDER, taskHash: `0x${'1'.repeat(64)}`, outputHash: FILE_HASH, ...(maxBytes !== undefined ? { maxBytes } : {}),
+      });
+    expect((await call()).bytes).toEqual(FILE);
+    expect((await call(FILE.length)).bytes).toEqual(FILE);
+    await expect(call(FILE.length - 1)).rejects.toMatchObject({ code: 'DATA_OUTPUT_SIZE_MISMATCH' });
   });
 
   it('refuses a media type that is not the task type\'s, or that the file does not match', async () => {
@@ -872,5 +893,33 @@ describe('fetchGeneratedFile (wire#69 §4.4: a delivered file checked by SHA-256
     const e = await client.fetchGeneratedFile({ sessionId: SESSION, taskId: TASK, rangeAttempts: 1 }).catch((x: unknown) => x);
     expect(e).toMatchObject({ code: 'DATA_OUTPUT_ALL_BUILDERS_FAILED', retriable: true });
     expect((e as { details: { failures: { address: string }[] } }).details.failures.map((f) => f.address)).toEqual([B1, B2]);
+  });
+});
+
+describe('output kind from the profile runtime class (anchors.runtimeClass)', () => {
+  const hubWithClass = (runtimeClass: string) => ({ ...hub(), getProfile: async () => ({ runtimeClass }) });
+  const TEXT = 'CAUSAL_LM_PREFILL_LOGPROBS_V1';
+  const DIFFUSION = 'DIFFUSION_STEP_SAMPLE_V1';
+
+  it('reads the class once per profile and carries it on the anchors', async () => {
+    let reads = 0;
+    const h = { ...hub(), getProfile: async () => { reads += 1; return { runtimeClass: TEXT }; } };
+    const client = makeClient(dataTransport(BYTES, [6, 6, 6], newLog()), taskReader(), h);
+    expect((await client.resolveOutputTrustAnchors(TASK)).runtimeClass).toBe(TEXT);
+    expect((await client.resolveOutputTrustAnchors(TASK, { withReceipt: false })).runtimeClass).toBe(TEXT);
+    expect(reads).toBe(1);
+    // Without getProfile the anchors say nothing about the kind, and nothing is refused.
+    expect((await makeClient(dataTransport(BYTES, [6, 6, 6], newLog())).resolveOutputTrustAnchors(TASK)).runtimeClass).toBeUndefined();
+  });
+
+  it('fetchTaskOutput refuses an image/video task; fetchGeneratedFile refuses a text task', async () => {
+    const p = { sessionId: SESSION, taskId: TASK, builderAddress: BUILDER };
+    await expect(makeClient(dataTransport(BYTES, [6, 6, 6], newLog()), taskReader(), hubWithClass(DIFFUSION)).fetchTaskOutput(p))
+      .rejects.toMatchObject({ code: 'SDK_LOCAL_OUTPUT_IS_A_FILE' });
+    await expect(makeClient(dataTransport(BYTES, [6, 6, 6], newLog()), taskReader(), hubWithClass(TEXT)).fetchGeneratedFile(p))
+      .rejects.toMatchObject({ code: 'SDK_LOCAL_OUTPUT_NOT_A_FILE' });
+    // The text task still fetches as chunks.
+    const got = await makeClient(dataTransport(BYTES, [6, 6, 6], newLog()), taskReader(), hubWithClass(TEXT)).fetchTaskOutput(p);
+    expect(got.text).toBe('hello final output');
   });
 });

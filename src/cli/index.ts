@@ -4,11 +4,19 @@ import type { CliOptions, CliConfig } from './config';
 import { printResult, printError, toJsonSafe } from './output';
 import { cmdAddress, cmdBuilders } from './commands/misc';
 import { cmdSessionCreate, cmdSessionGet, cmdSessionFunds } from './commands/session';
-import { cmdOrderSubmit, cmdOrderSubmitImgvid, cmdOrderCancel } from './commands/order';
+import { cmdOrderSubmit, cmdOrderSubmitImgvid, cmdOrderCancel, cmdOrderRunFast } from './commands/order';
 import type { OrderSubmitImgvidArgs } from './commands/order';
 import { cmdTaskStatus, cmdTaskWatch } from './commands/task';
 import { cmdOutputStream, cmdOutputGet, cmdOutputGetFile } from './commands/output';
 import { cmdChallengePrepare } from './commands/challenge';
+import {
+  cmdShieldInit,
+  cmdShieldSync,
+  cmdShieldStatus,
+  cmdShieldPrepareDeposit,
+  cmdShieldBuilders,
+  cmdShieldCreateSession,
+} from './commands/shield';
 
 const program = new Command();
 program
@@ -100,6 +108,25 @@ order
   .requiredOption('--seq <n>')
   .description('cancel order (gas)')
   .action((a: { session: string; seq: string }) => run((cfg, m) => cmdOrderCancel(cfg, m, a)));
+order
+  .command('run-fast')
+  .requiredOption('--order-file <f>', 'TaskOrder JSON file')
+  .requiredOption('--session <id>')
+  .option('--seq <n>')
+  .requiredOption('--payload-file <f>', 'plaintext input body file')
+  .option('--idempotency-key <k>')
+  .option('--shielded-session', 'sign off-chain with encrypted one-time shielded session key from <state-dir>/shield')
+  .option('--passphrase-file <path>', 'shield wallet passphrase file (or TRUEOPEN_SHIELD_PASSPHRASE)')
+  .description('submit and stream pre-record output immediately via FastInferenceSession (multi-Builder hedged TTFT)')
+  .action((a: {
+    orderFile: string;
+    session: string;
+    seq?: string;
+    payloadFile: string;
+    idempotencyKey?: string;
+    shieldedSession?: boolean;
+    passphraseFile?: string;
+  }) => run((cfg, m) => cmdOrderRunFast(cfg, m, a), a.shieldedSession !== true));
 
 const task = program.command('task');
 task.command('status').argument('<session>').argument('<task>').description('task status snapshot').action((s: string, t: string) => run((cfg) => cmdTaskStatus(cfg, s, t), false));
@@ -148,6 +175,60 @@ challenge
   .option('--evidence-file <f>')
   .description('prepare challenge materials')
   .action((s: string, t: string, k: string, a: { evidenceFile?: string }) => run((cfg, m) => cmdChallengePrepare(cfg, m, s, t, k, a.evidenceFile)));
+
+const shield = program.command('shield').description('shielded pool wallet, incremental note scanner & anonymous session relay');
+shield
+  .command('init')
+  .requiredOption('--deposit-address <addr>', 'depositor trueopen1... address bound to anti-transfer lock')
+  .option('--passphrase-file <path>', 'passphrase file for scrypt+AES-256-GCM store (or TRUEOPEN_SHIELD_PASSPHRASE)')
+  .option('--secret-file <path>', 'optional 32-byte hex spend secret file to import')
+  .option('--force', 'overwrite existing encrypted shield wallet')
+  .description('initialize encrypted local shield wallet (<state-dir>/shield/wallet.enc.json)')
+  .action((a: { depositAddress: string; passphraseFile?: string; secretFile?: string; force?: boolean }) =>
+    run((cfg) => cmdShieldInit(cfg, a), false),
+  );
+shield
+  .command('sync')
+  .option('--passphrase-file <path>', 'passphrase file (or TRUEOPEN_SHIELD_PASSPHRASE)')
+  .option('--page-limit <n>', 'sequential /TrueOpen/shield/v1/notes page size', '200')
+  .description('incrementally sync notes & decrypt owned deposit/change/refund memos via 2-Byte View Tag')
+  .action((a: { passphraseFile?: string; pageLimit?: string }) => run((cfg) => cmdShieldSync(cfg, a), false));
+shield
+  .command('status')
+  .option('--passphrase-file <path>', 'passphrase file (or TRUEOPEN_SHIELD_PASSPHRASE)')
+  .description('display locally tracked shielded notes and spendable balance (0 network queries)')
+  .action((a: { passphraseFile?: string }) => run((cfg) => cmdShieldStatus(cfg, a), false));
+shield
+  .command('prepare-deposit')
+  .requiredOption('--amount <atomic>', 'shield denomination in atomic units')
+  .option('--passphrase-file <path>', 'passphrase file (or TRUEOPEN_SHIELD_PASSPHRASE)')
+  .description('generate note commitment and 72-byte encrypted memo for MsgDepositShield')
+  .action((a: { amount: string; passphraseFile?: string }) => run((cfg) => cmdShieldPrepareDeposit(cfg, a), false));
+shield
+  .command('builders')
+  .description('discover active Builders supporting HTTP/2 TLS gRPC ShieldRelayService')
+  .action(() => run((cfg) => cmdShieldBuilders(cfg), false));
+shield
+  .command('create-session')
+  .requiredOption('--deposit <atomic>', 'initial session deposit in atomic units')
+  .requiredOption('--admin-reserve <atomic>', 'canonical isolated_session_admin_reserve in atomic units')
+  .requiredOption('--relay-fee <atomic>', 'relay fee in atomic units')
+  .requiredOption('--relayer <addr>', 'relayer account address from GetShieldRelayPolicy')
+  .option('--builder <addr>', 'initial dispatching Builder operator address')
+  .requiredOption('--wasm <path>', 'path to shield_joinsplit_v2.wasm')
+  .requiredOption('--zkey <path>', 'path to audited shield_joinsplit_v2_final.zkey')
+  .option('--passphrase-file <path>', 'passphrase file (or TRUEOPEN_SHIELD_PASSPHRASE)')
+  .description('prove ShieldJoinSplitV2 CreateShieldedSession, relay anonymously, and save encrypted session key')
+  .action((a: {
+    deposit: string;
+    adminReserve: string;
+    relayFee: string;
+    relayer: string;
+    builder?: string;
+    wasm: string;
+    zkey: string;
+    passphraseFile?: string;
+  }) => run((cfg) => cmdShieldCreateSession(cfg, a), false));
 
 /** Streaming command: print events line by line, exit cleanly on SIGINT. */
 async function watch(s: string, t: string, fromCursor?: string): Promise<void> {

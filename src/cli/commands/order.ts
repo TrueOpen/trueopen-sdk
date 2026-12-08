@@ -3,12 +3,21 @@ import { join } from 'node:path';
 import { fileOpenTaskStore } from '../open-task-file-store';
 import { sha256 } from '../../codec/hash';
 import { hash32Text } from '../../codec/hash32';
-import { buildContext } from '../context';
+import { buildContext, explicitNexusTransport, fetchDescriptorBytes, fetchLike, nexusTransport } from '../context';
 import type { CliConfig } from '../config';
 import type { TaskOrderIntent } from '../../order/task-order-input';
 import { defaultGenerationParams } from '../../order/task-order-input';
 import { TASK_TYPE, DEADLINE_LATENCY_CLASS } from '../../order/task-order';
 import { TrueOpenError } from '../../errors/errors';
+import { FastInferenceSession } from '../../fast-session';
+import { TrueOpenClient } from '../../client';
+import { HubReader, RestChainReader } from '../../index';
+import type { ChainClient } from '../../index';
+import { privateKeyTypedDataSigner } from '../../signer/typed-data-signer';
+import { secp256k1PublicKey } from '../../signer/secp256k1';
+import { ethSecp256k1Address } from '../../signer/eth-secp256k1';
+import { fromHex } from '../../util/bytes';
+import { loadShieldPassphrase, loadShieldedSessionIdentity } from './shield';
 
 const AMOUNT_FIELDS = ['priceBid', 'maxFee', 'assignmentPriorityFee', 'txFeeReserve'] as const;
 
@@ -312,5 +321,130 @@ export async function cmdOrderCancel(cfg: CliConfig, mnemonic: string, a: { sess
     return await ctx.client.cancelOrder(a.session, BigInt(a.seq));
   } finally {
     await ctx.dispose();
+  }
+}
+
+/**
+ * `order run-fast`: submits an order AND immediately streams verified pre-record tokens via
+ * `FastInferenceSession` (multi-Builder hedged `beforeRecord` streaming + warm `DispatchDrawCache`).
+ *
+ * When `--shielded-session` is set, loads the encrypted one-time `(ownerKey, sessionKey)` created
+ * by `trueopen shield create-session` and signs off-chain without ever touching the user's main mnemonic!
+ */
+export async function cmdOrderRunFast(
+  cfg: CliConfig,
+  mnemonic: string,
+  a: {
+    orderFile: string;
+    session: string;
+    seq?: string;
+    payloadFile: string;
+    idempotencyKey?: string;
+    shieldedSession?: boolean;
+    passphraseFile?: string;
+    onChunkText?: (text: string) => void;
+  },
+  deps?: {
+    readonly clientOverride?: TrueOpenClient;
+    readonly env?: NodeJS.ProcessEnv;
+  },
+): Promise<unknown> {
+  const payload = new Uint8Array(readFileSync(a.payloadFile));
+  const order = parseOrderFile(a.orderFile, payload);
+  const seq = a.seq === undefined ? undefined : BigInt(a.seq);
+
+  let client: TrueOpenClient;
+  let dispose = async (): Promise<void> => {};
+
+  if (deps?.clientOverride !== undefined) {
+    client = deps.clientOverride;
+    if (a.shieldedSession === true) {
+      const passphrase = loadShieldPassphrase(a.passphraseFile, deps?.env);
+      const { sessionIdentity } = loadShieldedSessionIdentity(cfg.stateDir, a.session, passphrase, cfg.prefix);
+      client.registerLocalSessionKey(a.session, sessionIdentity.privkey, 9_999_999_999n, 0n);
+    }
+  } else if (a.shieldedSession === true) {
+    const passphrase = loadShieldPassphrase(a.passphraseFile, deps?.env);
+    const { sessionIdentity, record } = loadShieldedSessionIdentity(cfg.stateDir, a.session, passphrase, cfg.prefix);
+    const ownerPriv = fromHex(record.ownerPrivHex);
+    const ownerPub = secp256k1PublicKey(ownerPriv);
+    const ownerAddress = ethSecp256k1Address(ownerPub, cfg.prefix);
+    const restUrl = cfg.requireRest();
+    const hub = new HubReader({ baseUrl: restUrl, fetch: fetchLike });
+    const taskReader = new RestChainReader({ baseUrl: restUrl, fetch: fetchLike });
+    const dieWrite = async (): Promise<never> => {
+      throw new TrueOpenError('SDK_LOCAL', 'CLI_WRITE_REQUIRES_RPC', 'shielded fast order signing is strictly off-chain');
+    };
+    const roChain: ChainClient = {
+      querySession: (id) => taskReader.querySession(id),
+      querySessionNonce: (addr) => taskReader.querySessionNonce(addr),
+      createSession: dieWrite,
+      cancelOrder: dieWrite,
+      updateSessionKey: dieWrite,
+    };
+    const firstEndpoint = cfg.nexusUrl ?? 'http://nexus.unused.invalid';
+    client = new TrueOpenClient({
+      chainId: cfg.chainId ?? record.chainId,
+      userAddress: ownerAddress,
+      chain: roChain,
+      wallet: privateKeyTypedDataSigner(ownerPriv),
+      ...(cfg.signatureChainId !== undefined ? { signatureChainId: cfg.signatureChainId } : {}),
+      ...(cfg.feeDenom !== undefined ? { feeDenom: cfg.feeDenom } : {}),
+      hub,
+      taskReader,
+      openTaskStore: fileOpenTaskStore(openTaskStateDir(cfg)),
+      ingressTransport: cfg.nexusUrl
+        ? explicitNexusTransport(firstEndpoint, cfg.nexusTlsPubkeyHash ?? '')
+        : nexusTransport(firstEndpoint, ''),
+      fetchDescriptor: fetchDescriptorBytes,
+      ingressTransportFactory: nexusTransport,
+    });
+    const sessionState = await taskReader.querySession(a.session);
+    const expiryH = sessionState.sessionKeyExpiryHeight > 0n ? sessionState.sessionKeyExpiryHeight : 9_999_999_999n;
+    client.registerLocalSessionKey(a.session, sessionIdentity.privkey, expiryH, sessionState.sessionKeySetHeight);
+  } else {
+    const ctx = await buildContext(cfg, mnemonic, {
+      nexus: true,
+      key: true,
+      deterministic: true,
+      openTaskStore: fileOpenTaskStore(openTaskStateDir(cfg)),
+    });
+    client = ctx.client;
+    dispose = ctx.dispose;
+  }
+
+  try {
+    const fast = new FastInferenceSession({
+      client,
+      sessionId: a.session,
+      defaultModel: { modelId: order.modelId, profileVersion: order.profileVersion },
+    });
+    await fast.warmup();
+    let fullText = '';
+    for await (const ev of fast.streamTask({
+      order,
+      ...(seq !== undefined ? { orderSequence: seq } : {}),
+      ...(a.idempotencyKey !== undefined ? { idempotencyKey: a.idempotencyKey } : {}),
+    })) {
+      if (ev.kind === 'reset') {
+        fullText = '';
+      } else if (ev.kind === 'chunk') {
+        fullText += ev.text;
+        if (a.onChunkText !== undefined) {
+          a.onChunkText(ev.text);
+        } else if (!cfg.json) {
+          process.stdout.write(ev.text);
+        }
+      }
+    }
+    if (a.onChunkText === undefined && !cfg.json && fullText.length > 0 && !fullText.endsWith('\n')) {
+      process.stdout.write('\n');
+    }
+    return {
+      text: fullText,
+      telemetry: fast.lastTelemetry,
+    };
+  } finally {
+    await dispose();
   }
 }

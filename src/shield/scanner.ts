@@ -710,9 +710,12 @@ export class ShieldWalletScanner {
    * when `compact: true` so their Merkle paths stay locally provable across restarts.
    */
   exportTreeSnapshot(options?: ExportMerkleSnapshotOptions): ShieldMerkleTreeSnapshot {
-    const unspentIndices = this.getSpendableNotes().map((n) => n.leafIndex);
+    const treeCount = this.tree.leafCount;
+    const unspentIndices = this.getSpendableNotes()
+      .map((n) => n.leafIndex)
+      .filter((idx) => idx < treeCount);
     const mergedPinned = options?.pinnedLeafIndices
-      ? [...new Set([...unspentIndices, ...options.pinnedLeafIndices])]
+      ? [...new Set([...unspentIndices, ...options.pinnedLeafIndices.filter((idx) => idx < treeCount)])]
       : unspentIndices;
     return this.tree.exportSnapshot({
       ...options,

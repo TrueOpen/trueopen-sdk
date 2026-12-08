@@ -16,7 +16,8 @@ describe('LoRA store client', () => {
       const send = (code: number, body: unknown) => res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(body));
       if (!m) return send(404, {});
       const sha = m[1]!;
-      if (req.method === 'GET' && m[2]) return files.has(sha) ? send(200, { sha256: sha, ...files.get(sha) }) : send(404, {});
+      // as the Builder's store: a missing file is 404 to anyone; a held file's meta only to the uploader (or a Worker)
+      if (req.method === 'GET' && m[2]) return !files.has(sha) ? send(404, {}) : req.headers.authorization === 'Bearer t0k' ? send(200, { sha256: sha, ...files.get(sha) }) : send(401, {});
       if (req.method !== 'PUT' || m[2]) return send(405, {});
       seen.push({ auth: req.headers.authorization, checked: req.headers['x-lora-checked-registrations'] as string | undefined, ...(req.headers['x-lora-uploader'] !== undefined ? { uploader: req.headers['x-lora-uploader'] as string } : {}) });
       if (req.headers.authorization !== 'Bearer t0k') return send(401, {});
@@ -44,7 +45,8 @@ describe('LoRA store client', () => {
     const put = await putImgvidLora({ baseUrl, sha256: sha, file, token: 't0k', checked: [`0x${reg}`] });
     expect(put).toEqual({ sha256: sha, size: 8, checked: [reg] });
     expect(seen.at(-1)).toEqual({ auth: 'Bearer t0k', checked: reg });
-    expect(await fetchImgvidLoraMeta({ baseUrl: `${baseUrl}/`, sha256: sha })).toEqual({ sha256: sha, size: 8, checked: [reg] });
+    expect(await fetchImgvidLoraMeta({ baseUrl: `${baseUrl}/`, sha256: sha, token: 't0k' })).toEqual({ sha256: sha, size: 8, checked: [reg] });
+    await expect(fetchImgvidLoraMeta({ baseUrl, sha256: sha })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_STATUS', details: { status: 401 } });
   });
 
   it('refusals are typed errors', async () => {

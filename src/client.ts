@@ -5168,17 +5168,10 @@ export class TrueOpenClient {
       });
     }
     const w = BigInt(parts.spec.workUnits!);
-    const pricing = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
-    const priceBid = p.priceBid ?? (pricing['initial_output_price'] as bigint);
-    const costs = orderAdmissionCosts({ maxOutputTokens: w, priceBid, verifyRatioBps: pricing['verify_ratio_bps'] as bigint, txFeeReserve: 0n });
-    const quote: ImgvidQuote = {
-      workUnits: w,
-      priceBid,
-      inferenceFee: costs.workerMax,
-      verifyFee: costs.verifyMax,
-      orderValue: costs.orderValue,
-      minOrderValue: pricing['min_order_value'] as bigint,
-    };
+    // The profile's pricing, from the verified manifest (its projection matched the chain); the quote as prepareImgvidOrder's.
+    const raw = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
+    const pricing = { initialOutputPrice: raw['initial_output_price'] as bigint, minOrderValue: raw['min_order_value'] as bigint, verifyRatioBps: raw['verify_ratio_bps'] as bigint };
+    const quote: ImgvidQuote = { ...(await this.quoteOrder({ pricing, maxOutputTokens: w, ...(p.priceBid !== undefined ? { priceBid: p.priceBid } : {}) })), workUnits: w };
     return { ...parts, registration, quote };
   }
 

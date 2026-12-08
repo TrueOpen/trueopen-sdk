@@ -280,7 +280,10 @@ describe('TrueOpenClient.prepareSpeechOrder', () => {
     expect(parts.generationParams.maxOutputDuration).toBe(800n);
     expect(parts.input.seed >= 0n && parts.input.seed < 1n << 63n).toBe(true);
     expect(parseSpeechOrderInput(parts.payload)).toEqual({ ok: true, input: parts.input });
-    expect(parts.quote).toEqual({ workUnits: 80n, priceBid: 2000n, inferenceFee: 0n, verifyFee: 0n, orderValue: 0n, minOrderValue: 100000n });
+    expect(parts.quote).toEqual({
+      workUnits: 80n, maxOutputTokens: 80n, priceBid: 2000n, referencePrice: 2000n, inferenceFee: 0n, verifyFee: 0n,
+      orderValue: 0n, minOrderValue: 100000n, routingFeeMax: 0n, modelRevenueMax: 0n, txFeeReserve: 0n, requiredMaxFee: 0n,
+    });
     const at = await client.prepareSpeechOrder({ modelId: PROJ.model_id, profileVersion: 1n, phonemes: 'h', voice: 'af_heart', seed: 5n, priceBid: 300_000_000n });
     expect(at.input.seed).toBe(5n);
     expect(at.quote).toMatchObject({ workUnits: 50n, inferenceFee: 15000n, verifyFee: 1500n, orderValue: 16500n });

@@ -843,6 +843,29 @@ describe('fetchGeneratedFile (wire#69 §4.4: a delivered file checked by SHA-256
     await expect(call(png(newLog(), { mediaType: 'video/mp4' }))).rejects.toMatchObject({ code: 'DATA_OUTPUT_MEDIA_TYPE_MISMATCH' });
   });
 
+  it('fetches a speech order\'s WAV as audio/wav and checks its signature (wire ANCHOR_SPEECH_GENERATION_V1 §5)', async () => {
+    // A canonical mono 24 kHz WAV of three frames.
+    const wav = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 42, 0, 0, 0, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20, 16, 0, 0, 0, 1, 0, 1, 0,
+      0xc0, 0x5d, 0, 0, 0x80, 0xbb, 0, 0, 2, 0, 16, 0, 0x64, 0x61, 0x74, 0x61, 6, 0, 0, 0, 1, 2, 3, 4, 5, 6,
+    ]);
+    const hash = hash32Text(sha256(wav));
+    const receipt = receiptFor(hash, BigInt(wav.length), 1n);
+    const call = (mediaType: string, taskType?: number, file = wav) =>
+      makeClient(dataTransport(file, [], newLog(), { leafCount: 1n, mediaType }), taskReader({ receipt: file === wav ? receipt : receiptFor(hash32Text(sha256(file)), BigInt(file.length), 1n) }))
+        .fetchGeneratedFile({ sessionId: SESSION, taskId: TASK, builderAddress: BUILDER, ...(taskType !== undefined ? { taskType } : {}) });
+    const got = await call('audio/wav', 8);
+    expect(got.bytes).toEqual(wav);
+    expect(got.mediaType).toBe('audio/wav');
+    expect(got.outputHash).toBe(hash);
+    expect((await call('audio/wav')).mediaType).toBe('audio/wav');
+    // The task type's media type, and the file's own header, must agree.
+    await expect(call('audio/wav', 5)).rejects.toMatchObject({ code: 'DATA_OUTPUT_MEDIA_TYPE_MISMATCH' });
+    await expect(call('image/png', 8)).rejects.toMatchObject({ code: 'DATA_OUTPUT_MEDIA_TYPE_MISMATCH' });
+    await expect(call('audio/wav', 8, FILE)).rejects.toMatchObject({ code: 'DATA_OUTPUT_MEDIA_TYPE_MISMATCH' });
+    await expect(call('audio/wav', 9)).rejects.toMatchObject({ code: 'SDK_LOCAL_TASK_TYPE_INVALID' });
+  });
+
   it('without a Builder, asks the Task Builders one at a time and resumes where the last one stopped', async () => {
     const l1 = newLog();
     const l2 = newLog();

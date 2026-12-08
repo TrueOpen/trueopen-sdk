@@ -601,6 +601,7 @@ export type {
   ManifestAttempt,
   ManifestSourceKind,
   IvcRegistryFetchResult,
+  SpeechRegistryFetchResult,
 } from './manifest/manifest-source';
 export {
   verifyManifestBytes,

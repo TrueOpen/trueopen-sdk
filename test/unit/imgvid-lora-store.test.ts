@@ -18,7 +18,7 @@ describe('LoRA store client', () => {
       const sha = m[1]!;
       if (req.method === 'GET' && m[2]) return files.has(sha) ? send(200, { sha256: sha, ...files.get(sha) }) : send(404, {});
       if (req.method !== 'PUT' || m[2]) return send(405, {});
-      seen.push({ auth: req.headers.authorization, checked: req.headers['x-lora-checked-registrations'] as string | undefined });
+      seen.push({ auth: req.headers.authorization, checked: req.headers['x-lora-checked-registrations'] as string | undefined, ...(req.headers['x-lora-uploader'] !== undefined ? { uploader: req.headers['x-lora-uploader'] as string } : {}) });
       if (req.headers.authorization !== 'Bearer t0k') return send(401, {});
       const body = Buffer.concat(chunks);
       if (imgvidLoraSha256(body) !== sha) return send(400, {});
@@ -52,6 +52,27 @@ describe('LoRA store client', () => {
     await expect(putImgvidLora({ baseUrl, sha256: '00'.repeat(32), file, token: 't0k', checked: [reg] })).rejects.toMatchObject({ category: 'invalid' });
     await expect(putImgvidLora({ baseUrl, sha256: sha, file, token: 't0k', checked: [] })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_NAME' });
     await expect(fetchImgvidLoraMeta({ baseUrl, sha256: sha.toUpperCase() })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_NAME' });
+  });
+
+  it('names the uploader when given; refuses an uploader the store would refuse', async () => {
+    await putImgvidLora({ baseUrl, sha256: sha, file, token: 't0k', checked: [reg], uploader: 'acct-0123abcd' });
+    expect(seen.at(-1)).toEqual({ auth: 'Bearer t0k', checked: reg, uploader: 'acct-0123abcd' });
+    for (const uploader of ['', 'has space', 'x'.repeat(129), 'caf\u00e9']) {
+      await expect(putImgvidLora({ baseUrl, sha256: sha, file, token: 't0k', checked: [reg], uploader })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_NAME' });
+    }
+  });
+
+  it('plain http: no token to a non-loopback host without allowInsecureHttp; a pin or CA needs https (audit 2026-12-08 round 3 S5)', async () => {
+    const before = seen.length;
+    // a non-loopback name that would resolve to nothing: refused before any connection
+    const far = 'http://lora-store.invalid:9';
+    await expect(putImgvidLora({ baseUrl: far, sha256: sha, file, token: 't0k', checked: [reg] })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_URL', category: 'invalid' });
+    await expect(putImgvidLora({ baseUrl: far, sha256: sha, file, token: 't0k', checked: [reg], allowInsecureHttp: true })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_UNREACHABLE' });
+    await expect(fetchImgvidLoraMeta({ baseUrl, sha256: sha, tlsPubkeyHash: `0x${'ab'.repeat(32)}` })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_URL' });
+    await expect(putImgvidLora({ baseUrl, sha256: sha, file, token: 't0k', checked: [reg], ca: 'PEM' })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_URL' });
+    expect(seen.length).toBe(before);
+    // meta carries no token: plain http to any host is fine
+    await expect(fetchImgvidLoraMeta({ baseUrl: far, sha256: sha })).rejects.toMatchObject({ code: 'SDK_LOCAL_LORA_STORE_UNREACHABLE' });
   });
 
   it('uploadImgvidLora posts multipart to the platform API', async () => {

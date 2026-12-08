@@ -2523,6 +2523,7 @@ export class TrueOpenClient {
       let req = first;
       let keyRetries = 0;
       let replacementRetries = 0;
+      let expiryRetries = 0;
       for (;;) {
         try {
           try {
@@ -2554,6 +2555,20 @@ export class TrueOpenClient {
             // reconcile, about a block after the order's deadline; then it takes the new version.
             replacementRetries += 1;
             await new Promise((r) => setTimeout(r, replacementMs));
+          } else if (
+            params.expiryHeight === undefined &&
+            expiryRetries < OPEN_TASK_EXPIRY_RETRY_ATTEMPTS &&
+            this.orderHub !== undefined &&
+            isExpiredRequestHeight(err)
+          ) {
+            // The envelope's expiry counts from the head read before the order was resolved and
+            // signed; on a slow link (or after a wallet prompt) the Builder can read it after
+            // head + requestTtlBlocks. The order itself is unchanged: sign the envelope again with
+            // an expiry from a fresh head and send it once more.
+            expiryRetries += 1;
+            const head = await this.orderHub.getLatestHeight();
+            req = await built.resign(this.nextNonce(), head + BigInt(this.cfg.requestTtlBlocks ?? 10));
+            continue;
           } else {
             throw finalSignedError(err, signedWith, false);
           }
@@ -5260,6 +5275,14 @@ export const DEFAULT_ORDER_REPLACEMENT_RETRY_MS = 1000;
 
 /** Most re-sends of a retried order to one Builder answering NEXUS_INGRESS_ORDER_REPLACEMENT_UNSUPPORTED. */
 export const ORDER_REPLACEMENT_RETRY_ATTEMPTS = 3;
+
+/** Re-sends of an OpenTask envelope a Builder found expired (NEXUS_DATA_EXPIRED: request height). */
+export const OPEN_TASK_EXPIRY_RETRY_ATTEMPTS = 1;
+
+/** A Builder refused an OpenTask envelope whose expiry height is already behind its head. */
+function isExpiredRequestHeight(err: unknown): boolean {
+  return err instanceof TrueOpenError && err.code === 'SDK_AUTH_EXPIRED' && /NEXUS_DATA_EXPIRED: request height/.test(err.message);
+}
 
 const RETRY_SUFFIX = /^(.*)#retry([1-9][0-9]*)$/s;
 

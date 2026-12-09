@@ -464,7 +464,7 @@ export enum ShieldCircuitKindV1 {
   WITHDRAW = 4,
 
   /**
-   * Universal 2-in, 2-out JoinSplit circuit verifying all four shielded spend actions.
+   * Universal 2-input, 2-output circuit verifying CREATE_SESSION, DEPOSIT_SESSION, MERGE_SPLIT, and WITHDRAW.
    *
    * @generated from enum value: SHIELD_CIRCUIT_KIND_V1_UNIVERSAL_JOIN_SPLIT = 5;
    */
@@ -479,9 +479,9 @@ export const ShieldCircuitKindV1Schema: GenEnum<ShieldCircuitKindV1> = /*@__PURE
 
 /**
  * ShieldCircuitStatusV1 controls whether a registered circuit version may verify new proofs.
- * WITHDRAW_ONLY is valid only for SHIELD_CIRCUIT_KIND_V1_WITHDRAW circuits (indicating
- * deprecated-generation exit-only availability); setting a non-WITHDRAW circuit to
- * WITHDRAW_ONLY is rejected (non-WITHDRAW circuits transition directly to DISABLED).
+ * WITHDRAW_ONLY is valid only for SHIELD_CIRCUIT_KIND_V1_WITHDRAW and
+ * SHIELD_CIRCUIT_KIND_V1_UNIVERSAL_JOIN_SPLIT circuits (indicating deprecated-generation
+ * exit-only availability); setting any other circuit kind to WITHDRAW_ONLY is rejected.
  *
  * @generated from enum shield.v1.ShieldCircuitStatusV1
  */
@@ -501,7 +501,7 @@ export enum ShieldCircuitStatusV1 {
   ACTIVE = 1,
 
   /**
-   * Valid only on WITHDRAW circuits: accepts exit/migration withdrawals for a deprecated generation.
+   * Valid only on WITHDRAW and UNIVERSAL_JOIN_SPLIT circuits: accepts exit/migration withdrawals for a deprecated generation.
    *
    * @generated from enum value: SHIELD_CIRCUIT_STATUS_V1_WITHDRAW_ONLY = 2;
    */

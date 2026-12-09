@@ -3,7 +3,7 @@ import { createRouterTransport, ConnectError, Code } from '@connectrpc/connect';
 import type { HandlerContext, Transport } from '@connectrpc/connect';
 import { IngressAPI } from '../../src/gen/nexus/v1/ingress_pb.js';
 import type { GetTaskEventsRequest, OpenTaskHeader, OpenTaskRequest } from '../../src/gen/nexus/v1/ingress_pb.js';
-import { TrueOpenClient, nextRetryIdempotencyKey, ABANDONED_REPORT, ORDER_REPLACEMENT_RETRY_ATTEMPTS } from '../../src/client';
+import { TrueOpenClient, nextRetryIdempotencyKey, ABANDONED_REPORT, ORDER_REPLACEMENT_RETRY_ATTEMPTS, OPEN_TASK_EXPIRY_RETRY_ATTEMPTS } from '../../src/client';
 import { DEFAULT_KEY_CHANGE_RETRY_ATTEMPTS } from '../../src/session/registered-session-key';
 import { TaskBuilderAllEndpointsFailedError } from '../../src/transport/fan-out-submit';
 import type { FacadeHubReader, OpenTaskParams, OpenTaskResult, OutputTaskReader } from '../../src/client';
@@ -1033,6 +1033,51 @@ describe('openTask retry: NEXUS_INGRESS_ORDER_REPLACEMENT_UNSUPPORTED', () => {
     expect(s.builders.headersBy.get(BOUND)).toHaveLength(1);
     const results = (err as TaskBuilderAllEndpointsFailedError<never, never>).results;
     expect(results[0]!.error).toMatchObject({ code: 'NEXUS_INGRESS_ORDER_REPLACEMENT_UNSUPPORTED' });
+  });
+});
+
+describe('openTask: an envelope the Builder found expired (NEXUS_DATA_EXPIRED: request height)', () => {
+  const expired = (): ConnectError =>
+    new ConnectError('SDK_AUTH_EXPIRED: NEXUS_DATA_EXPIRED: request height', Code.DeadlineExceeded);
+  const { expiryHeight: _e, ...noExpiry } = BASE;
+  void _e;
+  const expiryOf = (h: OpenTaskHeader): bigint => BigInt(h.requestEnvelope!.expiryHeightOrTime);
+
+  it('the SDK-chosen expiry is re-signed from a fresh head, with a fresh nonce, and sent once more', async () => {
+    const s = setup();
+    // The chain moves on while the first envelope travels: the head is 25 blocks later when it is refused.
+    const errs = [expired()];
+    errs.shift = function (this: ConnectError[]) {
+      const e = Array.prototype.shift.call(this) as ConnectError | undefined;
+      if (e !== undefined) s.hubState.latest += 25n;
+      return e;
+    };
+    s.builders.openTaskErrors.set(BOUND, errs);
+    const res = await s.client.openTask(noExpiry);
+    const mine = s.builders.headersBy.get(BOUND)!;
+    expect(mine).toHaveLength(2);
+    expect(new Set(mine.map(nonceHex)).size).toBe(2);
+    expect(new Set(mine.map((h) => toHex(h.orderEnvelope))).size).toBe(1);
+    expect(expiryOf(mine[1]!)).toBe(s.hubState.latest + 10n);
+    expect(expiryOf(mine[1]!)).toBeGreaterThan(expiryOf(mine[0]!));
+    expect(res.builders.find((b) => b.address === BOUND)!.ack?.accepted).toBe(true);
+  });
+
+  it(`bounded: past OPEN_TASK_EXPIRY_RETRY_ATTEMPTS (${OPEN_TASK_EXPIRY_RETRY_ATTEMPTS}) the refusal is the result`, async () => {
+    const s = setup();
+    s.builders.openTaskErrors.set(BOUND, Array.from({ length: 5 }, expired));
+    const err = await s.client.openTask(noExpiry).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TaskBuilderAllEndpointsFailedError);
+    expect(s.builders.headersBy.get(BOUND)).toHaveLength(1 + OPEN_TASK_EXPIRY_RETRY_ATTEMPTS);
+    expect((err as TaskBuilderAllEndpointsFailedError<never, never>).results[0]!.error).toMatchObject({ code: 'SDK_AUTH_EXPIRED' });
+  });
+
+  it('an expiry height the caller chose is never re-signed', async () => {
+    const s = setup();
+    s.builders.openTaskErrors.set(BOUND, [expired()]);
+    const err = await s.client.openTask(BASE).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TaskBuilderAllEndpointsFailedError);
+    expect(s.builders.headersBy.get(BOUND)).toHaveLength(1);
   });
 });
 

@@ -1,5 +1,6 @@
 node_modules/
 dist/
+trueopen-sdk-*.tgz
 *.log
 .idea/
 .claude/

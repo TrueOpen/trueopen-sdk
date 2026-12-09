@@ -1058,10 +1058,11 @@ export enum DispatchRejectReasonV1 {
 
   /**
    * LIABILITY_EXHAUSTED means the Worker cannot reserve the liability this
-   * order needs: a bonded Worker's available bond is below the order's
-   * required liability, or an unbonded Worker is at the in-flight duty cap.
-   * The chain checks the claim at record height and counts the reject only
-   * when it does not hold.
+   * order needs: its bond in force is below worker_bond_order_value_multiple
+   * times the order's value, a bonded Worker's available bond is below the
+   * order's required liability, or an unbonded Worker is at the in-flight duty
+   * cap. The chain checks the claim at record height and counts the reject
+   * only when it does not hold.
    *
    * @generated from enum value: DISPATCH_REJECT_REASON_V1_LIABILITY_EXHAUSTED = 5;
    */

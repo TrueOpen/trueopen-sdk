@@ -1048,7 +1048,7 @@ async function resolveNodeSnarkjsPath(
   const anchors: string[] = [];
   if (typeof wasmFile === 'string' && wasmFile !== '') {
     let dir = path.dirname(path.resolve(wasmFile));
-    for (let depth = 0; depth < 5; depth++) {
+    for (let depth = 0; depth < 8; depth++) {
       const pkg = path.join(dir, 'package.json');
       if (fs.existsSync(pkg)) anchors.push(pkg);
       const parent = path.dirname(dir);

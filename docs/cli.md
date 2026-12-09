@@ -462,7 +462,7 @@ Since `TaskOrderV2`/`TaskOrderV3`, the fields have changed materially:
 
 | Field | Values |
 |---|---|
-| `taskType` | `TEXT_GENERATION` \| `CHAT` \| `EMBEDDING` \| `CLASSIFICATION` \| `IMAGE_GENERATION` \| `MULTIMODAL` (the chain currently accepts only `TEXT_GENERATION` and `CHAT`) |
+| `taskType` | `TEXT_GENERATION` \| `CHAT` \| `EMBEDDING` \| `CLASSIFICATION` \| `IMAGE_GENERATION` \| `MULTIMODAL` \| `VIDEO_GENERATION` \| `SPEECH_GENERATION` \| `AUDIO_GENERATION` (text profiles accept `TEXT_GENERATION` and `CHAT`; diffusion-class profiles `IMAGE_GENERATION`, `VIDEO_GENERATION` and `SPEECH_GENERATION`) |
 | `latencyClass` | `ECONOMY` \| `STANDARD` \| `FAST` \| `EXPRESS` |
 | `outputBudgetBucket` | must be non-zero |
 | `maxOutputTokens` / `maxOutputDurationMs` | required, positive integers |

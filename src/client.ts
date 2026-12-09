@@ -44,11 +44,16 @@ import type { ManifestSource } from './manifest/manifest-source';
 import { toolCallIdFormatOf, isDiffusionManifest, RUNTIME_CLASS_DIFFUSION, type ToolCallIdFormat } from './manifest/model-manifest';
 import { imgvidOrderParts, imgvidTaskTypeOf } from './imgvid/order';
 import type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './imgvid/order';
+import type { ImgvidLora } from './imgvid/lora';
 import { orderQuote } from './order/order-quote';
 import { missingClientConfig } from './client-features';
 import type { ClientFeature } from './client-features';
 import type { OrderQuote } from './order/order-quote';
 import { randomImgvidSeed } from './imgvid/assemble';
+import { speechOrderParts } from './imgvid/speech';
+import type { SpeechOrderParts, SpeechRegistration } from './imgvid/speech';
+import { isSpeechTextForm, speechTextOrderParts } from './imgvid/speech-qwen';
+import type { SpeechTextOrderParts, SpeechVoicePrompt } from './imgvid/speech-qwen';
 import { isTLSPubkeyMismatch } from './transport/nexus-tls';
 import type { DescriptorDocFetch } from './hub/builder-discovery';
 import { buildTaskOrder, orderAdmissionCosts, resolveTaskOrderContextWithBuilderSet } from './order/task-order-input';
@@ -388,10 +393,17 @@ export type FetchGeneratedFileParams = Omit<FetchTaskOutputParams, 'builderAddre
    */
   builderAddress?: string;
   /**
-   * The order's task type, IMAGE_GENERATION (5) or VIDEO_GENERATION (7), when known: the file's
-   * media type must then be image/png or video/mp4 respectively.
+   * The order's task type, IMAGE_GENERATION (5), VIDEO_GENERATION (7) or SPEECH_GENERATION (8),
+   * when known: the file's media type must then be image/png, video/mp4 or audio/wav respectively.
    */
   taskType?: number;
+  /**
+   * The largest file to accept when no accepted receipt pins the size (the caller passed
+   * taskHash / outputHash itself): the size then comes from the Builder's metadata, so this bounds
+   * what is allocated. Default DEFAULT_MAX_GENERATED_FILE_BYTES (1 GiB). With the receipt read, its
+   * output_size_bytes decides.
+   */
+  maxBytes?: number | bigint;
 };
 
 export interface OutputTaskReader {
@@ -2493,9 +2505,10 @@ export class TrueOpenClient {
     routing.then((r) => this.prewarmTaskBuilders(r.endpoints), () => undefined);
 
     // The application's tokenizer, when configured: its count is signed beside the order. An
-    // image/video input is not text for a tokenizer, so none is counted for it.
+    // image, video or speech input is not text for a tokenizer, so none is counted for it.
     const inputTokenCount =
-      this.cfg.inputTokenCounter === undefined || order.taskType === TASK_TYPE.IMAGE_GENERATION || order.taskType === TASK_TYPE.VIDEO_GENERATION
+      this.cfg.inputTokenCounter === undefined || order.taskType === TASK_TYPE.IMAGE_GENERATION || order.taskType === TASK_TYPE.VIDEO_GENERATION ||
+      order.taskType === TASK_TYPE.SPEECH_GENERATION
         ? undefined
         : inputTokenCountValue(
             await this.cfg.inputTokenCounter({
@@ -2663,6 +2676,7 @@ export class TrueOpenClient {
       let req = first;
       let keyRetries = 0;
       let replacementRetries = 0;
+      let expiryRetries = 0;
       for (;;) {
         try {
           try {
@@ -2694,6 +2708,20 @@ export class TrueOpenClient {
             // reconcile, about a block after the order's deadline; then it takes the new version.
             replacementRetries += 1;
             await new Promise((r) => setTimeout(r, replacementMs));
+          } else if (
+            params.expiryHeight === undefined &&
+            expiryRetries < OPEN_TASK_EXPIRY_RETRY_ATTEMPTS &&
+            this.orderHub !== undefined &&
+            isExpiredRequestHeight(err)
+          ) {
+            // The envelope's expiry counts from the head read before the order was resolved and
+            // signed; on a slow link (or after a wallet prompt) the Builder can read it after
+            // head + requestTtlBlocks. The order itself is unchanged: sign the envelope again with
+            // an expiry from a fresh head and send it once more.
+            expiryRetries += 1;
+            const head = await this.orderHub.getLatestHeight();
+            req = await built.resign(this.nextNonce(), head + BigInt(this.cfg.requestTtlBlocks ?? 10));
+            continue;
           } else {
             throw finalSignedError(err, signedWith, false);
           }
@@ -3759,11 +3787,11 @@ export class TrueOpenClient {
   }
 
   /**
-   * The delivered file of an image/video task (wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §4.4): the
-   * PNG or MP4 the Worker uploaded whole as OUTPUT, fetched in ranges and checked against the
+   * The delivered file of an image, video or speech task (wire ANCHOR_DIFFUSION_STEP_SAMPLING_V1
+   * §4.4, ANCHOR_SPEECH_GENERATION_V1 §5): the PNG, MP4 or WAV the Worker uploaded whole as OUTPUT, fetched in ranges and checked against the
    * accepted receipt: its SHA-256 must be the receipt's output_hash (DATA_OUTPUT_HASH_MISMATCH), and
    * with the receipt read, its size output_size_bytes and its leaf count 1
-   * (DATA_OUTPUT_SIZE_MISMATCH). The media type must be image/png or video/mp4 (matching
+   * (DATA_OUTPUT_SIZE_MISMATCH). The media type must be image/png, video/mp4 or audio/wav (matching
    * `taskType` when given) and agree with the file's own signature
    * (DATA_OUTPUT_MEDIA_TYPE_MISMATCH). There are no chunk_lengths and no Fin, and streamOutput
    * streams no frames for such a task: use this instead of fetchTaskOutput / streamOutput. The
@@ -3777,7 +3805,7 @@ export class TrueOpenClient {
    */
   async fetchGeneratedFile(p: FetchGeneratedFileParams): Promise<{
     bytes: Uint8Array;
-    /** image/png or video/mp4. */
+    /** image/png, video/mp4 or audio/wav. */
     mediaType: string;
     outputHash: string;
     taskHash: string;
@@ -3791,8 +3819,11 @@ export class TrueOpenClient {
   }> {
     const maxRange = BigInt(p.maxRangeBytes ?? DEFAULT_MAX_RANGE_BYTES);
     if (maxRange <= 0n) throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_RANGE_INVALID', 'maxRangeBytes must be positive');
-    if (p.taskType !== undefined && p.taskType !== TASK_TYPE.IMAGE_GENERATION && p.taskType !== TASK_TYPE.VIDEO_GENERATION) {
-      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TASK_TYPE_INVALID', `task type ${p.taskType} is not image or video generation`);
+    const maxBytes = BigInt(p.maxBytes ?? DEFAULT_MAX_GENERATED_FILE_BYTES);
+    if (maxBytes <= 0n) throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_RANGE_INVALID', 'maxBytes must be positive');
+    if (p.taskType !== undefined && p.taskType !== TASK_TYPE.IMAGE_GENERATION && p.taskType !== TASK_TYPE.VIDEO_GENERATION &&
+      p.taskType !== TASK_TYPE.SPEECH_GENERATION) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TASK_TYPE_INVALID', `task type ${p.taskType} is not image, video or speech generation`);
     }
     let anchors = p.anchors;
     if (anchors === undefined && (p.taskHash === undefined || p.outputHash === undefined)) {
@@ -3847,6 +3878,9 @@ export class TrueOpenClient {
       }
       if (meta.sizeBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
         throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata size ${meta.sizeBytes} is not addressable`);
+      }
+      if (receipt === undefined && meta.sizeBytes > maxBytes) {
+        throw dataError('DATA_OUTPUT_SIZE_MISMATCH', `metadata says ${meta.sizeBytes} bytes, above the ${maxBytes} accepted without a receipt (maxBytes)`);
       }
       checkGeneratedMediaType(meta.mediaType, p.taskType);
       if (bytes === undefined || BigInt(bytes.length) !== meta.sizeBytes) {
@@ -5491,8 +5525,26 @@ export class TrueOpenClient {
     readonly prompt: string;
     readonly negativePrompt?: string;
     readonly seed?: bigint;
-    /** guidance x 1000, an integer in (1000, 20000]. */
-    readonly guidanceMilli: number;
+    /**
+     * guidance x 1000, an integer in (1000, 20000]; for an entry with an order_input block, in its
+     * range (defaults to the range's lower end, 1000 for a guidance-distilled model).
+     */
+    readonly guidanceMilli?: number;
+    /**
+     * PNG files of the reference images (wire ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1): exactly the
+     * number the spec of `workUnits` takes, each 8-bit RGB of the registered size with only the
+     * IHDR, IDAT and IEND chunks (convert and strip ancillary chunks first). Only for an entry with
+     * an order_input block.
+     */
+    readonly referenceImages?: readonly Uint8Array[];
+    /**
+     * LoRAs (wire ANCHOR_DIFFUSION_LORA_V1), in application order (kept as given, never sorted):
+     * the SHA-256 of each canonical file (as the platform API's LoRA upload returns it; the file
+     * must be in the Task Builders' LoRA store, checked against this profile's registration) and its
+     * strength x 1000 in the entry's range. Exactly the number the spec of `workUnits` takes; only
+     * for an entry whose order_input has a lora block.
+     */
+    readonly loras?: readonly ImgvidLora[];
     /** The price per million work units to quote; defaults to the profile's reference price (initial_output_price). */
     readonly priceBid?: bigint;
   }): Promise<ImgvidOrderParts & { readonly registration: ImgvidRegistration; readonly quote: ImgvidQuote }> {
@@ -5513,9 +5565,126 @@ export class TrueOpenClient {
       registered: registration.registered,
       taskType,
       workUnits: w,
-      input: { prompt: p.prompt, negativePrompt: p.negativePrompt ?? '', seed: p.seed ?? randomImgvidSeed(), guidanceMilli: p.guidanceMilli },
+      input: {
+        prompt: p.prompt, negativePrompt: p.negativePrompt ?? '', seed: p.seed ?? randomImgvidSeed(),
+        guidanceMilli: p.guidanceMilli ?? registration.registered.model.orderInput?.guidanceMilliMin ?? Number.NaN,
+        ...(p.referenceImages !== undefined ? { referenceImages: p.referenceImages } : {}),
+        ...(p.loras !== undefined ? { loras: p.loras } : {}),
+      },
     });
+    if (registration.registered.model.orderInput !== undefined && (p.referenceImages?.length ?? 0) !== (spec.references ?? 0)) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
+        `the spec with work units ${w} takes ${spec.references ?? 0} reference images, got ${p.referenceImages?.length ?? 0}`,
+        { details: { errors: ['reference_count'] } });
+    }
+    if (registration.registered.model.orderInput?.lora !== undefined && (p.loras?.length ?? 0) !== (spec.loras ?? 0)) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
+        `the spec with work units ${w} takes ${spec.loras ?? 0} LoRAs, got ${p.loras?.length ?? 0}`,
+        { details: { errors: ['lora_count'] } });
+    }
     // The profile's pricing, from the verified manifest (its projection matched the chain).
+    const raw = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
+    const pricing = { initialOutputPrice: raw['initial_output_price'] as bigint, minOrderValue: raw['min_order_value'] as bigint, verifyRatioBps: raw['verify_ratio_bps'] as bigint };
+    const quote: ImgvidQuote = { ...(await this.quoteOrder({ pricing, maxOutputTokens: w, ...(p.priceBid !== undefined ? { priceBid: p.priceBid } : {}) })), workUnits: w };
+    return { ...parts, registration, quote };
+  }
+
+  /**
+   * A speech profile's registration (wire ANCHOR_SPEECH_GENERATION_V1 §2): the verified diffusion
+   * manifest, the registry it names and the speech entry the profile pins, with its open tiers.
+   * Needs config.manifestSource. A profile of another runtime class is
+   * SDK_LOCAL_IMGVID_PROFILE_NOT_DIFFUSION; a diffusion profile whose entry is not a speech entry
+   * is SDK_LOCAL_SPEECH_MODEL_NOT_REGISTERED.
+   */
+  async speechRegistration(modelId: string, profileVersion: bigint): Promise<SpeechRegistration> {
+    const source = this.cfg.manifestSource;
+    if (source === undefined) {
+      throw new TrueOpenError(
+        'SDK_LOCAL',
+        'SDK_LOCAL_MANIFEST_SOURCE_UNCONFIGURED',
+        'a speech profile\'s registry needs config.manifestSource (Node: createNodeManifestSource from "trueopen-sdk/node")',
+      );
+    }
+    const fetched = await source.fetchManifest(modelId, profileVersion);
+    const manifest = fetched.manifest;
+    if (!isDiffusionManifest(manifest)) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_PROFILE_NOT_DIFFUSION',
+        `profile ${modelId}/${profileVersion} has runtime class ${fetched.state.runtimeClass}, not ${RUNTIME_CLASS_DIFFUSION}`);
+    }
+    const registry = await source.fetchSpeechRegistry(manifest);
+    return {
+      manifest,
+      taskTypes: fetched.state.taskTypes,
+      registered: registry.model,
+      registryJson: registry.registryJson,
+      openSpecs: registry.model.model.specs.filter((s) => s.workUnits !== undefined).sort((a, b) => a.maxUnits - b.maxUnits),
+    };
+  }
+
+  /**
+   * The speech fields of an order (wire ANCHOR_SPEECH_GENERATION_V1 §3–4): task type
+   * SPEECH_GENERATION (which the profile must declare), the input bytes (phonemes, voice, seed), the
+   * generation params (max_output_tokens = W) and the input media type. W is that of the smallest
+   * open tier that fits the phonemes (length in Unicode code points); pass `workUnits` only to
+   * assert the tier. The phonemes are the signed input: convert text to phonemes before calling.
+   * Without `seed` one is drawn; the result's `input` carries it. A voice or phoneme outside the
+   * registration, or an input longer than every open tier, is SDK_LOCAL_SPEECH_REQUEST_INVALID
+   * (`details.reason`). `quote` is as for prepareImgvidOrder.
+   *
+   * A profile whose entry registers a Qwen3-TTS text form takes `text` and `language` instead of
+   * `phonemes`: `voice` and an optional `instruct` for qwen-custom, a required `instruct` (the voice
+   * description) for qwen-design, and a `voicePrompt` (the voice profile, from the platform's voice
+   * upload or encodeVoicePrompt) for qwen-clone. W is then that of the smallest open tier that fits
+   * the text's weighted length. An input of the wrong form is SDK_LOCAL_SPEECH_INPUT_INVALID.
+   */
+  async prepareSpeechOrder(p: {
+    readonly modelId: string;
+    readonly profileVersion: bigint;
+    readonly phonemes?: string;
+    readonly voice?: string;
+    readonly text?: string;
+    readonly language?: string;
+    readonly instruct?: string;
+    readonly voicePrompt?: SpeechVoicePrompt;
+    readonly seed?: bigint;
+    readonly workUnits?: number | bigint;
+    /** The price per million work units to quote; defaults to the profile's reference price (initial_output_price). */
+    readonly priceBid?: bigint;
+  }): Promise<(SpeechOrderParts | SpeechTextOrderParts) & { readonly registration: SpeechRegistration; readonly quote: ImgvidQuote }> {
+    const registration = await this.speechRegistration(p.modelId, p.profileVersion);
+    if (!registration.taskTypes.includes('SPEECH_GENERATION')) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SPEECH_REQUEST_INVALID',
+        `profile ${p.modelId}/${p.profileVersion} does not declare task type SPEECH_GENERATION`, { details: { reason: 'spec_does_not_match_task_type' } });
+    }
+    const form = registration.registered.model.input;
+    const wrongForm = (what: string): TrueOpenError => new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SPEECH_INPUT_INVALID',
+      `profile ${p.modelId}/${p.profileVersion} takes ${form} input: ${what}`, { details: { reason: 'unknown_key' } });
+    const seed = p.seed ?? randomImgvidSeed();
+    let parts: SpeechOrderParts | SpeechTextOrderParts;
+    if (isSpeechTextForm(form)) {
+      if (p.phonemes !== undefined || p.text === undefined || p.language === undefined) throw wrongForm('give text and language, not phonemes');
+      parts = speechTextOrderParts({
+        registered: registration.registered,
+        input: {
+          text: p.text, language: p.language, seed,
+          ...(p.voice !== undefined ? { voice: p.voice } : {}),
+          ...(p.instruct !== undefined ? { instruct: p.instruct } : {}),
+          ...(p.voicePrompt !== undefined ? { voicePrompt: p.voicePrompt } : {}),
+        },
+        ...(p.workUnits !== undefined ? { workUnits: p.workUnits } : {}),
+      });
+    } else {
+      if (p.phonemes === undefined || p.voice === undefined || p.text !== undefined || p.instruct !== undefined || p.voicePrompt !== undefined) {
+        throw wrongForm('give phonemes and voice');
+      }
+      parts = speechOrderParts({
+        registered: registration.registered,
+        input: { phonemes: p.phonemes, voice: p.voice, seed },
+        ...(p.workUnits !== undefined ? { workUnits: p.workUnits } : {}),
+      });
+    }
+    const w = BigInt(parts.spec.workUnits!);
+    // The profile's pricing, from the verified manifest (its projection matched the chain); quoted as image/video orders are.
     const raw = registration.manifest.raw['pricing_profile'] as { readonly [k: string]: unknown };
     const pricing = { initialOutputPrice: raw['initial_output_price'] as bigint, minOrderValue: raw['min_order_value'] as bigint, verifyRatioBps: raw['verify_ratio_bps'] as bigint };
     const quote: ImgvidQuote = { ...(await this.quoteOrder({ pricing, maxOutputTokens: w, ...(p.priceBid !== undefined ? { priceBid: p.priceBid } : {}) })), workUnits: w };
@@ -5611,24 +5780,34 @@ function refuseFileOutput(anchors: { readonly runtimeClass?: string; readonly ta
     `task ${anchors.taskId} is of a ${anchors.runtimeClass} profile: its output is one delivered file, fetched with fetchGeneratedFile, not with ${api}`);
 }
 
-/** The delivered file's media type by task type (wire#69 §4.4). */
-const GENERATED_MEDIA_TYPES: Readonly<Record<string, number>> = { 'image/png': TASK_TYPE.IMAGE_GENERATION, 'video/mp4': TASK_TYPE.VIDEO_GENERATION };
+/** The delivered file's media type by task type (wire ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §4.4, ANCHOR_SPEECH_GENERATION_V1 §5). */
+const GENERATED_MEDIA_TYPES: Readonly<Record<string, number>> = {
+  'image/png': TASK_TYPE.IMAGE_GENERATION,
+  'video/mp4': TASK_TYPE.VIDEO_GENERATION,
+  'audio/wav': TASK_TYPE.SPEECH_GENERATION,
+};
 
 function checkGeneratedMediaType(mediaType: string, taskType: number | undefined): void {
   const forType = GENERATED_MEDIA_TYPES[mediaType];
   if (forType === undefined || (taskType !== undefined && forType !== taskType)) {
-    throw dataError('DATA_OUTPUT_MEDIA_TYPE_MISMATCH',
-      `media type ${JSON.stringify(mediaType)} is not ${taskType === undefined ? 'image/png or video/mp4' : taskType === TASK_TYPE.IMAGE_GENERATION ? 'image/png' : 'video/mp4'}`);
+    const want = Object.keys(GENERATED_MEDIA_TYPES).filter((m) => taskType === undefined || GENERATED_MEDIA_TYPES[m] === taskType).join(', ');
+    throw dataError('DATA_OUTPUT_MEDIA_TYPE_MISMATCH', `media type ${JSON.stringify(mediaType)} is not ${want}`);
   }
 }
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const ascii4 = (file: Uint8Array, at: number, text: string): boolean => [...text].every((c, i) => file[at + i] === c.charCodeAt(0));
 
-/** The file's own signature must agree with its media type: the PNG signature, or an MP4's leading ftyp box. */
+/**
+ * The file's own signature must agree with its media type: the PNG signature, an MP4's leading
+ * ftyp box, or a WAV's RIFF/WAVE header.
+ */
 function checkGeneratedFileSignature(mediaType: string, file: Uint8Array): void {
   const ok = mediaType === 'image/png'
     ? PNG_SIGNATURE.every((b, i) => file[i] === b)
-    : file.length >= 8 && file[4] === 0x66 && file[5] === 0x74 && file[6] === 0x79 && file[7] === 0x70; // "ftyp"
+    : mediaType === 'audio/wav'
+      ? file.length >= 12 && ascii4(file, 0, 'RIFF') && ascii4(file, 8, 'WAVE')
+      : file.length >= 8 && ascii4(file, 4, 'ftyp');
   if (!ok) throw dataError('DATA_OUTPUT_MEDIA_TYPE_MISMATCH', `the file does not start like ${mediaType}`);
 }
 
@@ -5668,6 +5847,8 @@ export const DEFAULT_TASK_DATA_EXPIRY_BLOCKS = 10;
 
 /** nexus's default max range (task_data.max_range_bytes); a larger single read is refused. */
 export const DEFAULT_MAX_RANGE_BYTES = 8 << 20;
+/** fetchGeneratedFile: the largest file accepted when no receipt pins the size (1 GiB). */
+export const DEFAULT_MAX_GENERATED_FILE_BYTES = 1 << 30;
 
 /** waitForOutputTrustAnchors chain poll interval: about one block. */
 export const DEFAULT_TRUST_ANCHOR_POLL_MS = 1000;
@@ -5715,6 +5896,14 @@ export const DEFAULT_ORDER_REPLACEMENT_RETRY_MS = 1000;
 
 /** Most re-sends of a retried order to one Builder answering NEXUS_INGRESS_ORDER_REPLACEMENT_UNSUPPORTED. */
 export const ORDER_REPLACEMENT_RETRY_ATTEMPTS = 3;
+
+/** Re-sends of an OpenTask envelope a Builder found expired (NEXUS_DATA_EXPIRED: request height). */
+export const OPEN_TASK_EXPIRY_RETRY_ATTEMPTS = 1;
+
+/** A Builder refused an OpenTask envelope whose expiry height is already behind its head. */
+function isExpiredRequestHeight(err: unknown): boolean {
+  return err instanceof TrueOpenError && err.code === 'SDK_AUTH_EXPIRED' && /NEXUS_DATA_EXPIRED: request height/.test(err.message);
+}
 
 const RETRY_SUFFIX = /^(.*)#retry([1-9][0-9]*)$/s;
 

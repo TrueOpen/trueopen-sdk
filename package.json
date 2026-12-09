@@ -16,10 +16,17 @@
       "types": "./dist/node.d.ts",
       "import": "./dist/node.js",
       "require": "./dist/node.cjs"
-    }
+    },
+    "./package.json": "./package.json",
+    "./circuits/shield/build/*": "./circuits/shield/build/*"
   },
   "files": [
-    "dist"
+    "dist",
+    "circuits/shield/package.json",
+    "circuits/shield/build/shield_joinsplit_v2_js/shield_joinsplit_v2.wasm",
+    "circuits/shield/build/shield_joinsplit_v2_final.zkey",
+    "circuits/shield/build/shield_joinsplit_v2.vk.bin",
+    "circuits/shield/build/shield_joinsplit_v2_vk.json"
   ],
   "bin": {
     "trueopen": "./dist/cli.cjs"

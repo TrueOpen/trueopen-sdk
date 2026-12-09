@@ -62,6 +62,28 @@
   resumed without `config.hub`).
 - **Changed:** `HubReader` and `RestChainReader` default `fetch` to the platform `fetch`
   (`platformFetch()`, exported); a platform without one is `SDK_LOCAL_FETCH_UNAVAILABLE`.
+### Added: speech generation orders (wire `docs/ANCHOR_SPEECH_GENERATION_V1.md`)
+
+- **Added:** `TASK_TYPE.SPEECH_GENERATION` (8) and the reserved `TASK_TYPE.AUDIO_GENERATION` (9).
+- **Added:** `client.speechRegistration` and `client.prepareSpeechOrder` (phonemes, voice, optional
+  seed; W is that of the smallest open input length tier that fits, in Unicode code points), with
+  `speechOrderParts`, `parseSpeechOrderInput`, `speechOrderInputJson`, `speechRequestFor`,
+  `assembleSpeechRequest`, `speechRequestJson`, `speechModelForRegistration`,
+  `speechSpecForPhonemes`, `speechUnits`, the canonical WAV check (`speechWavSampleFrames`,
+  `speechWavHeader`) and the `AUD1` file leaf check (`speechFileLeafHash`, `speechLeafCount`,
+  `checkSpeechDeliveredFile`, `verifySpeechDeliveredFile`), and
+  `ManifestSource.fetchSpeechRegistry`. See reference §8.11.
+- **Changed:** `client.fetchGeneratedFile` accepts task type `SPEECH_GENERATION` and media type
+  `audio/wav` (the file must start with a RIFF/WAVE header). No input token count is signed for a
+  speech order.
+- **Changed:** `imgvidRegistryFromJson` no longer refuses a registry that holds a `kind: "speech"`
+  entry: it leaves that entry out of its image/video models.
+- **Changed:** `checkSpeechDeliveredFile` / `verifySpeechDeliveredFile` take the order's tier (`maxUnits`);
+  with a Qwen3-TTS text-form model the delivered WAV must hold whole model frames (`samples_per_frame`) and
+  at most the tier's `max_frames`, as the Task Builder requires (wire §5 item 2). `SpeechModel.samplesPerFrame`
+  and `SpeechSpec.maxFrames` are read from the registry; `speechFramesWithinCap` is exported.
+- wire is pinned to the candidate commit `00c4051` (wire#73 head; was `12ca85c`, docs and vectors only in between) of the speech generation contract (not yet on
+  wire `main`); re-pin to the merge commit before this is merged.
 
 ### Added: shielded pool client (wire #72)
 

@@ -28,3 +28,83 @@ export { parseImgvidOrderInput, imgvidOrderInputJson } from './order-input';
 export type { ImgvidOrderInput, ImgvidOrderInputRejection } from './order-input';
 export { imgvidOrderParts, imgvidTaskTypeOf } from './order';
 export type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './order';
+export {
+  IMGVID_REF_INPUT_FORM,
+  imgvidOrderInputFormFromJson,
+  imgvidBase64,
+  imgvidBase64Decode,
+  checkImgvidReferencePng,
+} from './reference';
+export type { ImgvidOrderInputForm } from './reference';
+export { imgvidRefOrderInputJson } from './order-input';
+export {
+  IMGVID_LORA_FORM,
+  IMGVID_LORA_FILE_FORMAT,
+  imgvidLoraFormFromJson,
+  imgvidLorasWellTyped,
+  imgvidLoraRejection,
+  imgvidLorasJson,
+  imgvidLoraSha256,
+  uploadImgvidLora,
+} from './lora';
+export type { ImgvidLoraForm, ImgvidLora, ImgvidLoraRejection, ImgvidLoraStoreMeta, ImgvidUploadedLora } from './lora';
+export {
+  SPEECH_TASK_TYPE,
+  speechUnits,
+  speechModelFromEntry,
+  speechModelForRegistration,
+  parseSpeechOrderInput,
+  speechOrderInputJson,
+  speechInputRefusal,
+  speechSpecForPhonemes,
+  speechRequestFor,
+  assembleSpeechRequest,
+  speechRequestJson,
+  speechOrderParts,
+  speechWavHeader,
+  speechWavSampleFrames,
+  speechFileLeafHash,
+  speechLeafCount,
+  checkSpeechDeliveredFile,
+  speechFramesWithinCap,
+  verifySpeechDeliveredFile,
+} from './speech';
+export type {
+  SpeechSpec,
+  SpeechModel,
+  SpeechRegisteredModel,
+  SpeechOrderInput,
+  SpeechOrderInputRejection,
+  SpeechRequestRefusal,
+  SpeechRequest,
+  SpeechOrderParts,
+  SpeechRegistration,
+  SpeechInputForm,
+  SpeechVoiceProfileLimits,
+} from './speech';
+export {
+  isSpeechTextForm,
+  base64Encode,
+  base64DecodeCanonical,
+  bf16Bits,
+  encodeVoicePrompt,
+  decodeVoicePrompt,
+  speechTextUnits,
+  parseSpeechTextOrderInput,
+  speechTextOrderInputJson,
+  speechVoicePromptRefusal,
+  speechTextInputRefusal,
+  speechSpecForText,
+  speechTextRequestFor,
+  speechTextRequestJson,
+  speechTextOrderParts,
+} from './speech-qwen';
+export type {
+  SpeechTextForm,
+  SpeechVoicePrompt,
+  SpeechTextOrderInput,
+  SpeechTextInputRejection,
+  SpeechTextRequestRefusal,
+  SpeechTextRequest,
+  SpeechTextOrderParts,
+} from './speech-qwen';

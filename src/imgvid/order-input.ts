@@ -1,5 +1,9 @@
 import { TrueOpenError } from '../errors/errors';
 import { isWellFormedUtf16 } from './request';
+import { checkImgvidReferencePng, imgvidBase64 } from './reference';
+import type { ImgvidOrderInputForm } from './reference';
+import { imgvidLoraRejection, imgvidLorasJson, imgvidLorasWellTyped } from './lora';
+import type { ImgvidLora, ImgvidLoraRejection } from './lora';
 
 /**
  * The order input of an image/video task (TrueOpen/wire#69, docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md
@@ -20,8 +24,15 @@ export interface ImgvidOrderInput {
   readonly negativePrompt: string;
   /** In [0, 2^63). */
   readonly seed: bigint;
-  /** guidance x 1000, an integer in (1000, 20000]. */
+  /** guidance x 1000, an integer in (1000, 20000] (in the entry's order_input range for a reference model). */
   readonly guidanceMilli: number;
+  /** PNG files of the reference images, for an entry with an order_input block (wire ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1). */
+  readonly referenceImages?: readonly Uint8Array[];
+  /**
+   * The LoRAs, in application order (never sorted), for an entry whose order_input has a lora
+   * block (wire ANCHOR_DIFFUSION_LORA_V1); absent means none.
+   */
+  readonly loras?: readonly ImgvidLora[];
 }
 
 /** The input rules, in the order a reader applies them. */
@@ -36,38 +47,51 @@ export type ImgvidOrderInputRejection =
   | 'prompt_empty'
   | 'seed_format'
   | 'seed_range'
-  | 'guidance_range';
+  | 'guidance_range'
+  | 'negative_prompt_not_empty'
+  | 'reference_encoding'
+  | 'reference_png'
+  | ImgvidLoraRejection;
 
 const SEED_LIMIT = 1n << 63n;
 const KEYS = ['prompt', 'negative_prompt', 'seed', 'guidance_milli'] as const;
 
-class NotJson extends Error {}
+/**
+ * Objects and arrays nest at most this deep; deeper is not_json (the Task Builder's limit, nexus
+ * internal/diffusion/input.go maxJSONDepth, and the checker's MAX_JSON_DEPTH).
+ */
+export const MAX_JSON_DEPTH = 64;
+
+/** Thrown by JsonParser for bytes that are not one RFC 8259 value. */
+export class NotJson extends Error {}
 
 const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
 
 /** A JSON string with escapes decoded; `wellFormed` is false when an escape is an unpaired surrogate. */
-interface JStr {
+export interface JStr {
   readonly kind: 'string';
   readonly text: string;
   readonly wellFormed: boolean;
 }
 /** A JSON number, kept as its source text. */
-interface JNum {
+export interface JNum {
   readonly kind: 'number';
   readonly text: string;
 }
-interface JObj {
+export interface JObj {
   readonly kind: 'object';
   readonly members: readonly (readonly [string, JValue])[];
 }
-type JValue = JStr | JNum | JObj | { readonly kind: 'other' };
+/** `items` holds an array's elements; true, false and null carry none. */
+export type JValue = JStr | JNum | JObj | { readonly kind: 'other'; readonly items?: readonly JValue[] };
 
 /**
  * RFC 8259 over a decoded string: whitespace is space, tab, LF and CR only (so a byte order mark is
  * not), member names keep their order and duplicates, numbers keep their text.
  */
-class Parser {
+export class JsonParser {
   pos = 0;
+  private depth = 0;
   constructor(private readonly s: string) {}
 
   space(): void {
@@ -76,6 +100,20 @@ class Parser {
 
   value(): JValue {
     this.space();
+    const c = this.s[this.pos];
+    if (c !== '{' && c !== '[') return this.scalarOrContainer();
+    // Objects and arrays nest at most MAX_JSON_DEPTH deep (deeper is not JSON to a reader); this also
+    // keeps a hostile input from exhausting the stack of this recursive parser.
+    if (this.depth >= MAX_JSON_DEPTH) throw new NotJson();
+    this.depth++;
+    try {
+      return this.scalarOrContainer();
+    } finally {
+      this.depth--;
+    }
+  }
+
+  private scalarOrContainer(): JValue {
     const c = this.s[this.pos];
     if (c === '{') {
       this.pos++;
@@ -106,13 +144,14 @@ class Parser {
       this.space();
       if (this.s[this.pos] === ']') {
         this.pos++;
-        return { kind: 'other' };
+        return { kind: 'other', items: [] };
       }
+      const items: JValue[] = [];
       for (;;) {
-        this.value();
+        items.push(this.value());
         this.space();
         const d = this.s[this.pos++];
-        if (d === ']') return { kind: 'other' };
+        if (d === ']') return { kind: 'other', items };
         if (d !== ',') throw new NotJson();
       }
     }
@@ -201,7 +240,7 @@ export function parseImgvidOrderInput(bytes: Uint8Array):
   } catch {
     return no('invalid_utf8');
   }
-  const p = new Parser(text);
+  const p = new JsonParser(text);
   let v: JValue;
   try {
     v = p.value();
@@ -251,10 +290,61 @@ function inputRejection(i: ImgvidOrderInput): ImgvidOrderInputRejection | undefi
  * name) for an input a reader would refuse. Draw the seed once, before signing (randomImgvidSeed),
  * and keep these bytes: input_hash is their SHA-256.
  */
-export function imgvidOrderInputJson(input: ImgvidOrderInput): string {
+export function imgvidOrderInputJson(input: ImgvidOrderInput, form?: ImgvidOrderInputForm): string {
+  if (form !== undefined) return imgvidRefOrderInputJson(input, form);
+  if (input.referenceImages !== undefined && input.referenceImages.length > 0) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', 'image/video order input: this model takes no reference images',
+      { details: { reason: 'unknown_key' } });
+  }
+  if (input.loras !== undefined && input.loras.length > 0) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', 'image/video order input: this model takes no LoRA',
+      { details: { reason: 'unknown_key' } });
+  }
   const reason = inputRejection(input);
   if (reason !== undefined) {
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', `image/video order input: ${reason}`, { details: { reason } });
   }
   return `{"guidance_milli":${input.guidanceMilli},"negative_prompt":${JSON.stringify(input.negativePrompt)},"prompt":${JSON.stringify(input.prompt)},"seed":"${input.seed}"}`;
+}
+
+/**
+ * The five-member input of an entry with an order_input block (wire ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1
+ * section 2): compact JSON, members in sorted order, references as standard base64. Throws
+ * SDK_LOCAL_IMGVID_INPUT_INVALID (`details.reason`) for an input a reader would refuse, including
+ * every PNG rule the dispatch Builder applies (the image data is inflated and its rows checked), and
+ * any reference with a chunk other than IHDR, IDAT and IEND (checkImgvidReferencePng).
+ *
+ * With a lora block in the form (wire ANCHOR_DIFFUSION_LORA_V1 section 2) the input has a sixth
+ * member, `loras`, written in the caller's order (application order) with each element's members
+ * sorted; its rules come after the reference images: hash format, strength range, duplicate file,
+ * count. Without the block a non-empty `loras` is refused (`unknown_key`).
+ */
+export function imgvidRefOrderInputJson(input: ImgvidOrderInput, form: ImgvidOrderInputForm): string {
+  const fail = (reason: ImgvidOrderInputRejection, detail = ''): never => {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', `image/video order input: ${reason}${detail ? `: ${detail}` : ''}`,
+      { details: { reason } });
+  };
+  const refs = input.referenceImages ?? [];
+  const lb = form.lora;
+  const loras: unknown = input.loras === undefined ? [] : input.loras;
+  if (lb === undefined && Array.isArray(loras) && loras.length > 0) fail('unknown_key', 'this model takes no LoRA');
+  if (typeof input.prompt !== 'string' || typeof input.negativePrompt !== 'string' || typeof input.seed !== 'bigint' ||
+      !Number.isSafeInteger(input.guidanceMilli) || !Array.isArray(refs) || refs.some((r) => !(r instanceof Uint8Array)) ||
+      !imgvidLorasWellTyped(loras)) fail('wrong_type');
+  if (!isWellFormedUtf16(input.prompt) || !isWellFormedUtf16(input.negativePrompt)) fail('invalid_utf8');
+  if (input.prompt === '') fail('prompt_empty');
+  if (input.seed < 0n || input.seed >= SEED_LIMIT) fail('seed_range');
+  if (input.guidanceMilli < form.guidanceMilliMin || input.guidanceMilli > form.guidanceMilliMax) fail('guidance_range');
+  if (form.negativePrompt === 'empty' && input.negativePrompt !== '') fail('negative_prompt_not_empty');
+  refs.forEach((png, i) => {
+    const why = checkImgvidReferencePng(png, form);
+    if (why !== undefined) fail('reference_png', `reference_images[${i}]: ${why}`);
+  });
+  if (lb !== undefined) {
+    const why = imgvidLoraRejection(loras as readonly ImgvidLora[], lb);
+    if (why !== undefined) fail(why);
+  }
+  const b64 = refs.map((r) => `"${imgvidBase64(r)}"`).join(',');
+  const lorasMember = lb !== undefined ? `"loras":${imgvidLorasJson(loras as readonly ImgvidLora[])},` : '';
+  return `{"guidance_milli":${input.guidanceMilli},${lorasMember}"negative_prompt":${JSON.stringify(input.negativePrompt)},"prompt":${JSON.stringify(input.prompt)},"reference_images":[${b64}],"seed":"${input.seed}"}`;
 }

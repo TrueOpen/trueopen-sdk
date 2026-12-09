@@ -32,3 +32,6 @@ export function createNodeManifestSource(opts: NodeManifestSourceOptions): Manif
 
 export { shieldRelayTransport, shieldRelayTransportOptions } from './shield/relay-transport';
 export type { ShieldRelayTransportPolicy } from './shield/relay-transport';
+
+export { fetchImgvidLoraMeta, putImgvidLora } from './imgvid/lora-store';
+export type { ImgvidLoraStoreTarget } from './imgvid/lora-store';

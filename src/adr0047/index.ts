@@ -62,6 +62,7 @@ export {
   buildCasParticipantAuthHeaders,
   verifyCasParticipantAuth,
   buildMultimodalCasOrderInput,
+  authorizeOnChainCasParticipant,
 } from './multimodal-cas';
 export type {
   ADR0047TrackId,
@@ -80,4 +81,5 @@ export type {
   CasParticipantAuthInput,
   SignedCasParticipantAuthHeaders,
   MultimodalCasOrderInput,
+  AuthorizeOnChainCasParticipantParams,
 } from './multimodal-cas';

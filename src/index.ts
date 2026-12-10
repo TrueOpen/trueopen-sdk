@@ -604,6 +604,7 @@ export type {
   ManifestSourceKind,
   IvcRegistryFetchResult,
   SpeechRegistryFetchResult,
+  TranscribeRegistryFetchResult,
 } from './manifest/manifest-source';
 export {
   verifyManifestBytes,
@@ -618,15 +619,21 @@ export {
   MAX_MANIFEST_BYTES,
   toolCallIdFormatOf,
   parseDiffusionModelManifestV1,
+  parseDiffusionManifest,
   diffusionModelManifestHash,
   isDiffusionManifest,
+  isDiffusionLikeRuntimeClass,
   DOMAIN_DIFFUSION_MODEL_MANIFEST_V1,
   RUNTIME_CLASS_TEXT,
   RUNTIME_CLASS_DIFFUSION,
+  RUNTIME_CLASS_IVC4,
+  RUNTIME_CLASS_SPEECH_TRANSCRIBE,
+  WHOLE_FILE_VERIFIABLE_RUNTIME_CLASSES,
 } from './manifest/model-manifest';
 export type {
   ModelManifestV4,
   DiffusionModelManifestV1,
+  WholeFileVerifiableRuntimeClass,
   IvcRegistryRefV1,
   ProfileManifestState,
   ProjectionChainInputs,

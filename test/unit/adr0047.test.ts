@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { describe, expect, it } from 'vitest';
+import { sha256 } from '../../src/codec/hash';
 import {
   ADR0047_QUANT_SPHERE,
   ADR0047_TRACK,
@@ -8,6 +10,10 @@ import {
   DOMAIN_CAS_PARTICIPANT_AUTH_V1,
   DOMAIN_MST_2D_V1,
   IVC_ENV_CLASS_MATCH,
+  ManifestSource,
+  RUNTIME_CLASS_DIFFUSION,
+  RUNTIME_CLASS_IVC4,
+  RUNTIME_CLASS_SPEECH_TRANSCRIBE,
   SUBLEASE_DRAINING_BLOCKS,
   SUBLEASE_ROLLING_EPOCH_SPAN,
   SUBLEASE_ROLLING_WINDOW_SECONDS,
@@ -17,8 +23,11 @@ import {
   TVP1_ALG_AES_256_GCM,
   TVP1_ALG_CHACHA20_POLY1305,
   TVP1_ENVELOPE_MAGIC,
+  TrueOpenClient,
   TrueOpenError,
+  WHOLE_FILE_VERIFIABLE_RUNTIME_CLASSES,
   assertVoucherMSTConservation,
+  authorizeOnChainCasParticipant,
   buildCasParticipantAuthHeaders,
   buildCasParticipantAuthHeadersSync,
   buildMST2D,
@@ -28,17 +37,33 @@ import {
   buildRolling120sSubLeaseCert,
   buildSpeechTranscribeCasOrderInput,
   buildSubLeaseCert,
+  canonicalJsonBytes,
   canonicalTVP1AAD,
   casParticipantAuthDigest,
+  chainProjectionHash,
+  checkImgvidRequest,
+  diffusionModelManifestHash,
   encodeVoicePrompt,
+  hash32Text,
   hashSpeechVoicePromptForCas,
+  imgvidModelId,
+  imgvidOrderInputJson,
+  imgvidRegistryFromJson,
   isADR0047QuantSphere,
   isADR0047TrackId,
+  isDiffusionLikeRuntimeClass,
+  isDiffusionManifest,
   openTVP1Envelope,
+  parseDiffusionManifest,
+  parseDiffusionModelManifestV1,
+  parseImgvidOrderInput,
   parseMediaCasUri,
   parseQwenCloneCasOrderInput,
   parseSpeechTranscribeCasOrderInput,
+  parseStrictJson,
+  projectionFromManifest,
   proveMST2D,
+  registrationDigest,
   sealTVP1Envelope,
   secp256k1PublicKey,
   selectMST2DByWorkOffset,
@@ -48,9 +73,11 @@ import {
   verifyCasParticipantAuth,
   verifyMST2DProof,
   verifyMST2DWorkSelectionProof,
+  verifyManifestBytes,
   verifySecp256k1DigestCompact64,
   verifySubLeaseCert,
 } from '../../src/index';
+import type { ProfileManifestState } from '../../src/index';
 
 function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -607,5 +634,463 @@ describe('ADR-0047 v4.0 SubLeaseCert, MST2D & Multimodal CAS (Go wire/dispatch p
         }),
       ).toThrow(/authentication failed/);
     }
+  });
+
+  it('supports ivc4 distilled video top-level guidance_milli_min = 1000 (guidance_scale = 1.0) while preserving legacy ivc1/2/3 (1000, 20000]', async () => {
+    const envClassId = 'ab'.repeat(32);
+    const fastwanEntry = {
+      repo: 'Wan-AI/Wan2.2-FastWan-Diffusers',
+      revision: '20261210a0b1c2d3e4f50123456789abcdef0124',
+      pipeline: 'WanPipeline',
+      denoiser: 'transformer',
+      dtype: 'bf16',
+      cfg_rule: 'none',
+      calls_per_step: 1,
+      leaf_dtype: 'bf16',
+      kind: 'video',
+      profile: 'ivc4',
+      b_lat: 2,
+      w_warmup: 2,
+      min_psnr_db: 36,
+      fps: 24,
+      crf: 18,
+      guidance_milli_min: 1000,
+      guidance_milli_max: 20000,
+      specs: [
+        { width: 832, height: 480, frames: 121, steps: 4, batch_cap: 1, work_units: 2200 },
+        { width: 1280, height: 720, frames: 121, steps: 4, batch_cap: 1, work_units: 5800 },
+      ],
+    };
+    const legacyEntry = {
+      kind: 'video',
+      calls_per_step: 2,
+      specs: [{ width: 832, height: 480, frames: 81, steps: 20, batch_cap: 1, work_units: 5000 }],
+    };
+    const fastwanModelId = imgvidModelId(envClassId, fastwanEntry);
+    const legacyModelId = imgvidModelId(envClassId, legacyEntry);
+
+    const registryRaw = {
+      format: 'ivc-registry-1',
+      env_class_id: envClassId,
+      model_ids: {
+        'wan2.2-fastwan': fastwanModelId,
+        'legacy-wan': legacyModelId,
+      },
+      models: {
+        'wan2.2-fastwan': fastwanEntry,
+        'legacy-wan': legacyEntry,
+      },
+    };
+
+    const reg = imgvidRegistryFromJson(registryRaw);
+    const fastwan = reg.models['wan2.2-fastwan']!;
+    expect(fastwan.profile).toBe('ivc4');
+    expect(fastwan.cfgRule).toBe('none');
+    expect(fastwan.guidanceMilliMin).toBe(1000);
+    expect(fastwan.guidanceMilliMax).toBe(20000);
+    expect(fastwan.orderInput).toBeUndefined();
+
+    // Legacy ivc1/2/3 entry keeps undefined top-level guidance bounds and rejects guidance = 1.0
+    const legacy = reg.models['legacy-wan']!;
+    expect(legacy.guidanceMilliMin).toBeUndefined();
+    expect(
+      checkImgvidRequest(reg, {
+        requestId: 'req-legacy',
+        model: 'legacy-wan',
+        prompt: 'ocean waves',
+        negativePrompt: '',
+        seed: 7n,
+        steps: 20,
+        width: 832,
+        height: 480,
+        frames: 81,
+        guidance: 1.0,
+      }),
+    ).toEqual(['guidance must be in (1, 20]: at <= 1 the pipeline drops CFG and the call layout changes']);
+
+    // ivc4 accepts guidance = 1.0 and rejects < 1.0 or > 20.0
+    expect(
+      checkImgvidRequest(reg, {
+        requestId: 'req-ivc4',
+        model: 'wan2.2-fastwan',
+        prompt: 'cyberpunk neon street',
+        negativePrompt: '',
+        seed: 42n,
+        steps: 4,
+        width: 832,
+        height: 480,
+        frames: 121,
+        guidance: 1.0,
+      }),
+    ).toEqual([]);
+    expect(
+      checkImgvidRequest(reg, {
+        requestId: 'req-ivc4-low',
+        model: 'wan2.2-fastwan',
+        prompt: 'cyberpunk neon street',
+        negativePrompt: '',
+        seed: 42n,
+        steps: 4,
+        width: 832,
+        height: 480,
+        frames: 121,
+        guidance: 0.9,
+      }),
+    ).toEqual(['guidance must be in [1, 20]']);
+
+    // imgvidOrderInputJson & parseImgvidOrderInput preserve 1001..20000 without 2nd arg, and accept 1000 with ivc4 model or bounds
+    const input1000 = { prompt: 'cyberpunk neon street', negativePrompt: '', seed: 42n, guidanceMilli: 1000 };
+    expect(() => imgvidOrderInputJson(input1000)).toThrow(expect.objectContaining({ code: 'SDK_LOCAL_IMGVID_INPUT_INVALID' }));
+    const json4Key = imgvidOrderInputJson(input1000, fastwan);
+    expect(json4Key).toBe('{"guidance_milli":1000,"negative_prompt":"","prompt":"cyberpunk neon street","seed":"42"}');
+    expect(imgvidOrderInputJson(input1000, { guidanceMilliMin: 1000 })).toBe(json4Key);
+
+    const encoded4Key = new TextEncoder().encode(json4Key);
+    expect(parseImgvidOrderInput(encoded4Key)).toEqual({ ok: false, reason: 'guidance_range' });
+    expect(parseImgvidOrderInput(encoded4Key, fastwan)).toEqual({ ok: true, input: input1000 });
+    expect(parseImgvidOrderInput(encoded4Key, { guidanceMilliMin: 1000, guidanceMilliMax: 20000 })).toEqual({
+      ok: true,
+      input: input1000,
+    });
+
+    // End-to-end prepareImgvidOrder on runtime_class = "ivc4" profile (both explicit guidanceMilli: 1000 and omitted default)
+    const P = JSON.parse(readFileSync('third_party/wire/testdata/v1/hub/model_profile_diffusion_v1.json', 'utf8'));
+    const registryBytes = new TextEncoder().encode(JSON.stringify(registryRaw));
+    const registrySha = hash32Text(sha256(registryBytes));
+    const ivc4ManifestObj = JSON.parse(JSON.stringify(P.manifest));
+    ivc4ManifestObj.runtime_requirements.runtime_class = 'ivc4';
+    ivc4ManifestObj.profile_spec.task_types = ['VIDEO_GENERATION'];
+    ivc4ManifestObj.ivc_registry = {
+      registry_uri: 'https://registry.example/ivc4-registry.json',
+      registry_sha256: registrySha,
+      entry: 'wan2.2-fastwan',
+      model_id: `0x${fastwanModelId}`,
+      env_class_id: envClassId,
+    };
+    ivc4ManifestObj.verification_profile.evidence_schema.required_infer_evidence[0].registration_hash = `0x${fastwanModelId}`;
+    const ivc4ManifestBytes = canonicalJsonBytes(parseStrictJson(new TextEncoder().encode(JSON.stringify(ivc4ManifestObj))));
+    const ivc4ManifestHash = hash32Text(diffusionModelManifestHash(ivc4ManifestBytes));
+
+    const ivc4State: ProfileManifestState = {
+      modelId: P.projection.model_id,
+      profileVersion: 1n,
+      manifestHash: ivc4ManifestHash,
+      manifestUri: 'https://registry.example/ivc4-manifest.json',
+      previousProfileVersion: 0n,
+      tokenizerHash: P.projection.tokenizer_hash,
+      schemaHash: P.projection.schema_hash,
+      runtimeClass: 'ivc4',
+      requiredTopK: 0n,
+      taskTypes: ['VIDEO_GENERATION'],
+      generationType: P.projection.generation_type,
+      resourceTier: BigInt(P.projection.resource_tier),
+      minStake: BigInt(P.projection.min_stake.amount),
+      challengeOpenWindowBlocks: BigInt(P.projection.challenge_open_window_blocks),
+      pricing: {
+        initialOutputPrice: BigInt(P.projection.pricing_profile.initial_output_price),
+        minOrderValue: BigInt(P.projection.pricing_profile.min_order_value),
+        verifyRatioBps: BigInt(P.projection.pricing_profile.verify_ratio_bps),
+      },
+      registrationDigest: '',
+      proposerAddress: P.proposer_address,
+      registrationHash: `0x${fastwanModelId}`,
+    };
+    const manifestSource = new ManifestSource({
+      reader: { getProfileManifestState: async () => ivc4State },
+      fetcher: async (url) => {
+        if (url === ivc4State.manifestUri) return ivc4ManifestBytes;
+        if (url === 'https://registry.example/ivc4-registry.json') return registryBytes;
+        throw new Error(`unexpected url ${url}`);
+      },
+    });
+    const client = new TrueOpenClient({
+      chainId: 'trueopen-devnet-1',
+      userAddress: 'trueopen1jah6xx0ve056wgl3cxlxhe393ywwwyuamfl037',
+      wallet: { signTypedData: async () => new Uint8Array(65) },
+      chain: {} as never,
+      ingressTransport: {} as never,
+      manifestSource,
+    });
+
+    const explicit1000 = await client.prepareImgvidOrder({
+      modelId: ivc4State.modelId,
+      profileVersion: 1n,
+      workUnits: 2200,
+      prompt: 'cyberpunk neon street',
+      seed: 99n,
+      guidanceMilli: 1000,
+    });
+    expect(explicit1000.taskType).toBe(TASK_TYPE.VIDEO_GENERATION);
+    expect(explicit1000.input.guidanceMilli).toBe(1000);
+    expect(new TextDecoder().decode(explicit1000.payload)).toBe(
+      '{"guidance_milli":1000,"negative_prompt":"","prompt":"cyberpunk neon street","seed":"99"}',
+    );
+
+    const defaulted1000 = await client.prepareImgvidOrder({
+      modelId: ivc4State.modelId,
+      profileVersion: 1n,
+      workUnits: 2200,
+      prompt: 'cyberpunk neon street',
+      seed: 99n,
+    });
+    expect(defaulted1000.input.guidanceMilli).toBe(1000);
+    expect(new TextDecoder().decode(defaulted1000.payload)).toBe(
+      '{"guidance_milli":1000,"negative_prompt":"","prompt":"cyberpunk neon street","seed":"99"}',
+    );
+  });
+
+  it('recognizes WHOLE_FILE_VERIFIABLE_RUNTIME_CLASSES (DIFFUSION_STEP_SAMPLE_V1, ivc4, SPEECH_TRANSCRIBE_V1) in manifest verification & ASR registry', async () => {
+    expect(WHOLE_FILE_VERIFIABLE_RUNTIME_CLASSES).toEqual([
+      RUNTIME_CLASS_DIFFUSION,
+      RUNTIME_CLASS_IVC4,
+      RUNTIME_CLASS_SPEECH_TRANSCRIBE,
+    ]);
+    expect(isDiffusionLikeRuntimeClass('DIFFUSION_STEP_SAMPLE_V1')).toBe(true);
+    expect(isDiffusionLikeRuntimeClass('ivc4')).toBe(true);
+    expect(isDiffusionLikeRuntimeClass('SPEECH_TRANSCRIBE_V1')).toBe(true);
+    expect(isDiffusionLikeRuntimeClass('CAUSAL_LM_PREFILL_LOGPROBS_V1')).toBe(false);
+    expect(isDiffusionLikeRuntimeClass(undefined)).toBe(false);
+
+    const P = JSON.parse(readFileSync('third_party/wire/testdata/v1/hub/model_profile_diffusion_v1.json', 'utf8'));
+    const envClassId = 'cd'.repeat(32);
+    const whisperEntry = {
+      repo: 'openai/whisper-large-v3-turbo',
+      revision: '41f01f3fe87f28c78e2fbf8b568835947dd65ed9',
+      kind: 'speech',
+      line: 'ASR-1',
+      engine: 'transcribe',
+      dtype: 'fp16',
+      delivery: 'json-transcript-v1',
+      speech: { input: 'speech-transcribe-v1', sample_rate: 16000, channels: 1, chunk_samples: 480000 },
+      transcribe: { languages: ['en', 'zh'], tasks: ['transcribe', 'translate'], n_mels: 128, chunk_seconds: 30, temperature_milli: 0 },
+      specs: [
+        { max_chunks: 1, batch_cap: 1, work_units: 120 },
+        { max_chunks: 2, batch_cap: 1, work_units: 230 },
+      ],
+    };
+    const whisperModelId = imgvidModelId(envClassId, whisperEntry);
+    const asrRegistryBytes = new TextEncoder().encode(
+      JSON.stringify({
+        format: 'ivc-registry-1',
+        env_class_id: envClassId,
+        model_ids: { 'whisper-large-v3-turbo': whisperModelId },
+        models: { 'whisper-large-v3-turbo': whisperEntry },
+      }),
+    );
+    const asrRegistrySha = hash32Text(sha256(asrRegistryBytes));
+
+    for (const rc of ['ivc4', 'SPEECH_TRANSCRIBE_V1'] as const) {
+      const doc = JSON.parse(JSON.stringify(P.manifest));
+      doc.runtime_requirements.runtime_class = rc;
+      doc.profile_spec.task_types = rc === 'ivc4' ? ['VIDEO_GENERATION'] : ['SPEECH_TRANSCRIPTION'];
+      doc.ivc_registry = {
+        registry_uri: 'https://registry.example/asr.json',
+        registry_sha256: asrRegistrySha,
+        entry: 'whisper-large-v3-turbo',
+        model_id: `0x${whisperModelId}`,
+        env_class_id: envClassId,
+      };
+      doc.verification_profile.evidence_schema.required_infer_evidence[0].registration_hash = `0x${whisperModelId}`;
+      const bytes = canonicalJsonBytes(parseStrictJson(new TextEncoder().encode(JSON.stringify(doc))));
+      const mHash = hash32Text(diffusionModelManifestHash(bytes));
+      const parsed = parseDiffusionModelManifestV1(bytes);
+      expect(parseDiffusionManifest(bytes)).toEqual(parsed);
+      expect(isDiffusionManifest(parsed)).toBe(true);
+
+      const regFee = { amount: BigInt(P.projection.registration_fee.amount), denom: P.projection.registration_fee.denom };
+      const proj = projectionFromManifest(parsed, {
+        manifestHash: mHash,
+        manifestUri: 'https://registry.example/manifest.json',
+        registrationFee: regFee,
+      });
+      const regDigest = hash32Text(
+        registrationDigest({
+          chainId: P.chain_id,
+          chainProjectionHash: chainProjectionHash(proj),
+          manifestHash: mHash,
+          profileVersion: 1n,
+          proposerAddress: P.proposer_address,
+        }),
+      );
+      const verified = verifyManifestBytes(
+        bytes,
+        {
+          modelId: P.projection.model_id,
+          profileVersion: 1n,
+          manifestHash: mHash,
+          manifestUri: 'https://registry.example/manifest.json',
+          previousProfileVersion: 0n,
+          tokenizerHash: P.projection.tokenizer_hash,
+          schemaHash: P.projection.schema_hash,
+          runtimeClass: rc,
+          requiredTopK: 0n,
+          taskTypes: doc.profile_spec.task_types,
+          generationType: P.projection.generation_type,
+          resourceTier: BigInt(P.projection.resource_tier),
+          minStake: BigInt(P.projection.min_stake.amount),
+          challengeOpenWindowBlocks: BigInt(P.projection.challenge_open_window_blocks),
+          pricing: {
+            initialOutputPrice: BigInt(P.projection.pricing_profile.initial_output_price),
+            minOrderValue: BigInt(P.projection.pricing_profile.min_order_value),
+            verifyRatioBps: BigInt(P.projection.pricing_profile.verify_ratio_bps),
+          },
+          registrationDigest: regDigest,
+          proposerAddress: P.proposer_address,
+          registrationHash: `0x${whisperModelId}`,
+        },
+        { chainId: P.chain_id, registrationFee: regFee },
+      );
+      expect(verified.projectionFullyBound).toBe(true);
+      expect(isDiffusionManifest(verified.manifest)).toBe(true);
+
+      // Mismatched on-chain runtimeClass vs manifest runtime_class is strictly rejected
+      expect(() =>
+        verifyManifestBytes(bytes, {
+          modelId: P.projection.model_id,
+          profileVersion: 1n,
+          manifestHash: mHash,
+          manifestUri: 'https://registry.example/manifest.json',
+          previousProfileVersion: 0n,
+          tokenizerHash: P.projection.tokenizer_hash,
+          schemaHash: P.projection.schema_hash,
+          runtimeClass: 'DIFFUSION_STEP_SAMPLE_V1',
+          requiredTopK: 0n,
+          taskTypes: doc.profile_spec.task_types,
+          generationType: P.projection.generation_type,
+          resourceTier: BigInt(P.projection.resource_tier),
+          minStake: BigInt(P.projection.min_stake.amount),
+          challengeOpenWindowBlocks: BigInt(P.projection.challenge_open_window_blocks),
+          pricing: {
+            initialOutputPrice: BigInt(P.projection.pricing_profile.initial_output_price),
+            minOrderValue: BigInt(P.projection.pricing_profile.min_order_value),
+            verifyRatioBps: BigInt(P.projection.pricing_profile.verify_ratio_bps),
+          },
+          registrationDigest: '',
+          proposerAddress: P.proposer_address,
+          registrationHash: `0x${whisperModelId}`,
+        }),
+      ).toThrow(expect.objectContaining({ code: 'MANIFEST_PROJECTION_MISMATCH' }));
+
+      if (rc === 'SPEECH_TRANSCRIBE_V1') {
+        const src = new ManifestSource({
+          reader: { getProfileManifestState: async () => ({} as never) },
+          fetcher: async (u) => {
+            if (u === 'https://registry.example/asr.json') return asrRegistryBytes;
+            throw new Error(u);
+          },
+        });
+        const fetchedAsr = await src.fetchTranscribeRegistry(parsed);
+        expect(fetchedAsr.model.name).toBe('whisper-large-v3-turbo');
+        expect(fetchedAsr.model.model.specs).toEqual([
+          { maxChunks: 1, batchCap: 1, workUnits: 120 },
+          { maxChunks: 2, batchCap: 1, workUnits: 230 },
+        ]);
+      }
+    }
+  });
+
+  it('authorizes on-chain CAS participants (winner_worker & panel_verifier) against L5 task, anchor_audit, and CORTEX service keys', async () => {
+    const taskId = 'ef'.repeat(32);
+    const workerPriv = fromHex('11'.repeat(32));
+    const workerPub33 = secp256k1PublicKey(workerPriv);
+    const workerPubB64 = Buffer.from(workerPub33).toString('base64');
+
+    const verifierPriv = fromHex('22'.repeat(32));
+    const verifierPub33 = secp256k1PublicKey(verifierPriv);
+    const verifierPubB64 = Buffer.from(verifierPub33).toString('base64');
+
+    const roguePriv = fromHex('33'.repeat(32));
+    const roguePubHex = toHex(secp256k1PublicKey(roguePriv));
+
+    const workerOp = 'trueopen1w9chzut3w9chzut3w9chzut3w9chzut30plamu';
+    const verifierOp = 'trueopen1jah6xx0ve056wgl3cxlxhe393ywwwyuamfl037';
+
+    const restMock = async (path: string): Promise<unknown> => {
+      if (path === `/TrueOpen/task/v1/task/0x${taskId}`) {
+        return {
+          task: {
+            active: {
+              core: { task_phase: 'TASK_PHASE_COMMITTING', receipt_status: 'RECEIPT_STATUS_RECEIPT_ACCEPTED' },
+              assignment: { task_id: `0x${taskId}`, winner_worker: workerOp },
+            },
+          },
+        };
+      }
+      if (path === `/TrueOpen/task/v1/task/0x${taskId}/anchor_audit`) {
+        return {
+          audit: {
+            task_id: `0x${taskId}`,
+            audit_mode: 2,
+            panel_round: 2,
+            final_height: '0',
+            panel_rounds: [
+              {
+                panel_round: 2,
+                assignment_height: '105',
+                closed_height: '0',
+                members: [verifierOp],
+              },
+            ],
+          },
+        };
+      }
+      if (path === `/TrueOpen/hub/v1/current_service_key/PARTICIPANT_TYPE_CORTEX/${encodeURIComponent(workerOp)}`) {
+        return {
+          binding: {
+            participant_type: 'PARTICIPANT_TYPE_CORTEX',
+            operator_address: workerOp,
+            service_pubkey: workerPubB64,
+            cortex_service_key_status: 'SERVICE_KEY_STATUS_ACTIVE',
+          },
+        };
+      }
+      if (path === `/TrueOpen/hub/v1/current_service_key/PARTICIPANT_TYPE_CORTEX/${encodeURIComponent(verifierOp)}`) {
+        return {
+          binding: {
+            participant_type: 'PARTICIPANT_TYPE_CORTEX',
+            operator_address: verifierOp,
+            service_pubkey: verifierPubB64,
+            cortex_service_key_status: 'SERVICE_KEY_STATUS_ACTIVE',
+          },
+        };
+      }
+      return null;
+    };
+
+    expect(
+      await authorizeOnChainCasParticipant({
+        taskId,
+        role: 'winner_worker',
+        signerPubkeyHex: toHex(workerPub33),
+        getJson: restMock,
+      }),
+    ).toBe(true);
+
+    expect(
+      await authorizeOnChainCasParticipant({
+        taskId: `0x${taskId}`,
+        role: 'panel_verifier',
+        signerPubkeyHex: toHex(verifierPub33),
+        getJson: restMock,
+      }),
+    ).toBe(true);
+
+    // Role confusion (worker claiming panel_verifier or vice versa) and rogue miner -> false!
+    expect(
+      await authorizeOnChainCasParticipant({
+        taskId,
+        role: 'panel_verifier',
+        signerPubkeyHex: toHex(workerPub33),
+        getJson: restMock,
+      }),
+    ).toBe(false);
+    expect(
+      await authorizeOnChainCasParticipant({
+        taskId,
+        role: 'winner_worker',
+        signerPubkeyHex: roguePubHex,
+        getJson: restMock,
+      }),
+    ).toBe(false);
   });
 });

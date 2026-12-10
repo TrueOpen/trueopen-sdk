@@ -38,8 +38,42 @@ export interface ImgvidModel {
   readonly specs: readonly ImgvidSpec[];
   /** The entry's order_input block (reference images, guidance range); absent for the base input. */
   readonly orderInput?: ImgvidOrderInputForm;
+  /** Optional profile tag on the registry entry (e.g. "ivc4" for distilled chunked-3D-VAE video). */
+  readonly profile?: string;
+  /** Optional classifier-free guidance rule on the registry entry (e.g. "none" for CFG-free distilled models). */
+  readonly cfgRule?: string;
+  /** Optional entry-level minimum guidance_milli (e.g. 1000 for ivc4 / cfg_rule="none"). */
+  readonly guidanceMilliMin?: number;
+  /** Optional entry-level maximum guidance_milli (e.g. 20000 for ivc4 / cfg_rule="none"). */
+  readonly guidanceMilliMax?: number;
   /** H(env_class_id, model section), when known. */
   readonly modelId?: string;
+}
+
+/** Alias of ImgvidModel for callers referring to a registry model entry. */
+export type ImgvidRegistryModel = ImgvidModel;
+
+/** Effective guidance_milli bounds of a model or custom guidance bounds option. */
+export function imgvidModelGuidanceMilliBounds(
+  model?:
+    | Pick<ImgvidModel, 'orderInput' | 'profile' | 'cfgRule' | 'guidanceMilliMin' | 'guidanceMilliMax'>
+    | {
+        readonly guidanceMilliMin?: number;
+        readonly guidanceMilliMax?: number;
+        readonly profile?: string;
+        readonly cfgRule?: string;
+      },
+): { readonly min: number; readonly max: number; readonly custom: boolean } {
+  if (model !== undefined && 'orderInput' in model && model.orderInput !== undefined) {
+    return { min: model.orderInput.guidanceMilliMin, max: model.orderInput.guidanceMilliMax, custom: true };
+  }
+  const distilled = model !== undefined && (model.profile === 'ivc4' || model.cfgRule === 'none');
+  if (model !== undefined && (distilled || model.guidanceMilliMin !== undefined || model.guidanceMilliMax !== undefined)) {
+    const min = model.guidanceMilliMin ?? (distilled ? 1000 : 1001);
+    const max = model.guidanceMilliMax ?? 20000;
+    return { min, max, custom: true };
+  }
+  return { min: 1001, max: 20000, custom: false };
 }
 
 /** The registration subset a client reads: the environment class and its models. */
@@ -74,6 +108,12 @@ const SEED_LIMIT = 1n << 63n;
 
 function malformed(why: string): TrueOpenError {
   return new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REGISTRY_INVALID', `image/video registry: ${why}`);
+}
+
+function positiveInt(o: Record<string, unknown>, key: string, where: string): number {
+  const v = o[key];
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) throw malformed(`${where}.${key} is not a positive integer`);
+  return v;
 }
 
 function int(o: Record<string, unknown>, key: string, where: string): number {
@@ -131,14 +171,44 @@ export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
       };
     });
     const modelId = ids[name];
-    const orderInput = imgvidOrderInputFormFromJson(m['order_input'], `models.${name}`);
+    const whereModel = `models.${name}`;
+    const rawProfile = m['profile'];
+    if (rawProfile !== undefined && rawProfile !== null && (typeof rawProfile !== 'string' || rawProfile === '')) {
+      throw malformed(`${whereModel}.profile is not a non-empty string`);
+    }
+    const profile = typeof rawProfile === 'string' ? rawProfile : undefined;
+    const rawCfgRule = m['cfg_rule'];
+    if (rawCfgRule !== undefined && rawCfgRule !== null && (typeof rawCfgRule !== 'string' || rawCfgRule === '')) {
+      throw malformed(`${whereModel}.cfg_rule is not a non-empty string`);
+    }
+    const cfgRule = typeof rawCfgRule === 'string' ? rawCfgRule : undefined;
+    const explicitMin =
+      m['guidance_milli_min'] !== undefined && m['guidance_milli_min'] !== null
+        ? positiveInt(m, 'guidance_milli_min', whereModel)
+        : undefined;
+    const explicitMax =
+      m['guidance_milli_max'] !== undefined && m['guidance_milli_max'] !== null
+        ? positiveInt(m, 'guidance_milli_max', whereModel)
+        : undefined;
+    const distilled = profile === 'ivc4' || cfgRule === 'none';
+    const hasTopGuidance = distilled || explicitMin !== undefined || explicitMax !== undefined;
+    const guidanceMilliMin = hasTopGuidance ? (explicitMin ?? (distilled ? 1000 : 1001)) : undefined;
+    const guidanceMilliMax = hasTopGuidance ? (explicitMax ?? 20000) : undefined;
+    if (guidanceMilliMin !== undefined && guidanceMilliMax !== undefined && guidanceMilliMax < guidanceMilliMin) {
+      throw malformed(`${whereModel}.guidance_milli_max (${guidanceMilliMax}) < guidance_milli_min (${guidanceMilliMin})`);
+    }
+    const orderInput = imgvidOrderInputFormFromJson(m['order_input'], whereModel);
     if (orderInput === undefined && specs.some((sp) => (sp.references ?? 0) > 0)) throw malformed(`models.${name} has references without order_input`);
     if (orderInput?.lora === undefined && specs.some((sp) => (sp.loras ?? 0) > 0)) throw malformed(`models.${name} has loras without order_input.lora`);
     models[name] = {
       kind,
-      callsPerStep: int(m, 'calls_per_step', `models.${name}`),
+      callsPerStep: int(m, 'calls_per_step', whereModel),
       specs,
       ...(orderInput !== undefined ? { orderInput } : {}),
+      ...(profile !== undefined ? { profile } : {}),
+      ...(cfgRule !== undefined ? { cfgRule } : {}),
+      ...(guidanceMilliMin !== undefined ? { guidanceMilliMin } : {}),
+      ...(guidanceMilliMax !== undefined ? { guidanceMilliMax } : {}),
       ...(typeof modelId === 'string' ? { modelId } : {}),
     };
   }
@@ -183,14 +253,20 @@ export function checkImgvidRequest(reg: ImgvidRegistry, req: ImgvidRequest): str
   if (reg.models[req.model] === undefined) return [`model ${req.model} not registered`];
   const errs: string[] = [];
   const dimsOk = isInt(req.width) && isInt(req.height) && isInt(req.steps) && (req.frames === null || req.frames === undefined || isInt(req.frames));
-  const form = reg.models[req.model]!.orderInput;
+  const modelEntry = reg.models[req.model]!;
+  const form = modelEntry.orderInput;
   if (!dimsOk || findImgvidSpec(reg, req) === undefined) {
     errs.push(form === undefined ? 'size/frames/steps not registered'
       : form.lora === undefined ? 'size/frames/steps/reference count not registered' : 'size/frames/steps/reference count/LoRA count not registered');
   }
   const g = req.guidance;
   if (form === undefined) {
-    if (typeof g !== 'number' || !Number.isFinite(g) || !(g > 1 && g <= 20)) {
+    const bounds = imgvidModelGuidanceMilliBounds(modelEntry);
+    if (bounds.custom) {
+      if (typeof g !== 'number' || !Number.isFinite(g) || g < bounds.min / 1000 || g > bounds.max / 1000) {
+        errs.push(`guidance must be in [${bounds.min / 1000}, ${bounds.max / 1000}]`);
+      }
+    } else if (typeof g !== 'number' || !Number.isFinite(g) || !(g > 1 && g <= 20)) {
       errs.push('guidance must be in (1, 20]: at <= 1 the pipeline drops CFG and the call layout changes');
     }
     if (req.referenceImages !== undefined && req.referenceImages.length > 0) errs.push('this model takes no reference images');

@@ -249,6 +249,112 @@ export function entryForRegistration(registryJson: unknown, registrationHash: st
   return { envClassId, name, entry: entry as Record<string, unknown>, modelId: want };
 }
 
+/** One 30-second audio chunk tier of a SPEECH_TRANSCRIBE_V1 entry. */
+export interface TranscribeSpec {
+  /** Maximum 30-second audio chunks accepted by this tier. */
+  readonly maxChunks: number;
+  readonly batchCap: number;
+  /** W; absent on a tier that is registered but not open. */
+  readonly workUnits?: number;
+}
+
+/** A deterministic ASR (`speech-transcribe-v1`, `SPEECH_TRANSCRIBE_V1`) entry of the registry. */
+export interface TranscribeModel {
+  readonly kind: 'speech';
+  readonly input: 'speech-transcribe-v1';
+  readonly sampleRate: number;
+  readonly channels: number;
+  readonly chunkSamples: number;
+  readonly languages: readonly string[];
+  readonly tasks: readonly ('transcribe' | 'translate')[];
+  readonly chunkSeconds: number;
+  readonly temperatureMilli: number;
+  readonly specs: readonly TranscribeSpec[];
+}
+
+/** The transcribe entry a profile's registration_hash pins, with its model id recomputed. */
+export interface TranscribeRegisteredModel {
+  readonly envClassId: string;
+  readonly name: string;
+  readonly model: TranscribeModel;
+  /** 64 lowercase hex: equals the registration_hash. */
+  readonly modelId: string;
+}
+
+/** Reads a deterministic ASR registry entry (`kind: "speech"`, `speech.input: "speech-transcribe-v1"`). */
+export function transcribeModelFromEntry(name: string, entry: unknown): TranscribeModel {
+  if (typeof entry !== 'object' || entry === null) throw registryInvalid(`models.${name} is not an object`);
+  const m = entry as Record<string, unknown>;
+  if (m['kind'] !== 'speech') throw registryInvalid(`models.${name}.kind is not speech`);
+  const sp = m['speech'];
+  if (typeof sp !== 'object' || sp === null) throw registryInvalid(`models.${name}.speech is not an object`);
+  const s = sp as Record<string, unknown>;
+  const where = `models.${name}.speech`;
+  if (s['input'] !== 'speech-transcribe-v1') {
+    throw registryInvalid(`${where}.input ${JSON.stringify(s['input'])} is not speech-transcribe-v1`);
+  }
+  const trRaw = m['transcribe'];
+  const tr = (typeof trRaw === 'object' && trRaw !== null ? trRaw : {}) as Record<string, unknown>;
+  const whereTr = `models.${name}.transcribe`;
+  const rawLangs = tr['languages'] ?? s['languages'];
+  const languages = Array.isArray(rawLangs) && rawLangs.every((x) => typeof x === 'string' && x !== '') ? (rawLangs as string[]) : [];
+  const rawTasks = tr['tasks'] ?? ['transcribe', 'translate'];
+  if (!Array.isArray(rawTasks) || rawTasks.length === 0 || !rawTasks.every((t) => t === 'transcribe' || t === 'translate')) {
+    throw registryInvalid(`${whereTr}.tasks is not a non-empty list of transcribe / translate`);
+  }
+  const chunkSeconds = tr['chunk_seconds'] !== undefined ? positiveInt(tr, 'chunk_seconds', whereTr) : 30;
+  const tempRaw = tr['temperature_milli'] ?? 0;
+  if (typeof tempRaw !== 'number' || !Number.isSafeInteger(tempRaw) || tempRaw !== 0) {
+    throw registryInvalid(`${whereTr}.temperature_milli must be 0`);
+  }
+  const specsRaw = m['specs'];
+  if (!Array.isArray(specsRaw) || specsRaw.length === 0) throw registryInvalid(`models.${name}.specs is not a non-empty list`);
+  const seenChunks = new Set<number>();
+  const seenW = new Set<number>();
+  const specs = specsRaw.map((sr, i): TranscribeSpec => {
+    const at = `models.${name}.specs[${i}]`;
+    if (typeof sr !== 'object' || sr === null) throw registryInvalid(`${at} is not an object`);
+    const o = sr as Record<string, unknown>;
+    const maxChunks = o['max_chunks'] !== undefined ? positiveInt(o, 'max_chunks', at) : positiveInt(o, 'max_units', at);
+    if (seenChunks.has(maxChunks)) throw registryInvalid(`${at}.max_chunks ${maxChunks} appears twice`);
+    seenChunks.add(maxChunks);
+    const batchCap = o['batch_cap'] !== undefined ? positiveInt(o, 'batch_cap', at) : 1;
+    const w = o['work_units'];
+    if (w !== undefined && w !== null) {
+      const workUnits = positiveInt(o, 'work_units', at);
+      if (seenW.has(workUnits)) throw registryInvalid(`${at}.work_units ${workUnits} appears twice`);
+      seenW.add(workUnits);
+      return { maxChunks, batchCap, workUnits };
+    }
+    return { maxChunks, batchCap };
+  });
+  return {
+    kind: 'speech',
+    input: 'speech-transcribe-v1',
+    sampleRate: s['sample_rate'] !== undefined ? positiveInt(s, 'sample_rate', where) : 16000,
+    channels: s['channels'] !== undefined ? positiveInt(s, 'channels', where) : 1,
+    chunkSamples: s['chunk_samples'] !== undefined ? positiveInt(s, 'chunk_samples', where) : 480000,
+    languages,
+    tasks: rawTasks as ('transcribe' | 'translate')[],
+    chunkSeconds,
+    temperatureMilli: 0,
+    specs,
+  };
+}
+
+/**
+ * The SPEECH_TRANSCRIBE_V1 entry of the registry whose model id equals `registrationHash`
+ * (recomputed from the entry, never read from `model_ids`).
+ */
+export function transcribeModelForRegistration(registryJson: unknown, registrationHash: string): TranscribeRegisteredModel {
+  const hit = entryForRegistration(registryJson, registrationHash);
+  if (hit.entry['kind'] !== 'speech') {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SPEECH_MODEL_NOT_REGISTERED',
+      `registry entry ${hit.name} of registration_hash ${hit.modelId} has kind ${JSON.stringify(hit.entry['kind'])}, not speech`);
+  }
+  return { envClassId: hit.envClassId, name: hit.name, model: transcribeModelFromEntry(hit.name, hit.entry), modelId: hit.modelId };
+}
+
 /**
  * The speech entry of the registry whose model id equals `registrationHash` (recomputed from the
  * entry, never read from `model_ids`). An entry of another kind is

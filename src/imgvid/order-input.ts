@@ -1,5 +1,6 @@
 import { TrueOpenError } from '../errors/errors';
-import { isWellFormedUtf16 } from './request';
+import { imgvidModelGuidanceMilliBounds, isWellFormedUtf16 } from './request';
+import type { ImgvidModel } from './request';
 import { checkImgvidReferencePng, imgvidBase64 } from './reference';
 import type { ImgvidOrderInputForm } from './reference';
 import { imgvidLoraRejection, imgvidLorasJson, imgvidLorasWellTyped } from './lora';
@@ -226,11 +227,55 @@ export class JsonParser {
 
 const utf8Strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
+/** Optional entry-level guidance_milli bounds for 4-member diffusion / ivc4 order inputs. */
+export interface ImgvidGuidanceBoundsOptions {
+  readonly guidanceMilliMin?: number;
+  readonly guidanceMilliMax?: number;
+  readonly profile?: string;
+  readonly cfgRule?: string;
+}
+
+type ImgvidModelOrBounds = ImgvidModel | { readonly model: ImgvidModel } | ImgvidGuidanceBoundsOptions;
+
+function isOrderInputForm(arg: ImgvidOrderInputForm | ImgvidModelOrBounds): arg is ImgvidOrderInputForm {
+  return 'reference' in arg && arg.reference !== undefined && !('specs' in arg) && !('model' in arg);
+}
+
+function isWrappedModel(arg: ImgvidModelOrBounds): arg is { readonly model: ImgvidModel } {
+  return 'model' in arg;
+}
+
+function isImgvidModel(arg: ImgvidModel | ImgvidGuidanceBoundsOptions): arg is ImgvidModel {
+  return 'specs' in arg && Array.isArray(arg.specs);
+}
+
+function unwrapModelOrBounds(
+  arg?: ImgvidOrderInputForm | ImgvidModelOrBounds,
+): { readonly form?: ImgvidOrderInputForm; readonly min: number; readonly max: number } {
+  if (arg === undefined) return { min: 1001, max: 20000 };
+  if (isOrderInputForm(arg)) {
+    return { form: arg, min: arg.guidanceMilliMin, max: arg.guidanceMilliMax };
+  }
+  const unwrapped: ImgvidModel | ImgvidGuidanceBoundsOptions = isWrappedModel(arg) ? arg.model : arg;
+  if (isImgvidModel(unwrapped) && unwrapped.orderInput !== undefined) {
+    const oi = unwrapped.orderInput;
+    return { form: oi, min: oi.guidanceMilliMin, max: oi.guidanceMilliMax };
+  }
+  const bounds = imgvidModelGuidanceMilliBounds(unwrapped);
+  return { min: bounds.min, max: bounds.max };
+}
+
 /**
  * Reads an order input as the contract does: the four members, or the first rule the bytes break.
  * Whitespace, member order and string escapes are free.
+ *
+ * Pass `modelOrBounds` for an entry with top-level guidance bounds (e.g. `ivc4` with
+ * `guidance_milli_min = 1000`); when omitted, uses the legacy base bounds `(1000, 20000]`.
  */
-export function parseImgvidOrderInput(bytes: Uint8Array):
+export function parseImgvidOrderInput(
+  bytes: Uint8Array,
+  modelOrBounds?: ImgvidModelOrBounds,
+):
   | { readonly ok: true; readonly input: ImgvidOrderInput }
   | { readonly ok: false; readonly reason: ImgvidOrderInputRejection } {
   const no = (reason: ImgvidOrderInputRejection) => ({ ok: false, reason }) as const;
@@ -267,20 +312,21 @@ export function parseImgvidOrderInput(bytes: Uint8Array):
   if (!/^(?:0|[1-9][0-9]*)$/.test(seed!.text)) return no('seed_format');
   const seedValue = BigInt(seed!.text);
   if (seedValue >= SEED_LIMIT) return no('seed_range');
+  const { min, max } = unwrapModelOrBounds(modelOrBounds);
   const gm = BigInt(g.text);
-  if (gm <= 1000n || gm > 20000n) return no('guidance_range');
+  if (gm < BigInt(min) || gm > BigInt(max)) return no('guidance_range');
   return { ok: true, input: { prompt: prompt!.text, negativePrompt: negative!.text, seed: seedValue, guidanceMilli: Number(gm) } };
 }
 
 /** The first rule a complete input breaks, or undefined. */
-function inputRejection(i: ImgvidOrderInput): ImgvidOrderInputRejection | undefined {
+function inputRejection(i: ImgvidOrderInput, minGuidance = 1001, maxGuidance = 20000): ImgvidOrderInputRejection | undefined {
   if (typeof i.prompt !== 'string' || typeof i.negativePrompt !== 'string' || typeof i.seed !== 'bigint' || !Number.isSafeInteger(i.guidanceMilli)) {
     return 'wrong_type';
   }
   if (!isWellFormedUtf16(i.prompt) || !isWellFormedUtf16(i.negativePrompt)) return 'invalid_utf8';
   if (i.prompt === '') return 'prompt_empty';
   if (i.seed < 0n || i.seed >= SEED_LIMIT) return 'seed_range';
-  if (i.guidanceMilli <= 1000 || i.guidanceMilli > 20000) return 'guidance_range';
+  if (i.guidanceMilli < minGuidance || i.guidanceMilli > maxGuidance) return 'guidance_range';
   return undefined;
 }
 
@@ -289,8 +335,16 @@ function inputRejection(i: ImgvidOrderInput): ImgvidOrderInputRejection | undefi
  * decimal string. Throws SDK_LOCAL_IMGVID_INPUT_INVALID (`details.reason`, the contract's rule
  * name) for an input a reader would refuse. Draw the seed once, before signing (randomImgvidSeed),
  * and keep these bytes: input_hash is their SHA-256.
+ *
+ * Accepts an optional `ImgvidOrderInputForm`, an `ImgvidModel` (or `ImgvidRegisteredModel`), or
+ * `{ guidanceMilliMin?, guidanceMilliMax? }` (e.g. `1000..20000` for `ivc4` distilled video).
+ * When omitted, uses the legacy base bounds `1001..20000` (`(1000, 20000]`).
  */
-export function imgvidOrderInputJson(input: ImgvidOrderInput, form?: ImgvidOrderInputForm): string {
+export function imgvidOrderInputJson(
+  input: ImgvidOrderInput,
+  formOrModel?: ImgvidOrderInputForm | ImgvidModelOrBounds,
+): string {
+  const { form, min, max } = unwrapModelOrBounds(formOrModel);
   if (form !== undefined) return imgvidRefOrderInputJson(input, form);
   if (input.referenceImages !== undefined && input.referenceImages.length > 0) {
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', 'image/video order input: this model takes no reference images',
@@ -300,7 +354,7 @@ export function imgvidOrderInputJson(input: ImgvidOrderInput, form?: ImgvidOrder
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', 'image/video order input: this model takes no LoRA',
       { details: { reason: 'unknown_key' } });
   }
-  const reason = inputRejection(input);
+  const reason = inputRejection(input, min, max);
   if (reason !== undefined) {
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', `image/video order input: ${reason}`, { details: { reason } });
   }

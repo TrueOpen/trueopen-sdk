@@ -922,4 +922,63 @@ describe('output kind from the profile runtime class (anchors.runtimeClass)', ()
     const got = await makeClient(dataTransport(BYTES, [6, 6, 6], newLog()), taskReader(), hubWithClass(TEXT)).fetchTaskOutput(p);
     expect(got.text).toBe('hello final output');
   });
+
+  it('fetches whole-file outputs for runtime_class = "ivc4" (video/mp4) and "SPEECH_TRANSCRIBE_V1" (TaskType = 10, application/json)', async () => {
+    // 1. ivc4 MP4 video (leading ftyp box at offset 4)
+    const mp4 = new Uint8Array([0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0]);
+    const mp4Hash = hash32Text(sha256(mp4));
+    const mp4Client = makeClient(
+      dataTransport(mp4, [], newLog(), { leafCount: 1n, mediaType: 'video/mp4' }),
+      taskReader({ receipt: receiptFor(mp4Hash, BigInt(mp4.length), 1n) }),
+      hubWithClass('ivc4'),
+    );
+    await expect(mp4Client.fetchTaskOutput({ sessionId: SESSION, taskId: TASK, builderAddress: BUILDER }))
+      .rejects.toMatchObject({ code: 'SDK_LOCAL_OUTPUT_IS_A_FILE' });
+    const gotMp4 = await mp4Client.fetchGeneratedFile({
+      sessionId: SESSION,
+      taskId: TASK,
+      builderAddress: BUILDER,
+      taskType: 7,
+    });
+    expect(gotMp4.bytes).toEqual(mp4);
+    expect(gotMp4.mediaType).toBe('video/mp4');
+    expect(gotMp4.outputHash).toBe(mp4Hash);
+
+    // 2. SPEECH_TRANSCRIBE_V1 transcript (TaskType = 10, application/json)
+    const transcriptBytes = new TextEncoder().encode(
+      JSON.stringify({
+        text: 'Hello deterministic Whisper transcript.',
+        language: 'en',
+        task: 'transcribe',
+        segments: [{ chunk_index: 0, start_ms: 0, end_ms: 2500, text: 'Hello deterministic Whisper transcript.' }],
+      }),
+    );
+    const transcriptHash = hash32Text(sha256(transcriptBytes));
+    const asrClient = makeClient(
+      dataTransport(transcriptBytes, [], newLog(), { leafCount: 1n, mediaType: 'application/json' }),
+      taskReader({ receipt: receiptFor(transcriptHash, BigInt(transcriptBytes.length), 1n) }),
+      hubWithClass('SPEECH_TRANSCRIBE_V1'),
+    );
+    await expect(asrClient.fetchTaskOutput({ sessionId: SESSION, taskId: TASK, builderAddress: BUILDER }))
+      .rejects.toMatchObject({ code: 'SDK_LOCAL_OUTPUT_IS_A_FILE' });
+    const gotAsr = await asrClient.fetchGeneratedFile({
+      sessionId: SESSION,
+      taskId: TASK,
+      builderAddress: BUILDER,
+      taskType: 10,
+    });
+    expect(gotAsr.bytes).toEqual(transcriptBytes);
+    expect(gotAsr.mediaType).toBe('application/json');
+    expect(gotAsr.outputHash).toBe(transcriptHash);
+
+    // Non-JSON bytes served under application/json are rejected as DATA_OUTPUT_MEDIA_TYPE_MISMATCH
+    const badAsrClient = makeClient(
+      dataTransport(mp4, [], newLog(), { leafCount: 1n, mediaType: 'application/json' }),
+      taskReader({ receipt: receiptFor(mp4Hash, BigInt(mp4.length), 1n) }),
+      hubWithClass('SPEECH_TRANSCRIBE_V1'),
+    );
+    await expect(
+      badAsrClient.fetchGeneratedFile({ sessionId: SESSION, taskId: TASK, builderAddress: BUILDER, taskType: 10 }),
+    ).rejects.toMatchObject({ code: 'DATA_OUTPUT_MEDIA_TYPE_MISMATCH' });
+  });
 });

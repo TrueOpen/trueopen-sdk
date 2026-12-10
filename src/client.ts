@@ -41,7 +41,13 @@ import type { TaskBuilderReader } from './hub/stage1-routing';
 import { fanOutToEndpoints, TaskBuilderAllEndpointsFailedError } from './transport/fan-out-submit';
 import { nexusGrpcEndpoint } from './types/hub';
 import type { ManifestSource } from './manifest/manifest-source';
-import { toolCallIdFormatOf, isDiffusionManifest, RUNTIME_CLASS_DIFFUSION, type ToolCallIdFormat } from './manifest/model-manifest';
+import {
+  toolCallIdFormatOf,
+  isDiffusionManifest,
+  isDiffusionLikeRuntimeClass,
+  WHOLE_FILE_VERIFIABLE_RUNTIME_CLASSES,
+  type ToolCallIdFormat,
+} from './manifest/model-manifest';
 import { imgvidOrderParts, imgvidTaskTypeOf } from './imgvid/order';
 import type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './imgvid/order';
 import type { ImgvidLora } from './imgvid/lora';
@@ -3805,7 +3811,7 @@ export class TrueOpenClient {
    */
   async fetchGeneratedFile(p: FetchGeneratedFileParams): Promise<{
     bytes: Uint8Array;
-    /** image/png, video/mp4 or audio/wav. */
+    /** image/png, video/mp4, audio/wav or application/json. */
     mediaType: string;
     outputHash: string;
     taskHash: string;
@@ -3821,9 +3827,18 @@ export class TrueOpenClient {
     if (maxRange <= 0n) throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_RANGE_INVALID', 'maxRangeBytes must be positive');
     const maxBytes = BigInt(p.maxBytes ?? DEFAULT_MAX_GENERATED_FILE_BYTES);
     if (maxBytes <= 0n) throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_RANGE_INVALID', 'maxBytes must be positive');
-    if (p.taskType !== undefined && p.taskType !== TASK_TYPE.IMAGE_GENERATION && p.taskType !== TASK_TYPE.VIDEO_GENERATION &&
-      p.taskType !== TASK_TYPE.SPEECH_GENERATION) {
-      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_TASK_TYPE_INVALID', `task type ${p.taskType} is not image, video or speech generation`);
+    if (
+      p.taskType !== undefined &&
+      p.taskType !== TASK_TYPE.IMAGE_GENERATION &&
+      p.taskType !== TASK_TYPE.VIDEO_GENERATION &&
+      p.taskType !== TASK_TYPE.SPEECH_GENERATION &&
+      p.taskType !== TASK_TYPE.SPEECH_TRANSCRIPTION
+    ) {
+      throw new TrueOpenError(
+        'SDK_LOCAL',
+        'SDK_LOCAL_TASK_TYPE_INVALID',
+        `task type ${p.taskType} is not image, video, speech generation or speech transcription`,
+      );
     }
     let anchors = p.anchors;
     if (anchors === undefined && (p.taskHash === undefined || p.outputHash === undefined)) {
@@ -3836,7 +3851,7 @@ export class TrueOpenClient {
     }
     strictHash32('task_hash', taskHash);
     strictHash32('output_hash', outputHash);
-    if (anchors?.runtimeClass !== undefined && anchors.runtimeClass !== RUNTIME_CLASS_DIFFUSION) {
+    if (anchors?.runtimeClass !== undefined && !isDiffusionLikeRuntimeClass(anchors.runtimeClass)) {
       throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_OUTPUT_NOT_A_FILE',
         `task ${p.taskId} is of a ${anchors.runtimeClass} profile: its output is streamed and fetched as chunks (fetchTaskOutput / streamOutput), not as one file`);
     }
@@ -5492,9 +5507,9 @@ export class TrueOpenClient {
     }
     const fetched = await source.fetchManifest(modelId, profileVersion);
     const manifest = fetched.manifest;
-    if (!isDiffusionManifest(manifest)) {
+    if (!isDiffusionManifest(manifest) || !isDiffusionLikeRuntimeClass(fetched.state.runtimeClass)) {
       throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_PROFILE_NOT_DIFFUSION',
-        `profile ${modelId}/${profileVersion} has runtime class ${fetched.state.runtimeClass}, not ${RUNTIME_CLASS_DIFFUSION}`);
+        `profile ${modelId}/${profileVersion} has runtime class ${fetched.state.runtimeClass}, not one of ${WHOLE_FILE_VERIFIABLE_RUNTIME_CLASSES.join(', ')}`);
     }
     const registry = await source.fetchIvcRegistry(manifest);
     return {
@@ -5561,13 +5576,18 @@ export class TrueOpenClient {
       throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_SPEC_NOT_OPEN',
         `the spec with work units ${w} needs task type ${typeName}, which profile ${p.modelId}/${p.profileVersion} does not declare`);
     }
+    const modelEntry = registration.registered.model;
+    const defaultGuidanceMilli =
+      modelEntry.orderInput?.guidanceMilliMin ??
+      modelEntry.guidanceMilliMin ??
+      (modelEntry.profile === 'ivc4' || modelEntry.cfgRule === 'none' ? 1000 : Number.NaN);
     const parts = imgvidOrderParts({
       registered: registration.registered,
       taskType,
       workUnits: w,
       input: {
         prompt: p.prompt, negativePrompt: p.negativePrompt ?? '', seed: p.seed ?? randomImgvidSeed(),
-        guidanceMilli: p.guidanceMilli ?? registration.registered.model.orderInput?.guidanceMilliMin ?? Number.NaN,
+        guidanceMilli: p.guidanceMilli ?? defaultGuidanceMilli,
         ...(p.referenceImages !== undefined ? { referenceImages: p.referenceImages } : {}),
         ...(p.loras !== undefined ? { loras: p.loras } : {}),
       },
@@ -5607,9 +5627,9 @@ export class TrueOpenClient {
     }
     const fetched = await source.fetchManifest(modelId, profileVersion);
     const manifest = fetched.manifest;
-    if (!isDiffusionManifest(manifest)) {
+    if (!isDiffusionManifest(manifest) || !isDiffusionLikeRuntimeClass(fetched.state.runtimeClass)) {
       throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_PROFILE_NOT_DIFFUSION',
-        `profile ${modelId}/${profileVersion} has runtime class ${fetched.state.runtimeClass}, not ${RUNTIME_CLASS_DIFFUSION}`);
+        `profile ${modelId}/${profileVersion} has runtime class ${fetched.state.runtimeClass}, not one of ${WHOLE_FILE_VERIFIABLE_RUNTIME_CLASSES.join(', ')}`);
     }
     const registry = await source.fetchSpeechRegistry(manifest);
     return {
@@ -5775,20 +5795,31 @@ export class TrueOpenClient {
  * profile's runtime class on the anchors; anchors without one are not checked.
  */
 function refuseFileOutput(anchors: { readonly runtimeClass?: string; readonly taskId: string } | undefined, api: string): void {
-  if (anchors?.runtimeClass !== RUNTIME_CLASS_DIFFUSION) return;
+  if (!isDiffusionLikeRuntimeClass(anchors?.runtimeClass)) return;
   throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_OUTPUT_IS_A_FILE',
-    `task ${anchors.taskId} is of a ${anchors.runtimeClass} profile: its output is one delivered file, fetched with fetchGeneratedFile, not with ${api}`);
+    `task ${anchors!.taskId} is of a ${anchors!.runtimeClass} profile: its output is one delivered file, fetched with fetchGeneratedFile, not with ${api}`);
 }
 
-/** The delivered file's media type by task type (wire ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §4.4, ANCHOR_SPEECH_GENERATION_V1 §5). */
+/** The delivered file's media type by task type (wire ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §4.4, ANCHOR_SPEECH_GENERATION_V1 §5, ADR-0047 SPEECH_TRANSCRIBE_V1). */
 const GENERATED_MEDIA_TYPES: Readonly<Record<string, number>> = {
   'image/png': TASK_TYPE.IMAGE_GENERATION,
   'video/mp4': TASK_TYPE.VIDEO_GENERATION,
   'audio/wav': TASK_TYPE.SPEECH_GENERATION,
+  'application/json': TASK_TYPE.SPEECH_TRANSCRIPTION,
 };
 
+function normalizeGeneratedMediaType(mediaType: string): string {
+  const semi = mediaType.indexOf(';');
+  if (semi > 0) {
+    const base = mediaType.slice(0, semi).trim().toLowerCase();
+    if (base === 'application/json') return 'application/json';
+  }
+  return mediaType;
+}
+
 function checkGeneratedMediaType(mediaType: string, taskType: number | undefined): void {
-  const forType = GENERATED_MEDIA_TYPES[mediaType];
+  const normalized = normalizeGeneratedMediaType(mediaType);
+  const forType = GENERATED_MEDIA_TYPES[normalized];
   if (forType === undefined || (taskType !== undefined && forType !== taskType)) {
     const want = Object.keys(GENERATED_MEDIA_TYPES).filter((m) => taskType === undefined || GENERATED_MEDIA_TYPES[m] === taskType).join(', ');
     throw dataError('DATA_OUTPUT_MEDIA_TYPE_MISMATCH', `media type ${JSON.stringify(mediaType)} is not ${want}`);
@@ -5797,18 +5828,31 @@ function checkGeneratedMediaType(mediaType: string, taskType: number | undefined
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const ascii4 = (file: Uint8Array, at: number, text: string): boolean => [...text].every((c, i) => file[at + i] === c.charCodeAt(0));
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function isJsonObjectBytes(file: Uint8Array): boolean {
+  try {
+    const parsed: unknown = JSON.parse(utf8FatalDecoder.decode(file));
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The file's own signature must agree with its media type: the PNG signature, an MP4's leading
- * ftyp box, or a WAV's RIFF/WAVE header.
+ * ftyp box, a WAV's RIFF/WAVE header, or a UTF-8 JSON object for SPEECH_TRANSCRIBE_V1 transcripts.
  */
 function checkGeneratedFileSignature(mediaType: string, file: Uint8Array): void {
-  const ok = mediaType === 'image/png'
+  const normalized = normalizeGeneratedMediaType(mediaType);
+  const ok = normalized === 'image/png'
     ? PNG_SIGNATURE.every((b, i) => file[i] === b)
-    : mediaType === 'audio/wav'
+    : normalized === 'audio/wav'
       ? file.length >= 12 && ascii4(file, 0, 'RIFF') && ascii4(file, 8, 'WAVE')
-      : file.length >= 8 && ascii4(file, 4, 'ftyp');
-  if (!ok) throw dataError('DATA_OUTPUT_MEDIA_TYPE_MISMATCH', `the file does not start like ${mediaType}`);
+      : normalized === 'application/json'
+        ? isJsonObjectBytes(file)
+        : file.length >= 8 && ascii4(file, 4, 'ftyp');
+  if (!ok) throw dataError('DATA_OUTPUT_MEDIA_TYPE_MISMATCH', `the file does not start like ${normalized}`);
 }
 
 /** Re-read a Builder's descriptor to get its NEXUS_GRPC endpoint and current fingerprint; returns undefined if it can't be read. */

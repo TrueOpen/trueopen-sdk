@@ -14,6 +14,22 @@ export const DOMAIN_DIFFUSION_MODEL_MANIFEST_V1 = 'TRUEOPEN_DIFFUSION_MODEL_MANI
 export const RUNTIME_CLASS_TEXT = 'CAUSAL_LM_PREFILL_LOGPROBS_V1';
 /** runtime_class of an image/video (diffusion) profile; its manifest is DiffusionModelProfileManifestV1. */
 export const RUNTIME_CLASS_DIFFUSION = 'DIFFUSION_STEP_SAMPLE_V1';
+/** runtime_class of an ivc4 distilled chunked-3D-VAE video profile; its manifest is DiffusionModelProfileManifestV1. */
+export const RUNTIME_CLASS_IVC4 = 'ivc4';
+/** runtime_class of a SPEECH_TRANSCRIBE_V1 deterministic ASR profile; its manifest is DiffusionModelProfileManifestV1. */
+export const RUNTIME_CLASS_SPEECH_TRANSCRIBE = 'SPEECH_TRANSCRIBE_V1';
+/** All runtime_class values whose manifest uses DiffusionModelProfileManifestV1 and whose output is delivered as one whole verified file. */
+export const WHOLE_FILE_VERIFIABLE_RUNTIME_CLASSES = [
+  'DIFFUSION_STEP_SAMPLE_V1',
+  'ivc4',
+  'SPEECH_TRANSCRIBE_V1',
+] as const;
+export type WholeFileVerifiableRuntimeClass = (typeof WHOLE_FILE_VERIFIABLE_RUNTIME_CLASSES)[number];
+
+/** Whether a runtime_class uses DiffusionModelProfileManifestV1 and whole-file delivery (DIFFUSION_STEP_SAMPLE_V1, ivc4, SPEECH_TRANSCRIBE_V1). */
+export function isDiffusionLikeRuntimeClass(rc: string | undefined | null): boolean {
+  return rc === 'DIFFUSION_STEP_SAMPLE_V1' || rc === 'ivc4' || rc === 'SPEECH_TRANSCRIBE_V1';
+}
 /** H_V1 domain of chain_projection_hash. */
 export const DOMAIN_MODEL_CHAIN_PROJECTION_V3 = 'TRUEOPEN_MODEL_CHAIN_PROJECTION_V3';
 /** H_V1 domain of ProfileState.registration_digest. */
@@ -217,16 +233,17 @@ export function parseModelManifestV4(bytes: Uint8Array): ModelManifestV4 {
 }
 
 /**
- * Strictly parses a DiffusionModelProfileManifestV1 (wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §8):
- * the exact section set, manifest_version 1, the projection fields as for V4, runtime_class
- * DIFFUSION_STEP_SAMPLE_V1, and `ivc_registry`, whose model_id must equal the registration_hash of
- * the one WORKER_ANCHOR_OPENING requirement of version 3.
+ * Strictly parses a DiffusionModelProfileManifestV1 (wire#69 ANCHOR_DIFFUSION_STEP_SAMPLING_V1 §8,
+ * ADR-0047 ivc4 & SPEECH_TRANSCRIBE_V1): the exact section set, manifest_version 1, the projection
+ * fields as for V4, runtime_class in WHOLE_FILE_VERIFIABLE_RUNTIME_CLASSES, and `ivc_registry`,
+ * whose model_id must equal the registration_hash of the one WORKER_ANCHOR_OPENING requirement of version 3.
  */
 export function parseDiffusionModelManifestV1(bytes: Uint8Array): DiffusionModelManifestV1 {
   const doc = parseSections(bytes, DIFFUSION_MANIFEST_V1_SECTIONS, DIFFUSION_MANIFEST_VERSION_V1, 'DiffusionModelProfileManifestV1');
   const common = checkCommonFields(doc);
-  if (section(doc, 'runtime_requirements')['runtime_class'] !== RUNTIME_CLASS_DIFFUSION) {
-    throw schemaError(`runtime_requirements.runtime_class must be ${RUNTIME_CLASS_DIFFUSION}`);
+  const rc = section(doc, 'runtime_requirements')['runtime_class'];
+  if (typeof rc !== 'string' || !isDiffusionLikeRuntimeClass(rc)) {
+    throw schemaError(`runtime_requirements.runtime_class must be one of ${WHOLE_FILE_VERIFIABLE_RUNTIME_CLASSES.join(', ')}`);
   }
 
   const reg = section(doc, 'ivc_registry');
@@ -250,6 +267,9 @@ export function parseDiffusionModelManifestV1(bytes: Uint8Array): DiffusionModel
   }
   return { ...common, ivcRegistry: { registryUri, registrySha256, entry, modelId, envClassId } };
 }
+
+/** Alias of parseDiffusionModelManifestV1. */
+export const parseDiffusionManifest = parseDiffusionModelManifestV1;
 
 /**
  * Manifest `tool_calling.call_id_format` (§7.2, closed enum): how a Provider's tool call ids are
@@ -431,7 +451,7 @@ export function verifyManifestBytes(
   if (bytes.length > MAX_MANIFEST_BYTES) {
     throw invalid('MANIFEST_TOO_LARGE', `${bytes.length} bytes exceeds ${MAX_MANIFEST_BYTES}`);
   }
-  const diffusion = state.runtimeClass === RUNTIME_CLASS_DIFFUSION;
+  const diffusion = isDiffusionLikeRuntimeClass(state.runtimeClass);
   const got = hash32Text(diffusion ? diffusionModelManifestHash(bytes) : modelManifestHash(bytes));
   if (got !== state.manifestHash) {
     throw invalid('MANIFEST_HASH_MISMATCH', `hash ${got} does not match on-chain manifest_hash ${state.manifestHash}`);

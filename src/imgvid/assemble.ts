@@ -157,7 +157,7 @@ export function assembleImgvidRequest(p: {
 }): { readonly request: ImgvidRequest; readonly model: ImgvidRegisteredModel } {
   const model = imgvidModelForRegistration(p.registryJson, p.registrationHash);
   const form = model.model.orderInput;
-  imgvidOrderInputJson(p.input, form); // the input rules
+  imgvidOrderInputJson(p.input, model.model); // the input rules
   const spec = imgvidSpecForWorkUnits(model.model, p.workUnits, p.taskType);
   const request: ImgvidRequest = {
     requestId: imgvidRequestId(p.taskId),

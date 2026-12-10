@@ -7,8 +7,8 @@ import { sha256 } from '../codec/hash';
 import { hash32Text } from '../codec/hash32';
 import { imgvidModelForRegistration } from '../imgvid/assemble';
 import type { ImgvidRegisteredModel } from '../imgvid/assemble';
-import { speechModelForRegistration } from '../imgvid/speech';
-import type { SpeechRegisteredModel } from '../imgvid/speech';
+import { speechModelForRegistration, transcribeModelForRegistration } from '../imgvid/speech';
+import type { SpeechRegisteredModel, TranscribeRegisteredModel } from '../imgvid/speech';
 
 /** Bounds every fetcher must enforce. maxBytes counts decompressed bytes. */
 export interface ManifestFetchLimits {
@@ -142,6 +142,9 @@ export interface IvcRegistryFetchResult {
 /** A step checker registry fetched for a speech profile's manifest and checked against it. */
 export type SpeechRegistryFetchResult = Omit<IvcRegistryFetchResult, 'model'> & { readonly model: SpeechRegisteredModel };
 
+/** A step checker registry fetched for a SPEECH_TRANSCRIBE_V1 profile's manifest and checked against it. */
+export type TranscribeRegistryFetchResult = Omit<IvcRegistryFetchResult, 'model'> & { readonly model: TranscribeRegisteredModel };
+
 const DEFAULT_TIMEOUT_MS = 20_000;
 const HASH_PLACEHOLDER = '{manifest_hash}';
 
@@ -266,6 +269,17 @@ export class ManifestSource {
   async fetchSpeechRegistry(manifest: DiffusionModelManifestV1): Promise<SpeechRegistryFetchResult> {
     return this.fetchRegistryEntry(manifest, (registryJson, modelId) => {
       const model = speechModelForRegistration(registryJson, modelId);
+      return { model, name: model.name, envClassId: model.envClassId };
+    });
+  }
+
+  /**
+   * fetchIvcRegistry for a SPEECH_TRANSCRIBE_V1 profile (`speech.input: "speech-transcribe-v1"`):
+   * the same sources and SHA-256 / model_id checks, reading the pinned ASR entry and its chunk tiers.
+   */
+  async fetchTranscribeRegistry(manifest: DiffusionModelManifestV1): Promise<TranscribeRegistryFetchResult> {
+    return this.fetchRegistryEntry(manifest, (registryJson, modelId) => {
+      const model = transcribeModelForRegistration(registryJson, modelId);
       return { model, name: model.name, envClassId: model.envClassId };
     });
   }

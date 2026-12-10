@@ -8,6 +8,8 @@ import { JsonParser, NotJson } from '../imgvid/order-input';
 import type { JValue } from '../imgvid/order-input';
 import { isWellFormedUtf16 } from '../imgvid/request';
 import type { SpeechVoicePrompt } from '../imgvid/speech-qwen';
+import { base64ToBytes } from '../codec/wire';
+import { ethSecp256k1Address } from '../signer/eth-secp256k1';
 import type { Secp256k1DigestSigner } from '../signer/secp256k1';
 import { signSecp256k1DigestCompact64, verifySecp256k1DigestCompact64 } from './sublease';
 
@@ -1131,4 +1133,182 @@ export function buildMultimodalCasOrderInput(params: {
     inputHash,
     inputHashHex: bytesToLowerHex(inputHash),
   };
+}
+
+export interface AuthorizeOnChainCasParticipantParams {
+  readonly taskId: string;
+  readonly role: CasParticipantRole;
+  readonly signerPubkeyHex: string;
+  /** gRPC-gateway REST JSON reader (`GET <path>` -> parsed JSON object, or `null`/`undefined` on 404). */
+  readonly getJson: (path: string) => Promise<unknown>;
+  /** Optional Bech32 account prefix (defaults to `'trueopen'`). */
+  readonly bech32Prefix?: string;
+}
+
+function asRec(v: unknown): Record<string, unknown> | undefined {
+  return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+}
+
+function parseU64OrZero(v: unknown): bigint {
+  if (typeof v === 'bigint') return v >= 0n ? v : 0n;
+  if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) return BigInt(v);
+  if (typeof v === 'string' && /^[0-9]+$/.test(v)) return BigInt(v);
+  return 0n;
+}
+
+function decodeCompressedPubkeyHex(raw: unknown): string | undefined {
+  if (raw instanceof Uint8Array) {
+    return raw.length === 33 && (raw[0] === 0x02 || raw[0] === 0x03) ? bytesToLowerHex(raw) : undefined;
+  }
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+  const trimmed = raw.trim();
+  const noPrefix = trimmed.startsWith('0x') || trimmed.startsWith('0X') ? trimmed.slice(2) : trimmed;
+  if (/^(?:02|03)[0-9a-fA-F]{64}$/.test(noPrefix)) {
+    return noPrefix.toLowerCase();
+  }
+  try {
+    const bytes = base64ToBytes(trimmed);
+    if (bytes.length === 33 && (bytes[0] === 0x02 || bytes[0] === 0x03)) {
+      return bytesToLowerHex(bytes);
+    }
+  } catch {
+    // ignore malformed base64
+  }
+  return undefined;
+}
+
+/**
+ * Authorizes an ADR-0047 `TRUEOPEN_CAS_AUTH_V1` task participant (`winner_worker` or `panel_verifier`)
+ * against L5 chain state (`task/{id}`, `infer_receipt`, `anchor_audit`, and `hub/v1/current_service_key`),
+ * mirroring `nexus/internal/app/lorastore.go` (`authorizeCASPubKey`).
+ */
+export async function authorizeOnChainCasParticipant(params: AuthorizeOnChainCasParticipantParams): Promise<boolean> {
+  if (params.role !== CAS_PARTICIPANT_ROLE.WINNER_WORKER && params.role !== CAS_PARTICIPANT_ROLE.PANEL_VERIFIER) {
+    return false;
+  }
+  const cleanTaskHex = params.taskId.trim().toLowerCase().replace(/^0x/, '');
+  if (!/^[0-9a-f]{64}$/.test(cleanTaskHex)) return false;
+  const chainTaskId = `0x${cleanTaskHex}`;
+
+  const cleanPubHex = params.signerPubkeyHex.trim().toLowerCase().replace(/^0x/, '');
+  if (!/^(?:02|03)[0-9a-f]{64}$/.test(cleanPubHex)) return false;
+
+  const prefix = params.bech32Prefix?.trim() || 'trueopen';
+  let derivedAddr = '';
+  try {
+    derivedAddr = ethSecp256k1Address(hexToBytes(cleanPubHex), prefix);
+  } catch {
+    return false;
+  }
+
+  const candidates: string[] = [];
+  const addCandidate = (op: unknown): void => {
+    if (typeof op !== 'string') return;
+    const cleanOp = op.trim();
+    if (cleanOp !== '' && !candidates.includes(cleanOp)) candidates.push(cleanOp);
+  };
+
+  const taskBody = asRec(await params.getJson(`/TrueOpen/task/v1/task/${encodeURIComponent(chainTaskId)}`).catch(() => null));
+  const taskView = asRec(taskBody?.['task']);
+  if (taskView !== undefined) {
+    if (asRec(taskView['terminal']) !== undefined) {
+      return false;
+    }
+    const active = asRec(taskView['active']);
+    if (active !== undefined) {
+      const core = asRec(active['core']);
+      if (core !== undefined) {
+        const phase = String(core['task_phase'] ?? core['taskPhase'] ?? '').toUpperCase();
+        const finality = String(core['finality_status'] ?? core['finalityStatus'] ?? '').toUpperCase();
+        if (phase.endsWith('FAILED') || finality.endsWith('FINAL')) {
+          return false;
+        }
+      }
+      if (params.role === CAS_PARTICIPANT_ROLE.WINNER_WORKER) {
+        const assignment = asRec(active['assignment']);
+        addCandidate(assignment?.['winner_worker'] ?? assignment?.['winnerWorker']);
+      } else {
+        for (const vaKey of [
+          'round1_verifier_assignment',
+          'round1VerifierAssignment',
+          'round2_verifier_assignment',
+          'round2VerifierAssignment',
+        ]) {
+          const va = asRec(active[vaKey]);
+          const svs = va?.['selected_verifiers'] ?? va?.['selectedVerifiers'];
+          if (Array.isArray(svs)) {
+            for (const sv of svs) {
+              if (typeof sv === 'string') addCandidate(sv);
+              else addCandidate(asRec(sv)?.['operator_address'] ?? asRec(sv)?.['operatorAddress']);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (params.role === CAS_PARTICIPANT_ROLE.WINNER_WORKER && candidates.length === 0) {
+    const receiptBody = asRec(
+      await params.getJson(`/TrueOpen/task/v1/task/${encodeURIComponent(chainTaskId)}/infer_receipt`).catch(() => null),
+    );
+    const receipt = asRec(receiptBody?.['receipt']);
+    addCandidate(receipt?.['winner_worker'] ?? receipt?.['winnerWorker']);
+  }
+
+  if (params.role === CAS_PARTICIPANT_ROLE.PANEL_VERIFIER) {
+    const auditBody = asRec(
+      await params.getJson(`/TrueOpen/task/v1/task/${encodeURIComponent(chainTaskId)}/anchor_audit`).catch(() => null),
+    );
+    const audit = asRec(auditBody?.['audit']);
+    if (audit !== undefined) {
+      const finalHeight = parseU64OrZero(audit['final_height'] ?? audit['finalHeight']);
+      const resultHeight = parseU64OrZero(audit['result_height'] ?? audit['resultHeight']);
+      const rounds = audit['panel_rounds'] ?? audit['panelRounds'];
+      if (finalHeight === 0n && Array.isArray(rounds)) {
+        for (const rRaw of rounds) {
+          const round = asRec(rRaw);
+          if (!round) continue;
+          const assignH = parseU64OrZero(round['assignment_height'] ?? round['assignmentHeight']);
+          const closedH = parseU64OrZero(round['closed_height'] ?? round['closedHeight']);
+          const members = round['members'];
+          if (assignH > 0n && closedH === 0n && Array.isArray(members)) {
+            for (const m of members) addCandidate(m);
+          }
+        }
+      }
+      const selected = audit['selected_verifiers'] ?? audit['selectedVerifiers'];
+      if (resultHeight === 0n && Array.isArray(selected)) {
+        for (const v of selected) addCandidate(v);
+      }
+    }
+  }
+
+  if (candidates.length === 0) return false;
+  if (derivedAddr !== '' && candidates.includes(derivedAddr)) return true;
+
+  for (const op of candidates) {
+    const skBody = asRec(
+      await params
+        .getJson(`/TrueOpen/hub/v1/current_service_key/PARTICIPANT_TYPE_CORTEX/${encodeURIComponent(op)}`)
+        .catch(() => null),
+    );
+    const binding = asRec(skBody?.['binding']);
+    if (!binding) continue;
+    const statusKey = Object.keys(binding).find((k) => k.endsWith('service_key_status') || k.endsWith('ServiceKeyStatus') || k === 'status');
+    const statusVal = statusKey !== undefined ? String(binding[statusKey] ?? '').toUpperCase() : '';
+    const revokedHeight = parseU64OrZero(binding['revoked_height'] ?? binding['revokedHeight']);
+    if (statusVal.endsWith('REVOKED') || revokedHeight > 0n) continue;
+
+    const boundPubHex = decodeCompressedPubkeyHex(
+      binding['service_pubkey'] ?? binding['servicePubkey'] ?? binding['servicePubKey'],
+    );
+    if (boundPubHex === cleanPubHex) return true;
+
+    const svcAddr = binding['service_address'] ?? binding['serviceAddress'];
+    if (typeof svcAddr === 'string' && derivedAddr !== '' && svcAddr.trim() === derivedAddr) {
+      return true;
+    }
+  }
+
+  return false;
 }

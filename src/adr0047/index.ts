@@ -31,10 +31,18 @@ export {
 export type { MSTLeaf2DInput, MSTLeaf2D, MSTNode2D, MSTProofStep2D, MSTWorkSelection2D } from './mst2d';
 
 export {
+  TASK_TYPE_SPEECH_TRANSCRIPTION,
   ADR0047_TRACK,
   ADR0047_QUANT_SPHERE,
   IVC_ENV_CLASS_MATCH,
   MEDIA_CAS_KINDS,
+  TVP1_ENVELOPE_MAGIC,
+  TVP1_ALG_CHACHA20_POLY1305,
+  TVP1_ALG_AES_256_GCM,
+  TVP1_ALG,
+  DOMAIN_CAS_PARTICIPANT_AUTH_V1,
+  CAS_PARTICIPANT_ROLE,
+  CAS_AUTH_HEADERS,
   isADR0047TrackId,
   isADR0047QuantSphere,
   isMediaCasKind,
@@ -45,6 +53,14 @@ export {
   buildQwenCloneCasOrderInput,
   parseQwenCloneCasOrderInput,
   buildSpeechTranscribeCasOrderInput,
+  parseSpeechTranscribeCasOrderInput,
+  canonicalTVP1AAD,
+  sealTVP1Envelope,
+  openTVP1Envelope,
+  casParticipantAuthDigest,
+  buildCasParticipantAuthHeadersSync,
+  buildCasParticipantAuthHeaders,
+  verifyCasParticipantAuth,
   buildMultimodalCasOrderInput,
 } from './multimodal-cas';
 export type {
@@ -55,6 +71,13 @@ export type {
   QwenCloneCasOrderInputRequest,
   QwenCloneCasOrderInput,
   EncodedCasOrderInput,
+  SpeechTranscribeTask,
+  SpeechTranscribeCasOrderInputRequest,
   SpeechTranscribeCasOrderInput,
+  TVP1Algorithm,
+  SealedTVP1Envelope,
+  CasParticipantRole,
+  CasParticipantAuthInput,
+  SignedCasParticipantAuthHeaders,
   MultimodalCasOrderInput,
 } from './multimodal-cas';

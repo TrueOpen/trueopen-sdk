@@ -46,6 +46,8 @@ export const TASK_TYPE = {
   SPEECH_GENERATION: 8,
   /** Reserved (music and sound generation); no profile accepts it. */
   AUDIO_GENERATION: 9,
+  /** Deterministic greedy speech-to-text & translation (SPEECH_TRANSCRIBE_V1). */
+  SPEECH_TRANSCRIPTION: 10,
 } as const;
 
 /** task.v1.DeadlineLatencyClass. */

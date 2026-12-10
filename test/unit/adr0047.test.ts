@@ -3,13 +3,24 @@ import { describe, expect, it } from 'vitest';
 import {
   ADR0047_QUANT_SPHERE,
   ADR0047_TRACK,
+  CAS_AUTH_HEADERS,
+  CAS_PARTICIPANT_ROLE,
+  DOMAIN_CAS_PARTICIPANT_AUTH_V1,
   DOMAIN_MST_2D_V1,
   IVC_ENV_CLASS_MATCH,
   SUBLEASE_DRAINING_BLOCKS,
   SUBLEASE_ROLLING_EPOCH_SPAN,
   SUBLEASE_ROLLING_WINDOW_SECONDS,
+  TASK_TYPE,
+  TASK_TYPE_SPEECH_TRANSCRIPTION,
+  TVP1_ALG,
+  TVP1_ALG_AES_256_GCM,
+  TVP1_ALG_CHACHA20_POLY1305,
+  TVP1_ENVELOPE_MAGIC,
   TrueOpenError,
   assertVoucherMSTConservation,
+  buildCasParticipantAuthHeaders,
+  buildCasParticipantAuthHeadersSync,
   buildMST2D,
   buildMediaCasDescriptor,
   buildMultimodalCasOrderInput,
@@ -17,18 +28,24 @@ import {
   buildRolling120sSubLeaseCert,
   buildSpeechTranscribeCasOrderInput,
   buildSubLeaseCert,
+  canonicalTVP1AAD,
+  casParticipantAuthDigest,
   encodeVoicePrompt,
   hashSpeechVoicePromptForCas,
   isADR0047QuantSphere,
   isADR0047TrackId,
+  openTVP1Envelope,
   parseMediaCasUri,
   parseQwenCloneCasOrderInput,
+  parseSpeechTranscribeCasOrderInput,
   proveMST2D,
+  sealTVP1Envelope,
   secp256k1PublicKey,
   selectMST2DByWorkOffset,
   signSubLeaseCert,
   signSubLeaseCertSync,
   subLeaseCertDigest,
+  verifyCasParticipantAuth,
   verifyMST2DProof,
   verifyMST2DWorkSelectionProof,
   verifySecp256k1DigestCompact64,
@@ -229,8 +246,9 @@ describe('ADR-0047 v4.0 SubLeaseCert, MST2D & Multimodal CAS (Go wire/dispatch p
     expect(() => assertVoucherMSTConservation(250_000n, 1_250_001n, root5.feeMicro)).toThrow(/does not match/);
   });
 
-  it('enforces Media CAS references, voice_prompt_sha256 for Qwen3-TTS clone orders, and ADR-0047 track types', () => {
-    // Track & quantization sphere support
+  it('[P0-SDK-01] & [P0-SDK-02] enforces exact 4-key qwen-clone and SPEECH_TRANSCRIBE_V1 order inputs without voice_prompt_cas / audio_cas / track / auto', () => {
+    expect(TASK_TYPE_SPEECH_TRANSCRIPTION).toBe(10);
+    expect(TASK_TYPE.SPEECH_TRANSCRIPTION).toBe(10);
     expect(isADR0047TrackId(ADR0047_TRACK.SLP9_VL)).toBe(true);
     expect(isADR0047TrackId(ADR0047_TRACK.SLP9_ENC)).toBe(true);
     expect(isADR0047TrackId(ADR0047_TRACK.IVC4)).toBe(true);
@@ -248,7 +266,8 @@ describe('ADR-0047 v4.0 SubLeaseCert, MST2D & Multimodal CAS (Go wire/dispatch p
     expect(hashedVp.cas.uri).toBe(`cas/voice/${hashedVp.voicePromptSha256}`);
     expect(parseMediaCasUri(hashedVp.cas.uri).sha256Hex).toBe(hashedVp.voicePromptSha256);
 
-    // Valid Qwen3-TTS clone order input using 32-byte hex voice_prompt_sha256 + CAS descriptor
+    // [P0-SDK-01] Qwen3-TTS clone order input MUST have ONLY the 4 exact keys:
+    // {"language", "seed", "text", "voice_prompt_sha256"} and NEVER "voice_prompt_cas"!
     const built = buildQwenCloneCasOrderInput({
       text: 'Hello TrueOpen 3000-GPU network.',
       language: 'English',
@@ -258,13 +277,36 @@ describe('ADR-0047 v4.0 SubLeaseCert, MST2D & Multimodal CAS (Go wire/dispatch p
     });
     expect(built.json).not.toContain('spk_emb');
     expect(built.json).not.toContain('ref_codes');
-    expect(built.json).toContain(`"voice_prompt_sha256":"${hashedVp.voicePromptSha256}"`);
-    expect(built.json).toContain(`"voice_prompt_cas":"cas/voice/${hashedVp.voicePromptSha256}"`);
+    expect(built.json).not.toContain('voice_prompt_cas');
+    expect(Object.keys(JSON.parse(built.json) as Record<string, unknown>).sort()).toEqual([
+      'language',
+      'seed',
+      'text',
+      'voice_prompt_sha256',
+    ]);
+    expect(Object.keys(built.input).sort()).toEqual(['language', 'seed', 'text', 'voicePromptSha256']);
+    expect(built.cas?.uri).toBe(`cas/voice/${hashedVp.voicePromptSha256}`);
 
     const roundTripped = parseQwenCloneCasOrderInput(built.payload);
-    expect(roundTripped.voicePromptSha256).toBe(hashedVp.voicePromptSha256);
-    expect(roundTripped.voicePromptCas.uri).toBe(hashedVp.cas.uri);
-    expect(roundTripped.seed).toBe(42n);
+    expect(roundTripped).toEqual({
+      text: 'Hello TrueOpen 3000-GPU network.',
+      language: 'English',
+      voicePromptSha256: hashedVp.voicePromptSha256,
+      seed: 42n,
+    });
+
+    // parseQwenCloneCasOrderInput MUST reject any payload carrying "voice_prompt_cas"!
+    expect(() =>
+      parseQwenCloneCasOrderInput(
+        JSON.stringify({
+          text: 'Hello',
+          language: 'English',
+          seed: '42',
+          voice_prompt_sha256: hashedVp.voicePromptSha256,
+          voice_prompt_cas: hashedVp.cas.uri,
+        }),
+      ),
+    ).toThrow(/unknown key "voice_prompt_cas"/);
 
     // Strictly forbid inline plaintext voice_prompt / spk_emb / ref_codes!
     for (const badField of [
@@ -309,7 +351,8 @@ describe('ADR-0047 v4.0 SubLeaseCert, MST2D & Multimodal CAS (Go wire/dispatch p
       ),
     ).toThrow(/forbids inline plaintext/);
 
-    // SPEECH_TRANSCRIBE_V1 CAS order input & slp9-vl / ivc4 multimodal CAS order inputs
+    // [P0-SDK-02] SPEECH_TRANSCRIBE_V1 order input MUST have ONLY the 4 exact keys:
+    // {"audio_sha256", "language", "task", "temperature_milli": 0}, NEVER "audio_cas", "track", or language "auto"!
     const audioDesc = buildMediaCasDescriptor({
       kind: 'audio-in',
       bytes: new TextEncoder().encode('RIFF....WAVEfmt '),
@@ -317,11 +360,94 @@ describe('ADR-0047 v4.0 SubLeaseCert, MST2D & Multimodal CAS (Go wire/dispatch p
     });
     const asrOrder = buildSpeechTranscribeCasOrderInput({
       audioCas: audioDesc,
-      language: 'Chinese',
+      task: 'transcribe',
+      language: 'zh',
     });
-    expect(asrOrder.input.track).toBe('SPEECH_TRANSCRIBE_V1');
-    expect(asrOrder.json).toContain(`"audio_cas":"cas/audio-in/${audioDesc.sha256Hex}"`);
+    expect(asrOrder.json).not.toContain('audio_cas');
+    expect(asrOrder.json).not.toContain('track');
+    expect(JSON.parse(asrOrder.json)).toEqual({
+      audio_sha256: audioDesc.sha256Hex,
+      language: 'zh',
+      task: 'transcribe',
+      temperature_milli: 0,
+    });
+    expect(parseSpeechTranscribeCasOrderInput(asrOrder.payload)).toEqual({
+      audioSha256: audioDesc.sha256Hex,
+      task: 'transcribe',
+      language: 'zh',
+      temperatureMilli: 0,
+    });
 
+    const translateOrder = buildSpeechTranscribeCasOrderInput({
+      audioSha256: audioDesc.sha256Hex,
+      task: 'translate',
+      language: 'en',
+      temperatureMilli: 0,
+    });
+    expect(JSON.parse(translateOrder.json)).toEqual({
+      audio_sha256: audioDesc.sha256Hex,
+      language: 'en',
+      task: 'translate',
+      temperature_milli: 0,
+    });
+
+    // Reject language: "auto" / "AUTO", "audio_cas", "track", and non-zero temperature_milli!
+    expect(() =>
+      buildSpeechTranscribeCasOrderInput({
+        audioSha256: audioDesc.sha256Hex,
+        language: 'auto',
+      }),
+    ).toThrow(/forbids language "auto"/);
+    expect(() =>
+      buildSpeechTranscribeCasOrderInput({
+        audioSha256: audioDesc.sha256Hex,
+        language: 'AUTO',
+      }),
+    ).toThrow(/forbids language "auto"/);
+    expect(() =>
+      parseSpeechTranscribeCasOrderInput(
+        JSON.stringify({
+          audio_sha256: audioDesc.sha256Hex,
+          task: 'transcribe',
+          language: 'auto',
+          temperature_milli: 0,
+        }),
+      ),
+    ).toThrow(/forbids language "auto"/);
+    expect(() =>
+      parseSpeechTranscribeCasOrderInput(
+        JSON.stringify({
+          audio_sha256: audioDesc.sha256Hex,
+          audio_cas: audioDesc.uri,
+          task: 'transcribe',
+          language: 'en',
+          temperature_milli: 0,
+        }),
+      ),
+    ).toThrow(/unknown key "audio_cas"/);
+    expect(() =>
+      parseSpeechTranscribeCasOrderInput(
+        JSON.stringify({
+          audio_sha256: audioDesc.sha256Hex,
+          track: 'SPEECH_TRANSCRIBE_V1',
+          task: 'transcribe',
+          language: 'en',
+          temperature_milli: 0,
+        }),
+      ),
+    ).toThrow(/unknown key "track"/);
+    expect(() =>
+      parseSpeechTranscribeCasOrderInput(
+        JSON.stringify({
+          audio_sha256: audioDesc.sha256Hex,
+          task: 'transcribe',
+          language: 'en',
+          temperature_milli: 200,
+        }),
+      ),
+    ).toThrow(/temperature_milli/);
+
+    // slp9-vl / ivc4 multimodal CAS order inputs
     const imgDesc = buildMediaCasDescriptor({
       kind: 'image',
       bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
@@ -337,5 +463,149 @@ describe('ADR-0047 v4.0 SubLeaseCert, MST2D & Multimodal CAS (Go wire/dispatch p
     expect(vlmOrder.input.track).toBe('slp9-vl');
     expect(vlmOrder.input.quantSphere).toBe('W8A8_E4M3_G128');
     expect(vlmOrder.json).toContain(`"media_cas_refs":["cas/image/${imgDesc.sha256Hex}"]`);
+  });
+
+  it('matches Go wire/dispatch TVP1 private MediaCAS envelope and TRUEOPEN_CAS_AUTH_V1 digest/signature byte-for-byte', async () => {
+    expect(TVP1_ENVELOPE_MAGIC).toBe('TVP1');
+    expect(TVP1_ALG.CHACHA20_POLY1305).toBe(1);
+    expect(TVP1_ALG.AES_256_GCM).toBe(2);
+    expect(DOMAIN_CAS_PARTICIPANT_AUTH_V1).toBe('TRUEOPEN_CAS_AUTH_V1');
+
+    const privKey = fromHex('0202020202020202020202020202020202020202020202020202020202020202');
+    const plain = new TextEncoder().encode('trueopen-private-voice-prompt-v1');
+    const taskId = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) taskId[i] = 0xa0 + i;
+    const unixSec = 1_765_350_000n;
+
+    const plainShaHex = 'e6394534afaae29882ccc617543772d251abb7ab95560075e7674055f64807de';
+    const aad = canonicalTVP1AAD('voice', plainShaHex);
+    expect(new TextDecoder().decode(aad)).toBe(`TRUEOPEN_CAS_V1:voice:${plainShaHex}`);
+
+    // Exact byte-for-byte parity with Go wire/dispatch CASParticipantAuthDigest & SignCASParticipantAuth!
+    const digest = casParticipantAuthDigest({
+      kind: 'voice',
+      objectPlainSha256: plainShaHex,
+      taskId,
+      role: CAS_PARTICIPANT_ROLE.WINNER_WORKER,
+      unixSec,
+    });
+    expect(toHex(digest)).toBe('c100710e99fea5a9aebbdd3399531816f1727efa831ff30839e332dac86e38c7');
+
+    const authSync = buildCasParticipantAuthHeadersSync(
+      {
+        kind: 'voice',
+        objectPlainSha256: plainShaHex,
+        taskId,
+        role: CAS_PARTICIPANT_ROLE.WINNER_WORKER,
+        unixSec,
+      },
+      privKey,
+    );
+    expect(authSync.headers[CAS_AUTH_HEADERS.PUBKEY]).toBe(
+      '024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766',
+    );
+    expect(authSync.headers[CAS_AUTH_HEADERS.SIGNATURE]).toBe(
+      '51158acdd753ed4607079e7f6f5b7f9367cbcbc3e5591b2594f4de0468a76cbe38d7c6d14b67b7f21db39e8391e9acc44dd9a612b980d0ad9ad17ff63392cfae',
+    );
+    expect(authSync.headers[CAS_AUTH_HEADERS.ROLE]).toBe('winner_worker');
+    expect(authSync.headers[CAS_AUTH_HEADERS.TIMESTAMP]).toBe('1765350000');
+    expect(authSync.headers[CAS_AUTH_HEADERS.TASK_ID]).toBe(toHex(taskId));
+
+    expect(
+      verifyCasParticipantAuth({
+        pubKeyCompressed: authSync.headers[CAS_AUTH_HEADERS.PUBKEY],
+        kind: 'voice',
+        objectPlainSha256: plainShaHex,
+        taskId,
+        role: authSync.headers[CAS_AUTH_HEADERS.ROLE],
+        unixSec,
+        signature: authSync.headers[CAS_AUTH_HEADERS.SIGNATURE],
+      }),
+    ).toBe(true);
+
+    // Reject unknown role
+    expect(
+      verifyCasParticipantAuth({
+        pubKeyCompressed: authSync.headers[CAS_AUTH_HEADERS.PUBKEY],
+        kind: 'voice',
+        objectPlainSha256: plainShaHex,
+        taskId,
+        role: 'attacker_role',
+        unixSec,
+        signature: authSync.headers[CAS_AUTH_HEADERS.SIGNATURE],
+      }),
+    ).toBe(false);
+
+    const authAsync = await buildCasParticipantAuthHeaders(
+      {
+        kind: 'voice',
+        objectPlainSha256: plainShaHex,
+        taskId,
+        role: CAS_PARTICIPANT_ROLE.PANEL_VERIFIER,
+        unixSec,
+      },
+      {
+        pubKeyCompressed: authSync.pubKeyCompressed,
+        signer: async (d) => secp256k1.sign(d, privKey, { lowS: true }).toCompactRawBytes(),
+      },
+    );
+    expect(
+      verifyCasParticipantAuth({
+        pubKeyCompressed: authAsync.pubKeyCompressed,
+        kind: 'voice',
+        objectPlainSha256: plainShaHex,
+        taskId,
+        role: CAS_PARTICIPANT_ROLE.PANEL_VERIFIER,
+        unixSec,
+        signature: authAsync.signature,
+      }),
+    ).toBe(true);
+
+    // TVP1 round-trip & tamper rejection for both alg=1 (ChaCha20-Poly1305) and alg=2 (AES-256-GCM)
+    const key = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) key[i] = 0x31 + i;
+
+    for (const alg of [TVP1_ALG_CHACHA20_POLY1305, TVP1_ALG_AES_256_GCM] as const) {
+      const sealed = sealTVP1Envelope({
+        alg,
+        key,
+        kind: 'voice',
+        plaintext: plain,
+      });
+      expect(sealed.plainSha256Hex).toBe(plainShaHex);
+      expect(new TextDecoder().decode(sealed.envelope.subarray(0, 4))).toBe('TVP1');
+      expect(sealed.envelope[4]).toBe(alg);
+      expect(sealed.envelope.length).toBe(4 + 1 + 12 + plain.length + 16);
+
+      const opened = openTVP1Envelope({
+        key,
+        kind: 'voice',
+        expectedPlainSha256: plainShaHex,
+        envelope: sealed.envelope,
+      });
+      expect(toHex(opened)).toBe(toHex(plain));
+
+      // Wrong CAS kind changes AAD -> AEAD authentication failure
+      expect(() =>
+        openTVP1Envelope({
+          key,
+          kind: 'audio-in',
+          expectedPlainSha256: plainShaHex,
+          envelope: sealed.envelope,
+        }),
+      ).toThrow(/authentication failed/);
+
+      // Tampered tag byte -> AEAD authentication failure
+      const tampered = new Uint8Array(sealed.envelope);
+      tampered[tampered.length - 1]! ^= 0xff;
+      expect(() =>
+        openTVP1Envelope({
+          key,
+          kind: 'voice',
+          expectedPlainSha256: plainShaHex,
+          envelope: tampered,
+        }),
+      ).toThrow(/authentication failed/);
+    }
   });
 });

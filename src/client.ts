@@ -2508,7 +2508,7 @@ export class TrueOpenClient {
     // image, video or speech input is not text for a tokenizer, so none is counted for it.
     const inputTokenCount =
       this.cfg.inputTokenCounter === undefined || order.taskType === TASK_TYPE.IMAGE_GENERATION || order.taskType === TASK_TYPE.VIDEO_GENERATION ||
-      order.taskType === TASK_TYPE.SPEECH_GENERATION
+      order.taskType === TASK_TYPE.SPEECH_GENERATION || order.taskType === TASK_TYPE.SPEECH_TRANSCRIPTION
         ? undefined
         : inputTokenCountValue(
             await this.cfg.inputTokenCounter({

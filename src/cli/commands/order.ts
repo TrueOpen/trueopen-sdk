@@ -343,6 +343,7 @@ export async function cmdOrderRunFast(
     shieldedSession?: boolean;
     passphraseFile?: string;
     onChunkText?: (text: string) => void;
+    onReset?: () => void;
   },
   deps?: {
     readonly clientOverride?: TrueOpenClient;
@@ -427,6 +428,13 @@ export async function cmdOrderRunFast(
       ...(a.idempotencyKey !== undefined ? { idempotencyKey: a.idempotencyKey } : {}),
     })) {
       if (ev.kind === 'reset') {
+        a.onReset?.();
+        if (a.onChunkText === undefined && !cfg.json && fullText.length > 0) {
+          if (!fullText.endsWith('\n')) {
+            process.stdout.write('\n');
+          }
+          process.stderr.write('[trueopen] pre-record stream reset; discarding provisional prefix and replaying committed output\n');
+        }
         fullText = '';
       } else if (ev.kind === 'chunk') {
         fullText += ev.text;

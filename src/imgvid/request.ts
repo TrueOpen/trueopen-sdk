@@ -42,6 +42,10 @@ export interface ImgvidModel {
   readonly profile?: string;
   /** Optional classifier-free guidance rule on the registry entry (e.g. "none" for CFG-free distilled models). */
   readonly cfgRule?: string;
+  /** Optional ivc4 target latent block size (`b_lat`, defaults to 2 when `profile === "ivc4"`). */
+  readonly bLat?: number;
+  /** Optional ivc4 causal warmup latent window (`w_warmup`, defaults to 2 when `profile === "ivc4"`). */
+  readonly wWarmup?: number;
   /** Optional entry-level minimum guidance_milli (e.g. 1000 for ivc4 / cfg_rule="none"). */
   readonly guidanceMilliMin?: number;
   /** Optional entry-level maximum guidance_milli (e.g. 20000 for ivc4 / cfg_rule="none"). */
@@ -182,6 +186,18 @@ export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
       throw malformed(`${whereModel}.cfg_rule is not a non-empty string`);
     }
     const cfgRule = typeof rawCfgRule === 'string' ? rawCfgRule : undefined;
+    const bLat =
+      m['b_lat'] !== undefined && m['b_lat'] !== null
+        ? positiveInt(m, 'b_lat', whereModel)
+        : profile === 'ivc4'
+          ? 2
+          : undefined;
+    const wWarmup =
+      m['w_warmup'] !== undefined && m['w_warmup'] !== null
+        ? positiveInt(m, 'w_warmup', whereModel)
+        : profile === 'ivc4'
+          ? 2
+          : undefined;
     const explicitMin =
       m['guidance_milli_min'] !== undefined && m['guidance_milli_min'] !== null
         ? positiveInt(m, 'guidance_milli_min', whereModel)
@@ -207,6 +223,8 @@ export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
       ...(orderInput !== undefined ? { orderInput } : {}),
       ...(profile !== undefined ? { profile } : {}),
       ...(cfgRule !== undefined ? { cfgRule } : {}),
+      ...(bLat !== undefined ? { bLat } : {}),
+      ...(wWarmup !== undefined ? { wWarmup } : {}),
       ...(guidanceMilliMin !== undefined ? { guidanceMilliMin } : {}),
       ...(guidanceMilliMax !== undefined ? { guidanceMilliMax } : {}),
       ...(typeof modelId === 'string' ? { modelId } : {}),

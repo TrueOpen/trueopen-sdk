@@ -427,7 +427,6 @@ describe('ShieldedSessionManager Zero-Wait Pre-Proved V2 Groth16 Ticket Pipeline
         refundProvenance: {
           sessionId: refundSessionId,
           payoutSeq: 1n,
-          amount: uniqueRefundAmount.toString(10),
         },
       },
     ]);

@@ -5048,11 +5048,13 @@ export class TrueOpenClient {
         },
       });
     } else if (got.receipt !== undefined) {
+      // Committed bytes verified against on-chain InferReceipt, but no Worker-signed Fin was stored:
+      // never fabricate FinishReasonV1.EOS_TOKEN ('stop') for an unattested termination reason.
       items.push({
         event: {
           kind: 'fin',
-          attested: true,
-          finishReason: FinishReasonV1.EOS_TOKEN,
+          attested: false,
+          finishReason: undefined,
           recorded: true,
         },
       });

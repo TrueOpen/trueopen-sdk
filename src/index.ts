@@ -658,6 +658,7 @@ export type { DispatchRecoveryPolicy, DispatchRecoveryPort } from './transport/d
 export {
   DEFAULT_FAST_HEIGHT_TTL_MS,
   DEFAULT_FAST_MAX_STALE_HEIGHT_MS,
+  DEFAULT_FAST_METADATA_TTL_MS,
   DEFAULT_FAST_ORDER_LIFETIME_BLOCKS,
   FastInferenceSession,
 } from './fast-session';

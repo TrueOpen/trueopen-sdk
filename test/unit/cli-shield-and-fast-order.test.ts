@@ -238,4 +238,127 @@ describe('CLI Shield Wallet Store, Incremental Sync & Anonymous Session Key Pers
     },
     120_000,
   );
+
+  it('[R3-SDK-06] keeps RPC /block_results refund-event discovery disabled by default in cmdShieldSync unless --discover-refund-events is explicitly enabled', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'trueopen-cli-shield-r3-06-'));
+    tempDirs.push(dir);
+
+    const secret = generateShieldSpendSecret();
+    const secretFile = join(dir, 'sk.hex');
+    writeFileSync(secretFile, `0x${toHex(secret)}\n`, { mode: 0o600 });
+
+    const depositAddress = bech32Addr(0x49);
+    const chainId = 'trueopen-localnet-1';
+    const env = { TRUEOPEN_SHIELD_PASSPHRASE: 'correct-horse-battery-staple' };
+
+    const cfgDefault = resolveConfig(
+      {
+        stateDir: join(dir, 'state-default'),
+        chainId,
+        restUrl: 'http://127.0.0.1:1317',
+        rpcUrl: 'http://127.0.0.1:26657',
+        json: true,
+      },
+      env,
+    );
+    await cmdShieldInit(cfgDefault, { depositAddress, secretFile }, env);
+
+    const cfgOptIn = resolveConfig(
+      {
+        stateDir: join(dir, 'state-optin'),
+        chainId,
+        restUrl: 'http://127.0.0.1:1317',
+        rpcUrl: 'http://127.0.0.1:26657',
+        json: true,
+      },
+      env,
+    );
+    await cmdShieldInit(cfgOptIn, { depositAddress, secretFile }, env);
+
+    const keys = deriveShieldKeys(secret);
+    const vk = deriveShieldViewingKey(secret);
+    const refundSessionId = `0x${'dd'.repeat(32)}`;
+    const rhoRefund = generateNoteRandomness();
+    const refundSalt = shieldRefundSaltV1(chainId, refundSessionId, 1n).fr253;
+    const cmRefund = deriveNoteCommitment(
+      450_000n,
+      deriveOwnerBinding(depositAddress, deriveNoteSecret(keys.pk, rhoRefund)),
+      refundSalt,
+    );
+    // Pre-created session refund memo has placeholder amount 0n:
+    const memoRefundZero = encryptShieldMemo(vk, {
+      noteKind: SHIELD_MEMO_NOTE_KIND.REFUND,
+      amount: 0n,
+      rho: rhoRefund,
+    });
+
+    const requestedUrls: string[] = [];
+    const mockFetch: ShieldFetchLike = async (url: string) => {
+      requestedUrls.push(url);
+      if (url.includes('/TrueOpen/shield/v1/notes')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              notes: [
+                {
+                  leaf_index: '0',
+                  note_commitment: hash32Text(cmRefund),
+                  inserted_height: '77',
+                  encrypted_memo: bytesToBase64(memoRefundZero),
+                  refund_provenance: {
+                    session_id: refundSessionId,
+                    payout_seq: '1',
+                  },
+                },
+              ],
+              page: { next_page_token: '' },
+            };
+          },
+        };
+      }
+      if (url.includes('/block_results?height=77')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              result: {
+                finalize_block_events: [
+                  {
+                    type: 'shield.v1.EventShieldRefundNoteInserted',
+                    attributes: [
+                      { key: 'session_id', value: JSON.stringify(refundSessionId) },
+                      { key: 'payout_seq', value: '"1"' },
+                      { key: 'leaf_index', value: '"0"' },
+                      { key: 'amount', value: '{"atomic_units":"450000"}' },
+                    ],
+                  },
+                ],
+              },
+            };
+          },
+        };
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    };
+
+    // 1. Default `shield sync` (without `discoverRefundEvents: true`) MUST NOT query `/block_results` even when `rpcUrl` is configured!
+    const resDefault = (await cmdShieldSync(cfgDefault, {}, { fetch: mockFetch, env })) as {
+      spendableBalance: string;
+    };
+    expect(requestedUrls.some((u) => u.includes('/block_results'))).toBe(false);
+    expect(resDefault.spendableBalance).toBe('0');
+
+    // 2. Explicit opt-in `discoverRefundEvents: true` (`--discover-refund-events`) queries `/block_results?height=77` and recovers 450,000!
+    requestedUrls.length = 0;
+    const resOptIn = (await cmdShieldSync(
+      cfgOptIn,
+      { discoverRefundEvents: true },
+      { fetch: mockFetch, env },
+    )) as { spendableBalance: string };
+    expect(requestedUrls.some((u) => u.includes('/block_results?height=77'))).toBe(true);
+    expect(resOptIn.spendableBalance).toBe('450000');
+  });
 });

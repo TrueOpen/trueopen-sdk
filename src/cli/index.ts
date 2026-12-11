@@ -191,8 +191,14 @@ shield
   .command('sync')
   .option('--passphrase-file <path>', 'passphrase file (or TRUEOPEN_SHIELD_PASSPHRASE)')
   .option('--page-limit <n>', 'sequential /TrueOpen/shield/v1/notes page size', '200')
+  .option(
+    '--discover-refund-events',
+    'opt in to CometBFT /block_results queries for owned refund heights (warning: querying single heights reveals candidate refund heights to the RPC node)',
+  )
   .description('incrementally sync notes & decrypt owned deposit/change/refund memos via 2-Byte View Tag')
-  .action((a: { passphraseFile?: string; pageLimit?: string }) => run((cfg) => cmdShieldSync(cfg, a), false));
+  .action((a: { passphraseFile?: string; pageLimit?: string; discoverRefundEvents?: boolean }) =>
+    run((cfg) => cmdShieldSync(cfg, a), false),
+  );
 shield
   .command('status')
   .option('--passphrase-file <path>', 'passphrase file (or TRUEOPEN_SHIELD_PASSPHRASE)')

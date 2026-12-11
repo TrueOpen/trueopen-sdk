@@ -78,6 +78,8 @@ export const DEFAULT_SHIELD_MAX_ANCHOR_AGE_BLOCKS = 100n;
 export const DEFAULT_SHIELD_SESSION_KEY_EXPIRY_BLOCKS = 5_000n;
 /** Default minimum remaining session-key lifetime required to consume a pre-proved ticket. */
 export const DEFAULT_MIN_SESSION_KEY_REMAINING_BLOCKS = 50n;
+/** Default 5-minute cache TTL (ms) for dynamically fetched `x/shield` params (`R3-SDK-07`). */
+export const DEFAULT_SHIELD_PARAMS_CACHE_TTL_MS = 5 * 60 * 1_000;
 
 const ZERO32 = new Uint8Array(SHIELD_FIELD_BYTES);
 const EMPTY_BYTES = new Uint8Array(0);
@@ -344,6 +346,10 @@ export interface ShieldedSessionManagerConfig {
   readonly relayFeeQuantizationStep?: bigint;
   /** Optional `ShieldRestReader` (or `{ getParams }`) used to auto-load `shieldDenominations` from chain `x/shield` params (`R2-SDK-04`). */
   readonly shieldParamsReader?: Pick<ShieldRestReader, 'getParams'>;
+  /** Optional `ShieldRestReader` instance; automatically serves as the default `shieldParamsReader` when `shieldParamsReader` is omitted (`R3-SDK-07`). */
+  readonly restReader?: Pick<ShieldRestReader, 'getParams'>;
+  /** Cache TTL in milliseconds for `shieldDenominations` fetched from `shieldParamsReader` / `restReader` (default `300_000` = 5 minutes). */
+  readonly shieldParamsCacheTtlMs?: number;
 
   /** Number of pre-proved tickets to maintain in the background pool (default `1`). */
   readonly poolSize?: number;
@@ -431,7 +437,9 @@ export class ShieldedSessionManager {
   private readonly initialDeposit: bigint;
   private readonly relayFee: bigint;
   private cachedAdminReserve: bigint | undefined;
-  private cachedShieldDenominations: readonly bigint[] | undefined;
+  private cachedShieldDenominations:
+    | { readonly values: readonly bigint[]; readonly fetchedAtMs: number; readonly isStatic: boolean }
+    | undefined;
 
   private readonly readyTickets: PreparedShieldedSessionTicket[] = [];
   private readonly prebuiltSessions = new WeakMap<
@@ -609,23 +617,40 @@ export class ShieldedSessionManager {
     readonly shieldDenominations: readonly bigint[];
     readonly relayFeeQuantizationStep: bigint;
   }> {
+    const nowMs = Date.now();
+    const cacheTtlMs = this.cfg.shieldParamsCacheTtlMs ?? DEFAULT_SHIELD_PARAMS_CACHE_TTL_MS;
+    const paramsReader = this.cfg.shieldParamsReader ?? this.cfg.restReader;
+
     let shieldDenominations: readonly bigint[];
     if (override?.shieldDenominations !== undefined) {
       shieldDenominations = normalizeShieldDenominations(override.shieldDenominations);
     } else if (this.cfg.shieldDenominations !== undefined) {
-      if (this.cachedShieldDenominations === undefined) {
-        this.cachedShieldDenominations = normalizeShieldDenominations(this.cfg.shieldDenominations);
+      if (this.cachedShieldDenominations === undefined || !this.cachedShieldDenominations.isStatic) {
+        this.cachedShieldDenominations = {
+          values: normalizeShieldDenominations(this.cfg.shieldDenominations),
+          fetchedAtMs: nowMs,
+          isStatic: true,
+        };
       }
-      shieldDenominations = this.cachedShieldDenominations;
-    } else if (this.cachedShieldDenominations !== undefined) {
-      shieldDenominations = this.cachedShieldDenominations;
-    } else if (this.cfg.shieldParamsReader !== undefined) {
-      const params = await this.cfg.shieldParamsReader.getParams();
-      this.cachedShieldDenominations =
+      shieldDenominations = this.cachedShieldDenominations.values;
+    } else if (
+      this.cachedShieldDenominations !== undefined &&
+      (this.cachedShieldDenominations.isStatic ||
+        nowMs - this.cachedShieldDenominations.fetchedAtMs <= cacheTtlMs)
+    ) {
+      shieldDenominations = this.cachedShieldDenominations.values;
+    } else if (paramsReader !== undefined) {
+      const params = await paramsReader.getParams();
+      const normalized =
         params.shieldDenominations.length > 0
           ? normalizeShieldDenominations(params.shieldDenominations)
           : DEFAULT_SHIELD_DENOMINATIONS;
-      shieldDenominations = this.cachedShieldDenominations;
+      this.cachedShieldDenominations = {
+        values: normalized,
+        fetchedAtMs: Date.now(),
+        isStatic: false,
+      };
+      shieldDenominations = normalized;
     } else {
       shieldDenominations = DEFAULT_SHIELD_DENOMINATIONS;
     }
@@ -682,10 +707,23 @@ export class ShieldedSessionManager {
   private pickCoveringNotes(
     candidates: readonly ShieldWitnessInputNote[],
     requiredTotal: bigint,
+    preferMaxPair = false,
   ): readonly [ShieldWitnessInputNote] | readonly [ShieldWitnessInputNote, ShieldWitnessInputNote] | undefined {
     const sorted = [...candidates]
       .filter((n) => BigInt(n.amount) > 0n)
       .sort((a, b) => (BigInt(b.amount) > BigInt(a.amount) ? 1 : BigInt(b.amount) < BigInt(a.amount) ? -1 : 0));
+
+    if (preferMaxPair) {
+      for (let i = 0; i < sorted.length; i++) {
+        for (let j = i + 1; j < sorted.length; j++) {
+          const a = sorted[i]!;
+          const b = sorted[j]!;
+          if (!bytesEqual(a.nullifier, b.nullifier) && BigInt(a.amount) + BigInt(b.amount) >= requiredTotal) {
+            return [a, b];
+          }
+        }
+      }
+    }
 
     const single = sorted.find((n) => BigInt(n.amount) >= requiredTotal);
     if (single !== undefined) {
@@ -706,6 +744,7 @@ export class ShieldedSessionManager {
   private async selectInputsAndSnapshot(
     requiredTotal: bigint,
     policyOverride?: AnonymitySetPolicy | false,
+    preferMaxPair = false,
   ): Promise<{
     readonly selected: readonly [ShieldWitnessInputNote] | readonly [ShieldWitnessInputNote, ShieldWitnessInputNote];
     readonly merkleRoot: Uint8Array;
@@ -831,12 +870,15 @@ export class ShieldedSessionManager {
       }
     }
 
-    const selected = this.pickCoveringNotes(readyCandidates, requiredTotal);
+    const selected = this.pickCoveringNotes(readyCandidates, requiredTotal, preferMaxPair);
     if (selected !== undefined) {
       return { selected, merkleRoot, currentHeight };
     }
 
-    if (blockedEvaluations.length > 0 && this.pickCoveringNotes(allCandidates, requiredTotal) !== undefined) {
+    if (
+      blockedEvaluations.length > 0 &&
+      this.pickCoveringNotes(allCandidates, requiredTotal, preferMaxPair) !== undefined
+    ) {
       const reasonSet = [...new Set(blockedEvaluations.flatMap((e) => e.reasons))];
       const maxJitter = blockedEvaluations.reduce((mx, e) => Math.max(mx, e.recommendedJitterMs), 0);
       throw new TrueOpenError(
@@ -1468,6 +1510,7 @@ export class ShieldedSessionManager {
     const { selected, merkleRoot, currentHeight } = await this.selectInputsAndSnapshot(
       minRequired,
       options.anonymitySetPolicy,
+      sweepAll && explicitWithdraw === undefined,
     );
 
     // R2-SDK-05: Immediately reserve selected withdrawal input nullifiers in reservedNullifiersHex
@@ -1486,7 +1529,32 @@ export class ShieldedSessionManager {
 
     try {
       const totalIn = selected.reduce((sum, n) => sum + BigInt(n.amount), 0n);
-      const withdrawAmount = sweepAll && explicitWithdraw === undefined ? totalIn - relayFee : explicitWithdraw!;
+      let withdrawAmount: bigint;
+      if (sweepAll && explicitWithdraw === undefined) {
+        const availableAfterFee = totalIn - relayFee;
+        if (availableAfterFee <= 0n) {
+          throw invalidManager(
+            `relayFee (${relayFee.toString(10)}) meets or exceeds selected inputs (${totalIn.toString(10)})`,
+          );
+        }
+        // R3-SDK-07: Pick the largest valid denomination <= (totalIn - relayFee), keeping any
+        // remainder as shielded change; throw SHIELD_WITHDRAW_DENOMINATION_INVALID only when
+        // (totalIn - relayFee) is smaller than the minimum allowed denomination.
+        let largestDenom: bigint | undefined;
+        for (let i = denomPolicy.shieldDenominations.length - 1; i >= 0; i--) {
+          const d = denomPolicy.shieldDenominations[i]!;
+          if (d <= availableAfterFee) {
+            largestDenom = d;
+            break;
+          }
+        }
+        withdrawAmount =
+          largestDenom !== undefined
+            ? largestDenom
+            : assertValidShieldDenomination(availableAfterFee, denomPolicy.shieldDenominations);
+      } else {
+        withdrawAmount = explicitWithdraw!;
+      }
       if (withdrawAmount <= 0n || withdrawAmount + relayFee > totalIn) {
         throw invalidManager(
           `withdrawAmount (${withdrawAmount.toString(10)}) + relayFee (${relayFee.toString(10)}) exceeds selected inputs (${totalIn.toString(10)})`,

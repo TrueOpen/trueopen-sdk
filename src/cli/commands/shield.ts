@@ -407,7 +407,7 @@ export async function cmdShieldInit(
  */
 export async function cmdShieldSync(
   cfg: CliConfig,
-  a: { passphraseFile?: string; pageLimit?: string },
+  a: { passphraseFile?: string; pageLimit?: string; discoverRefundEvents?: boolean },
   deps?: {
     readonly fetch?: ShieldFetchLike;
     readonly refundEventSource?: ShieldRefundEventSource;
@@ -423,7 +423,7 @@ export async function cmdShieldSync(
   });
   const refundEventSource =
     deps?.refundEventSource ??
-    (cfg.rpcUrl !== undefined && cfg.rpcUrl !== ''
+    (a.discoverRefundEvents === true && cfg.rpcUrl !== undefined && cfg.rpcUrl !== ''
       ? createRpcShieldRefundEventSource({ rpcUrl: cfg.rpcUrl, fetch: effectiveFetch })
       : undefined);
   const limit = a.pageLimit !== undefined ? Number(a.pageLimit) : 200;

@@ -521,11 +521,14 @@ export interface ShieldRefundNoteInsertedEventView {
 }
 
 /**
- * Privacy-preserving block-level event reader returning all `shield.v1.EventShieldRefundNoteInserted`
- * events emitted at `height` (typically via CometBFT `/block_results?height=<height>`).
- * Because an entire block's public EndBlocker events are fetched at once (and only for heights
- * where local 2-Byte View Tag + AES-256-GCM decryption already confirmed an owned refund memo),
- * no leaf index or session ID is ever singled out to the RPC operator (`D/F-1`).
+ * Block-level event reader returning all `shield.v1.EventShieldRefundNoteInserted` events emitted
+ * at `height` (typically via CometBFT `/block_results?height=<height>`).
+ *
+ * Privacy note (`R3-SDK-06`): because session refund insertions are sparse across blocks, querying
+ * `/block_results` selectively only for heights containing an owned refund memo can reveal those
+ * candidate refund heights (and any lone `session_id` in that block) to the RPC operator. CLI
+ * `shield sync` therefore keeps RPC refund-event discovery disabled by default unless
+ * `--discover-refund-events` is explicitly passed (or a trusted local RPC node is used).
  */
 export type ShieldRefundEventSource = (
   height: bigint,

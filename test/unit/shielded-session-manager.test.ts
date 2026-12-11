@@ -7,6 +7,7 @@ import { hash32Text } from '../../src/codec/hash32';
 import { bytesToBase64 } from '../../src/codec/wire';
 import { fromHex } from '../../src/util/bytes';
 import {
+  DEFAULT_SHIELD_PARAMS_CACHE_TTL_MS,
   SHIELD_ANONYMITY_SET_INSUFFICIENT,
   SHIELD_ANONYMITY_SET_METADATA_MISSING,
   SHIELD_DEV_ARTIFACT_FORBIDDEN,
@@ -542,8 +543,11 @@ describe('ShieldedSessionManager Zero-Wait Pre-Proved V2 Groth16 Ticket Pipeline
       relayWithdraw: async () => ({ txHash: `0x${'33'.repeat(32)}` }),
     });
 
-    // 1. Non-denomination withdrawAmount (e.g. 300,000 or sweepAll yielding 127,500) MUST fail fast locally
-    // with SHIELD_WITHDRAW_DENOMINATION_INVALID BEFORE proving, EVEN when allowLinkableDustSweep: true!
+    expect(DEFAULT_SHIELD_PARAMS_CACHE_TTL_MS).toBe(300_000);
+
+    // 1. Explicit non-denomination withdrawAmount (300,000) OR sweepAll when (totalIn - relayFee) < minDenom
+    // (e.g. 137,500 - 40,000 = 97,500 < 100,000) MUST fail fast locally with SHIELD_WITHDRAW_DENOMINATION_INVALID
+    // BEFORE proving, EVEN when allowLinkableDustSweep: true!
     await expect(
       manager.prepareWithdrawal({
         withdrawAmount: 300_000n,
@@ -558,7 +562,7 @@ describe('ShieldedSessionManager Zero-Wait Pre-Proved V2 Groth16 Ticket Pipeline
     await expect(
       manager.prepareWithdrawal({
         sweepAll: true,
-        relayFee: 10_000n, // totalIn (137,500) - 10,000 = 127,500 (not in shieldDenominations!)
+        relayFee: 40_000n, // totalIn (137,500) - 40,000 = 97,500 < minDenom (100,000)!
         allowLinkableDustSweep: true,
       }),
     ).rejects.toThrowError(
@@ -567,6 +571,17 @@ describe('ShieldedSessionManager Zero-Wait Pre-Proved V2 Groth16 Ticket Pipeline
       }),
     );
     expect(proveCalls).toBe(0);
+
+    // [R3-SDK-07] sweepAll when (totalIn - relayFee) >= minDenom automatically picks the largest valid
+    // denomination <= (137,500 - 10,000 = 127,500) => 100,000n, keeping 27,500n as shielded change!
+    const sweptRounded = await manager.prepareWithdrawal({
+      sweepAll: true,
+      relayFee: 10_000n,
+      reserveNullifiers: false,
+    });
+    expect(sweptRounded.withdrawAmount).toBe(100_000n);
+    expect(sweptRounded.changeNote.amount).toBe(27_500n);
+    expect(proveCalls).toBe(1);
 
     // 2. Zero-change withdrawal whose relayFee is NOT divisible by 500n (e.g. 137,500 = 100,000 + 37,500 vs
     // low-level witness with 137,219 = 100,000 + 37,219) MUST fail with SHIELD_RELAY_FEE_UNQUANTIZED even with allowLinkableDustSweep: true!
@@ -606,7 +621,7 @@ describe('ShieldedSessionManager Zero-Wait Pre-Proved V2 Groth16 Ticket Pipeline
     });
     expect(changeBearing.changeNote.amount).toBe(25_153n);
     expect(changeBearing.privacyWarning).toBeUndefined();
-    expect(proveCalls).toBe(1);
+    expect(proveCalls).toBe(2);
 
     // 4. Zero-change dust-sweep with valid denomination (100,000) and 500-aligned relayFee (37,500) is blocked by
     // S-4 privacy guard by default, and permitted with privacyWarning when allowLinkableDustSweep: true!
@@ -616,7 +631,7 @@ describe('ShieldedSessionManager Zero-Wait Pre-Proved V2 Groth16 Ticket Pipeline
         relayFee: 37_500n,
       }),
     ).rejects.toThrowError(expect.objectContaining({ code: SHIELD_LINKABLE_DUST_SWEEP_FORBIDDEN }));
-    expect(proveCalls).toBe(1);
+    expect(proveCalls).toBe(2);
 
     let callbackWarning: string | undefined;
     const optedInSweep = await manager.prepareWithdrawal({
@@ -631,10 +646,12 @@ describe('ShieldedSessionManager Zero-Wait Pre-Proved V2 Groth16 Ticket Pipeline
     expect(optedInSweep.changeNote.amount).toBe(0n);
     expect(optedInSweep.privacyWarning).toContain('Privacy linkability warning (S-4)');
     expect(callbackWarning).toBe(optedInSweep.privacyWarning);
-    expect(proveCalls).toBe(2);
+    expect(proveCalls).toBe(3);
 
-    // 5. Dynamic shieldParamsReader loads live chain shieldDenominations (e.g. minDenom = 200,000 -> step = 1,000)
+    // 5. [R3-SDK-07] Configured `restReader` automatically serves as default `shieldParamsReader`
+    // and refreshes cached denominations after `shieldParamsCacheTtlMs` expires!
     let getParamsCalls = 0;
+    let activeDenoms: readonly string[] = ['200000', '1000000'];
     const customParamsManager = new ShieldedSessionManager({
       chainId,
       spendSecret: sk,
@@ -644,13 +661,14 @@ describe('ShieldedSessionManager Zero-Wait Pre-Proved V2 Groth16 Ticket Pipeline
       scanner,
       getCurrentHeight: () => 100n,
       anonymitySetPolicy: false,
-      shieldParamsReader: {
+      shieldParamsCacheTtlMs: 30,
+      restReader: {
         getParams: async () => {
           getParamsCalls++;
           return {
             schemaVersion: 1,
             shieldPaused: false,
-            shieldDenominations: ['200000', '1000000'],
+            shieldDenominations: activeDenoms,
             shieldRootHistoryBlocks: 2000n,
             shieldMinNoteAgeBlocks: 0n,
             shieldPoolCap: '0',
@@ -673,11 +691,28 @@ describe('ShieldedSessionManager Zero-Wait Pre-Proved V2 Groth16 Ticket Pipeline
       relayCreateSession: async (_p, t) => ({ sessionId: t.expectedSessionId }),
     });
 
-    // 100,000 is no longer in ['200000', '1000000']!
+    // 100,000 is not in ['200000', '1000000']!
     await expect(
       customParamsManager.prepareWithdrawal({ withdrawAmount: 100_000n, relayFee: 10_000n }),
     ).rejects.toThrowError(expect.objectContaining({ code: SHIELD_WITHDRAW_DENOMINATION_INVALID }));
     expect(getParamsCalls).toBe(1);
+
+    // Second call within TTL uses cache without re-fetching:
+    await expect(
+      customParamsManager.prepareWithdrawal({ withdrawAmount: 100_000n, relayFee: 10_000n }),
+    ).rejects.toThrowError(expect.objectContaining({ code: SHIELD_WITHDRAW_DENOMINATION_INVALID }));
+    expect(getParamsCalls).toBe(1);
+
+    // After cache TTL expires, updated chain governance denominations are fetched and take effect!
+    activeDenoms = ['100000', '1000000'];
+    await new Promise((r) => setTimeout(r, 45));
+    const afterTtl = await customParamsManager.prepareWithdrawal({
+      withdrawAmount: 100_000n,
+      relayFee: 10_000n,
+      reserveNullifiers: false,
+    });
+    expect(afterTtl.withdrawAmount).toBe(100_000n);
+    expect(getParamsCalls).toBe(2);
   });
 
   it('[R2-SDK-05] reserves selected withdrawal input nullifiers during proving/relaying and releases them on relay failure', async () => {

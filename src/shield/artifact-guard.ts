@@ -8,8 +8,8 @@ export const SHIELD_DEV_ARTIFACT_FORBIDDEN = 'SHIELD_DEV_ARTIFACT_FORBIDDEN' as 
 
 /**
  * Strict allowlist of explicit development / localnet / unit-test chain IDs permitted to use
- * deterministic dev Groth16 `.zkey` / `.vk.bin` artifacts:
- *   - `'testing'`, `'localnet'`, `'devnet'`
+ * deterministic dev Groth16 `.zkey` / `.vk.bin` artifacts (matching `node` `x/shield/types/mainnet_guard.go` 1-to-1):
+ *   - `'testing'`, `'localnet'`, `'devnet'`, `'node-simapp'`
  *   - `'trueopen-devnet-*'`, `'trueopen-localnet-*'`, `'trueopen-e2e-*'`, `'trueopen-test-*'`
  *
  * EVERY other chain ID (including `undefined`, empty string, whitespace, uppercase anomalies,
@@ -17,9 +17,13 @@ export const SHIELD_DEV_ARTIFACT_FORBIDDEN = 'SHIELD_DEV_ARTIFACT_FORBIDDEN' as 
  * or custom chain names) is treated fail-closed as production/mainnet and REJECTS dev artifacts.
  */
 export const ALLOWED_DEV_SHIELD_CHAIN_ID_RE =
-  /^(?:testing|localnet|devnet|trueopen-(?:devnet|localnet|e2e|test)-[a-z0-9][a-z0-9._-]*)$/;
+  /^(?:testing|localnet|devnet|node-simapp|trueopen-(?:devnet|localnet|e2e|test)-[a-z0-9._-]+)$/;
 
-/** Legacy export retained for callers inspecting mainnet pattern examples. */
+/**
+ * @deprecated Retained only for backwards export compatibility; NOT used for guard decisions.
+ * Always use {@link isMainnetShieldChainId} (`!isAllowedDevShieldChainId(chainId)`) as the sole
+ * authoritative fail-closed production/mainnet ChainID predicate.
+ */
 export const MAINNET_SHIELD_CHAIN_ID_RE = /^trueopen-mainnet|^trueopen-[1-9][0-9]*$|^trueopen$/;
 
 /**
@@ -73,8 +77,8 @@ const HEX64_RE = /^(?:0x)?([0-9a-fA-F]{64})$/;
 /**
  * Returns `true` ONLY when `chainId` is an exact, canonical lowercase test/devnet chain ID
  * on the strict allowlist (`trueopen-devnet-*`, `trueopen-localnet-*`, `trueopen-e2e-*`,
- * `trueopen-test-*`, `testing`, `localnet`, `devnet`). Leading/trailing whitespace, empty
- * strings, `undefined`, uppercase variants, and all other chain IDs return `false`.
+ * `trueopen-test-*`, `testing`, `localnet`, `devnet`, `node-simapp`). Leading/trailing whitespace,
+ * empty strings, `undefined`, uppercase variants, and all other chain IDs return `false`.
  */
 export function isAllowedDevShieldChainId(chainId?: string): boolean {
   if (typeof chainId !== 'string' || chainId.length === 0) return false;

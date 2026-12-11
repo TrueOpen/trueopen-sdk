@@ -2235,16 +2235,24 @@ export class TrueOpenClient {
       if (!isTaskNotFound(err)) throw err;
     }
     if (chainTaskHash !== record.taskHash) {
+      const hasConflictHash = typeof chainTaskHash === 'string' && chainTaskHash !== '';
       throw new TrueOpenError(
         'SDK_LOCAL',
         'SDK_LOCAL_IDEMPOTENCY_SEQUENCE_CONSUMED',
-        `order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} was consumed by ` +
-          (chainTaskHash === undefined ? 'a cancel (the chain has no task for it)' : `another order (task_hash ${chainTaskHash})`) +
-          `, not by the recorded order ${record.taskHash}`,
+        hasConflictHash
+          ? `order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} was consumed by another order (task_hash ${chainTaskHash}), not by the recorded order ${record.taskHash}`
+          : `chain next_expected_sequence advanced past order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)}, while task ${record.taskId} is not yet observable via taskReader (possible indexer lag or on-chain cancel)`,
         {
           category: 'conflict',
-          details: { orderSequence, taskHash: chainTaskHash, recordedTaskHash: record.taskHash },
-          userAction: 'place the order again under a new idempotency key (it takes the next free sequence)',
+          details: {
+            orderSequence,
+            taskHash: chainTaskHash,
+            recordedTaskHash: record.taskHash,
+            provenHashConflict: hasConflictHash,
+          },
+          userAction: hasConflictHash
+            ? 'place the order again under a new idempotency key (it takes the next free sequence)'
+            : 'retry with the same idempotency key first in case taskReader lagged behind querySession; only use a new idempotency key after confirming the sequence was cancelled on chain',
         },
       );
     }

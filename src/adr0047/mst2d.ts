@@ -87,11 +87,24 @@ function normalizePayloadHash32(value: Uint8Array | string): Uint8Array {
   return out;
 }
 
+function assertValidMST2DDimensions(feeMicro: bigint, auditWorkTokens: bigint): void {
+  if (feeMicro > 0n && auditWorkTokens === 0n) {
+    throw new TrueOpenError(
+      'SDK_LOCAL',
+      'SDK_LOCAL_MST2D_ZERO_WORK_PAID_LEAF',
+      'dispatch: mst2d leaf has positive fee with zero audit work',
+    );
+  }
+}
+
 function normalizeLeaf(input: MSTLeaf2DInput): MSTLeaf2D {
+  const feeMicro = toU64('feeMicro', input.feeMicro);
+  const auditWorkTokens = toU64('auditWorkTokens', input.auditWorkTokens);
+  assertValidMST2DDimensions(feeMicro, auditWorkTokens);
   return {
     payloadHash: normalizePayloadHash32(input.payloadHash),
-    feeMicro: toU64('feeMicro', input.feeMicro),
-    auditWorkTokens: toU64('auditWorkTokens', input.auditWorkTokens),
+    feeMicro,
+    auditWorkTokens,
   };
 }
 
@@ -141,6 +154,8 @@ export function mst2DParentNode(left: MSTNode2D, right: MSTNode2D, domain: strin
   if (left.hash.length !== 32 || right.hash.length !== 32) {
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_MST2D_INVALID', 'MSTNode2D hash must be 32 bytes');
   }
+  assertValidMST2DDimensions(left.feeMicro, left.auditWorkTokens);
+  assertValidMST2DDimensions(right.feeMicro, right.auditWorkTokens);
   const feeSum = checkedAddU64(left.feeMicro, right.feeMicro);
   const workSum = checkedAddU64(left.auditWorkTokens, right.auditWorkTokens);
   const framed = treeDomainBytes(domain);
@@ -269,7 +284,12 @@ export function verifyMST2DProof(params: {
   } catch {
     return { valid: false, workBefore: 0n };
   }
-  if (count === 0n || index >= count || params.root.hash.length !== 32) {
+  if (
+    count === 0n ||
+    index >= count ||
+    params.root.hash.length !== 32 ||
+    (params.root.feeMicro > 0n && params.root.auditWorkTokens === 0n)
+  ) {
     return { valid: false, workBefore: 0n };
   }
 

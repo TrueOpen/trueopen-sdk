@@ -934,6 +934,102 @@ export function buildMergeSplitV2Witness(params: MergeSplitV2WitnessParams): Shi
   });
 }
 
+export const SHIELD_LINKABLE_DUST_SWEEP_FORBIDDEN = 'SHIELD_LINKABLE_DUST_SWEEP_FORBIDDEN' as const;
+export const DEFAULT_SHIELD_DENOMINATION_QUANTUM = 100_000n;
+export const DEFAULT_SHIELD_RELAY_FEE_QUANTUM = 10_000n;
+
+export interface DustSweepPrivacyCheckInput {
+  readonly withdrawAmount: bigint | string;
+  readonly relayFee: bigint | string;
+  readonly changeAmount: bigint | string;
+  /** `true` when any spent input note carries a non-zero session refund salt / provenance. */
+  readonly hasRefundInput?: boolean;
+  /** Denomination bucket quantum required for unlinkable zero-change withdrawals (default `100_000n`). */
+  readonly denominationQuantum?: bigint;
+  /** Relay fee bucket quantum required for unlinkable zero-change withdrawals (default `10_000n`). */
+  readonly relayFeeQuantum?: bigint;
+  /**
+   * Explicit caller opt-in acknowledging that a unique-amount or refund-note zero-change dust-sweep
+   * publicly links `recipientAddress` (`== depositAddress`) to the source session refund fingerprint.
+   */
+  readonly allowLinkableDustSweep?: boolean;
+}
+
+export interface DustSweepPrivacyCheckResult {
+  readonly linkable: boolean;
+  readonly warning?: string;
+}
+
+/**
+ * Guards zero-change (`changeAmount == 0`) withdrawals against `S-4` amount-fingerprint linkability:
+ * in `ShieldJoinSplitV2`, `recipientAddress` is circuit-locked to `depositAddress`, and
+ * `sum(inputs) == withdrawAmount + relayFee` are both public on-chain. Sweeping a unique-amount
+ * note (or a public session refund note) with zero change leaks the exact remainder modulo the
+ * denomination bucket unless both `withdrawAmount` and `relayFee` are quantized to standard buckets.
+ */
+export function assertUnlinkableWithdrawAmounts(input: DustSweepPrivacyCheckInput): DustSweepPrivacyCheckResult {
+  const withdrawAmt = BigInt(u64ToDecimal('withdrawAmount', input.withdrawAmount));
+  const feeAmt = BigInt(u64ToDecimal('relayFee', input.relayFee));
+  const changeAmt = BigInt(u64ToDecimal('changeAmount', input.changeAmount));
+  if (changeAmt > 0n) {
+    return { linkable: false };
+  }
+
+  const denomQuantum = input.denominationQuantum ?? DEFAULT_SHIELD_DENOMINATION_QUANTUM;
+  const feeQuantum = input.relayFeeQuantum ?? DEFAULT_SHIELD_RELAY_FEE_QUANTUM;
+  if (denomQuantum <= 0n || feeQuantum <= 0n) {
+    throw invalidGroth16('denominationQuantum and relayFeeQuantum must be positive');
+  }
+
+  const unquantizedWithdraw = withdrawAmt % denomQuantum !== 0n;
+  const unquantizedFee = feeAmt % feeQuantum !== 0n;
+  const refundZeroChange = input.hasRefundInput === true;
+
+  if (!unquantizedWithdraw && !unquantizedFee && !refundZeroChange) {
+    return { linkable: false };
+  }
+
+  const reasons: string[] = [];
+  if (unquantizedWithdraw) {
+    reasons.push(
+      `withdrawAmount (${withdrawAmt.toString(10)}) is not a multiple of denominationQuantum (${denomQuantum.toString(10)})`,
+    );
+  }
+  if (unquantizedFee) {
+    reasons.push(
+      `relayFee (${feeAmt.toString(10)}) is not quantized to relayFeeQuantum (${feeQuantum.toString(10)})`,
+    );
+  }
+  if (refundZeroChange) {
+    reasons.push('zero-change sweep directly spends a session refund note whose exact refund amount is public on-chain');
+  }
+
+  const warning =
+    `Privacy linkability warning (S-4): zero-change dust-sweep reveals public outflow (${withdrawAmt.toString(10)}) + ` +
+    `relayFee (${feeAmt.toString(10)}) to depositAddress (${reasons.join('; ')}), which can correlate your deposit ` +
+    'address with a closed shielded session.';
+
+  if (input.allowLinkableDustSweep !== true) {
+    throw new TrueOpenError(
+      'SDK_LOCAL',
+      SHIELD_LINKABLE_DUST_SWEEP_FORBIDDEN,
+      `${warning} Quantize withdrawAmount/relayFee with a non-zero change note (or merge-split first), or pass allowLinkableDustSweep: true to acknowledge linkability.`,
+      {
+        category: 'invalid',
+        details: {
+          withdrawAmount: withdrawAmt.toString(10),
+          relayFee: feeAmt.toString(10),
+          denominationQuantum: denomQuantum.toString(10),
+          relayFeeQuantum: feeQuantum.toString(10),
+          hasRefundInput: refundZeroChange,
+        },
+      },
+    );
+  }
+
+  return { linkable: true, warning };
+}
+
 export interface WithdrawV2WitnessParams extends SynthesizeDummyInputOptions {
   readonly sk: Uint8Array;
   readonly depositAddress: string | Uint8Array;
@@ -949,9 +1045,15 @@ export interface WithdrawV2WitnessParams extends SynthesizeDummyInputOptions {
   readonly changeRho?: Uint8Array;
   readonly changeCommitment: Uint8Array;
   readonly bindingHashFr: Uint8Array;
+  /** Explicit opt-in required to allow unquantized or refund-note zero-change dust-sweeps (`S-4`). */
+  readonly allowLinkableDustSweep?: boolean;
+  readonly denominationQuantum?: bigint;
+  readonly relayFeeQuantum?: bigint;
+  /** Optional callback invoked with a privacy warning when `allowLinkableDustSweep: true` permits a linkable dust-sweep. */
+  readonly onPrivacyWarning?: (warning: string) => void;
 }
 
-/** Ergonomic `WITHDRAW` (`action_kind = 4`) witness builder for `ShieldJoinSplitV2` (supports Dust-Sweep zero-change full exit). */
+/** Ergonomic `WITHDRAW` (`action_kind = 4`) witness builder for `ShieldJoinSplitV2` (enforces `S-4` Dust-Sweep Fingerprint Guard by default). */
 export function buildWithdrawV2Witness(params: WithdrawV2WitnessParams): ShieldCircuitWitness {
   const recRaw20 =
     params.recipientAddress !== undefined
@@ -961,7 +1063,7 @@ export function buildWithdrawV2Witness(params: WithdrawV2WitnessParams): ShieldC
       : params.depositAddress instanceof Uint8Array
         ? params.depositAddress
         : canonicalAccountAddressBytes('deposit_address', params.depositAddress);
-  return buildUniversalJoinSplitWitness({
+  const witness = buildUniversalJoinSplitWitness({
     sk: params.sk,
     depositAddress: params.depositAddress,
     merkleRoot: params.merkleRoot,
@@ -981,6 +1083,21 @@ export function buildWithdrawV2Witness(params: WithdrawV2WitnessParams): ShieldC
     ...(params.dummyRho !== undefined ? { dummyRho: params.dummyRho } : {}),
     ...(params.dummyLeafIndex !== undefined ? { dummyLeafIndex: params.dummyLeafIndex } : {}),
   });
+
+  const hasRefundInput = params.inputs.some((n) => n.salt !== undefined && !isZero32(n.salt));
+  const check = assertUnlinkableWithdrawAmounts({
+    withdrawAmount: params.withdrawAmount,
+    relayFee: params.relayFee,
+    changeAmount: params.changeAmount,
+    hasRefundInput,
+    ...(params.denominationQuantum !== undefined ? { denominationQuantum: params.denominationQuantum } : {}),
+    ...(params.relayFeeQuantum !== undefined ? { relayFeeQuantum: params.relayFeeQuantum } : {}),
+    ...(params.allowLinkableDustSweep !== undefined ? { allowLinkableDustSweep: params.allowLinkableDustSweep } : {}),
+  });
+  if (check.warning !== undefined) {
+    params.onPrivacyWarning?.(check.warning);
+  }
+  return witness;
 }
 
 // ---------------------------------------------------------------------------

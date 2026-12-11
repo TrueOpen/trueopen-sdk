@@ -119,6 +119,10 @@ export {
   SHIELD_V2_OUTPUT_COUNT,
   SHIELD_V2_PUBLIC_INPUT_COUNT,
   SHIELD_V2_ACTION_KIND,
+  SHIELD_LINKABLE_DUST_SWEEP_FORBIDDEN,
+  DEFAULT_SHIELD_DENOMINATION_QUANTUM,
+  DEFAULT_SHIELD_RELAY_FEE_QUANTUM,
+  assertUnlinkableWithdrawAmounts,
   encodeSnarkjsProofToGnark128,
   encodeSnarkjsVkToGnarkBytes,
   buildCreateSessionWitness,
@@ -157,6 +161,8 @@ export type {
   DepositSessionV2WitnessParams,
   MergeSplitV2WitnessParams,
   WithdrawV2WitnessParams,
+  DustSweepPrivacyCheckInput,
+  DustSweepPrivacyCheckResult,
 } from './groth16';
 export {
   SHIELD_VIEWING_KEY_DOMAIN,
@@ -186,6 +192,7 @@ export {
   DEFAULT_RELAY_JITTER_BASE_MS,
   DEFAULT_RELAY_JITTER_MIN_MS,
   DEFAULT_RELAY_JITTER_MAX_MS,
+  SHIELD_ANONYMITY_SET_INSUFFICIENT,
   recommendRelayJitterMs,
   evaluateSpendPrivacy,
   ShieldWalletScanner,
@@ -194,6 +201,7 @@ export type {
   RecommendRelayJitterOptions,
   SpendPrivacyWaitReason,
   SpendPrivacyPolicy,
+  AnonymitySetPolicy,
   EvaluateSpendPrivacyInput,
   SpendPrivacyEvaluation,
   TrackedShieldNote,
@@ -236,7 +244,11 @@ export {
   ShieldedSessionManager,
 } from './session-manager';
 export type {
+  ShieldNoteSourceInputNote,
   ShieldNoteSourceSnapshot,
+  PrepareShieldWithdrawalOptions,
+  PreparedShieldWithdrawal,
+  ShieldedWithdrawOutcome,
   PreparedShieldedChangeNote,
   PreparedShieldedRefundTarget,
   PreparedShieldedSessionTicket,

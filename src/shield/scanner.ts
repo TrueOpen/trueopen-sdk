@@ -34,6 +34,7 @@ export const DEFAULT_MIN_ANONYMITY_SET_DELTA = 5n;
 export const DEFAULT_RELAY_JITTER_BASE_MS = 1_500;
 export const DEFAULT_RELAY_JITTER_MIN_MS = 250;
 export const DEFAULT_RELAY_JITTER_MAX_MS = 60_000;
+export const SHIELD_ANONYMITY_SET_INSUFFICIENT = 'SHIELD_ANONYMITY_SET_INSUFFICIENT' as const;
 
 // 72-byte minimum memo always encodes to >= 96 base64 characters.
 const MIN_MEMO_BASE64_CHARS = 96;
@@ -98,6 +99,8 @@ export interface SpendPrivacyPolicy {
   /** When `true`, recommends a non-zero anti-correlation timing jitter even when ready. */
   readonly alwaysJitter?: boolean;
 }
+
+export type AnonymitySetPolicy = SpendPrivacyPolicy;
 
 export interface EvaluateSpendPrivacyInput extends SpendPrivacyPolicy {
   readonly noteLeafIndex: bigint;

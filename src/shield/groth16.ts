@@ -935,8 +935,116 @@ export function buildMergeSplitV2Witness(params: MergeSplitV2WitnessParams): Shi
 }
 
 export const SHIELD_LINKABLE_DUST_SWEEP_FORBIDDEN = 'SHIELD_LINKABLE_DUST_SWEEP_FORBIDDEN' as const;
+export const SHIELD_WITHDRAW_DENOMINATION_INVALID = 'SHIELD_WITHDRAW_DENOMINATION_INVALID' as const;
+export const SHIELD_RELAY_FEE_UNQUANTIZED = 'SHIELD_RELAY_FEE_UNQUANTIZED' as const;
+export const DEFAULT_SHIELD_DENOMINATIONS = [
+  100_000n,
+  500_000n,
+  1_000_000n,
+  5_000_000n,
+  10_000_000n,
+  50_000_000n,
+  100_000_000n,
+] as const;
+export const DEFAULT_SHIELD_RELAY_FEE_STEP = 500n;
 export const DEFAULT_SHIELD_DENOMINATION_QUANTUM = 100_000n;
 export const DEFAULT_SHIELD_RELAY_FEE_QUANTUM = 10_000n;
+
+/**
+ * Normalizes and validates an allowed shield denomination set (positive uint64 atomic units,
+ * deduplicated and sorted ascending; defaults to the canonical 7-tier `DEFAULT_SHIELD_DENOMINATIONS`).
+ */
+export function normalizeShieldDenominations(
+  denominations?: readonly (bigint | string)[],
+): readonly bigint[] {
+  if (denominations === undefined) {
+    return DEFAULT_SHIELD_DENOMINATIONS;
+  }
+  if (denominations.length === 0) {
+    throw invalidGroth16('shieldDenominations must be non-empty');
+  }
+  const uniq = new Set<bigint>();
+  for (let i = 0; i < denominations.length; i++) {
+    const val = BigInt(u64ToDecimal(`shieldDenominations[${i}]`, denominations[i]!));
+    if (val <= 0n) {
+      throw invalidGroth16(`shieldDenominations[${i}] must be positive`);
+    }
+    uniq.add(val);
+  }
+  return [...uniq].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/**
+ * Derives the active chain relay-fee quantization step (`min(denominations) / 200` when divisible
+ * by `200`, else `1n` — `500n` under `DEFAULT_SHIELD_DENOMINATIONS`), matching `node`
+ * `x/shield/types/params.go:RelayFeeQuantizationStep()` 1-to-1.
+ */
+export function deriveRelayFeeQuantizationStep(
+  denominations?: readonly (bigint | string)[],
+): bigint {
+  const norm = normalizeShieldDenominations(denominations);
+  const minDenom = norm[0]!;
+  return minDenom >= 200n && minDenom % 200n === 0n ? minDenom / 200n : 1n;
+}
+
+/**
+ * Validates that `withdrawAmount` is an exact member of the active `shieldDenominations` set
+ * before spending CPU on Groth16 proving or exposing nullifiers to a relayer (`R2-SDK-04`).
+ */
+export function assertValidShieldDenomination(
+  withdrawAmount: bigint | string,
+  denominations?: readonly (bigint | string)[],
+): bigint {
+  const withdrawAmt = BigInt(u64ToDecimal('withdrawAmount', withdrawAmount));
+  const norm = normalizeShieldDenominations(denominations);
+  if (!norm.includes(withdrawAmt)) {
+    const allowedText = norm.map((d) => d.toString(10)).join(', ');
+    throw new TrueOpenError(
+      'SDK_LOCAL',
+      SHIELD_WITHDRAW_DENOMINATION_INVALID,
+      `shield withdrawal: withdrawAmount (${withdrawAmt.toString(10)}) is not in allowed shieldDenominations ([${allowedText}]); choose an exact allowed denomination and keep any remainder in a non-zero change note`,
+      {
+        category: 'invalid',
+        details: {
+          withdrawAmount: withdrawAmt.toString(10),
+          allowedDenominations: norm.map((d) => d.toString(10)),
+        },
+      },
+    );
+  }
+  return withdrawAmt;
+}
+
+/**
+ * Validates that `relayFee` is quantized to the chain's active `relayFeeQuantizationStep`
+ * (`minDenom / 200` = `500n` by default) on every `ACTIVE` spend (`R2-SDK-04`).
+ */
+export function assertValidShieldRelayFee(
+  relayFee: bigint | string,
+  quantizationStep?: bigint,
+  denominations?: readonly (bigint | string)[],
+): bigint {
+  const feeAmt = BigInt(u64ToDecimal('relayFee', relayFee));
+  const step = quantizationStep ?? deriveRelayFeeQuantizationStep(denominations);
+  if (step <= 0n) {
+    throw invalidGroth16('relayFeeQuantizationStep must be positive');
+  }
+  if (feeAmt > 0n && feeAmt % step !== 0n) {
+    throw new TrueOpenError(
+      'SDK_LOCAL',
+      SHIELD_RELAY_FEE_UNQUANTIZED,
+      `shield spend: relayFee (${feeAmt.toString(10)}) is not a multiple of active relayFeeQuantizationStep (${step.toString(10)}); quantize relayFee to ${step.toString(10)} and retain any sub-step remainder in a change note`,
+      {
+        category: 'invalid',
+        details: {
+          relayFee: feeAmt.toString(10),
+          relayFeeQuantizationStep: step.toString(10),
+        },
+      },
+    );
+  }
+  return feeAmt;
+}
 
 export interface DustSweepPrivacyCheckInput {
   readonly withdrawAmount: bigint | string;
@@ -944,6 +1052,10 @@ export interface DustSweepPrivacyCheckInput {
   readonly changeAmount: bigint | string;
   /** `true` when any spent input note carries a non-zero session refund salt / provenance. */
   readonly hasRefundInput?: boolean;
+  /** Allowed on-chain shield denominations (defaults to canonical 7-tier `DEFAULT_SHIELD_DENOMINATIONS`). */
+  readonly shieldDenominations?: readonly (bigint | string)[];
+  /** On-chain active relay-fee quantization step (defaults to `min(shieldDenominations) / 200` = `500n`). */
+  readonly relayFeeQuantizationStep?: bigint;
   /** Denomination bucket quantum required for unlinkable zero-change withdrawals (default `100_000n`). */
   readonly denominationQuantum?: bigint;
   /** Relay fee bucket quantum required for unlinkable zero-change withdrawals (default `10_000n`). */
@@ -951,6 +1063,7 @@ export interface DustSweepPrivacyCheckInput {
   /**
    * Explicit caller opt-in acknowledging that a unique-amount or refund-note zero-change dust-sweep
    * publicly links `recipientAddress` (`== depositAddress`) to the source session refund fingerprint.
+   * Note: on-chain denomination membership and `relayFeeQuantizationStep` (`500n`) rules still apply!
    */
   readonly allowLinkableDustSweep?: boolean;
 }
@@ -961,19 +1074,31 @@ export interface DustSweepPrivacyCheckResult {
 }
 
 /**
- * Guards zero-change (`changeAmount == 0`) withdrawals against `S-4` amount-fingerprint linkability:
- * in `ShieldJoinSplitV2`, `recipientAddress` is circuit-locked to `depositAddress`, and
- * `sum(inputs) == withdrawAmount + relayFee` are both public on-chain. Sweeping a unique-amount
- * note (or a public session refund note) with zero change leaks the exact remainder modulo the
- * denomination bucket unless both `withdrawAmount` and `relayFee` are quantized to standard buckets.
+ * Enforces on-chain denomination / zero-change relay-fee quantization pre-checks (`R2-SDK-04`)
+ * and the stricter zero-change (`changeAmount == 0`) `S-4` amount-fingerprint privacy guard:
+ * 1. `withdrawAmount` MUST be an exact member of `shieldDenominations` on all withdrawals
+ *    (regardless of `changeAmount` or `allowLinkableDustSweep`).
+ * 2. Normal change-bearing withdrawals (`changeAmount > 0`) allow any valid non-negative `relayFee`
+ *    accepted by the relayer (`<= ShieldRelayFeeMax`).
+ * 3. Zero-change withdrawals (`changeAmount == 0`) MUST satisfy `relayFee % relayFeeQuantizationStep === 0n`
+ *    (`500n` by default, even when `allowLinkableDustSweep: true`), AND also enforce the `S-4`
+ *    privacy guard (`relayFee % relayFeeQuantum === 0n` and `!hasRefundInput` unless
+ *    `allowLinkableDustSweep: true` is passed).
  */
 export function assertUnlinkableWithdrawAmounts(input: DustSweepPrivacyCheckInput): DustSweepPrivacyCheckResult {
-  const withdrawAmt = BigInt(u64ToDecimal('withdrawAmount', input.withdrawAmount));
+  const withdrawAmt = assertValidShieldDenomination(input.withdrawAmount, input.shieldDenominations);
   const feeAmt = BigInt(u64ToDecimal('relayFee', input.relayFee));
   const changeAmt = BigInt(u64ToDecimal('changeAmount', input.changeAmount));
   if (changeAmt > 0n) {
     return { linkable: false };
   }
+
+  // Zero-change withdrawal: node strictly enforces relay_fee % relayFeeQuantizationStep == 0 (500n).
+  assertValidShieldRelayFee(
+    feeAmt,
+    input.relayFeeQuantizationStep,
+    input.shieldDenominations,
+  );
 
   const denomQuantum = input.denominationQuantum ?? DEFAULT_SHIELD_DENOMINATION_QUANTUM;
   const feeQuantum = input.relayFeeQuantum ?? DEFAULT_SHIELD_RELAY_FEE_QUANTUM;
@@ -1010,10 +1135,12 @@ export function assertUnlinkableWithdrawAmounts(input: DustSweepPrivacyCheckInpu
     'address with a closed shielded session.';
 
   if (input.allowLinkableDustSweep !== true) {
+    const activeStep =
+      input.relayFeeQuantizationStep ?? deriveRelayFeeQuantizationStep(input.shieldDenominations);
     throw new TrueOpenError(
       'SDK_LOCAL',
       SHIELD_LINKABLE_DUST_SWEEP_FORBIDDEN,
-      `${warning} Quantize withdrawAmount/relayFee with a non-zero change note (or merge-split first), or pass allowLinkableDustSweep: true to acknowledge linkability.`,
+      `${warning} Withdraw an allowed denomination with a quantized relayFee and keep any remainder in a non-zero change note (or pass allowLinkableDustSweep: true when relayFee is already a multiple of ${activeStep.toString(10)}).`,
       {
         category: 'invalid',
         details: {
@@ -1021,6 +1148,7 @@ export function assertUnlinkableWithdrawAmounts(input: DustSweepPrivacyCheckInpu
           relayFee: feeAmt.toString(10),
           denominationQuantum: denomQuantum.toString(10),
           relayFeeQuantum: feeQuantum.toString(10),
+          relayFeeQuantizationStep: activeStep.toString(10),
           hasRefundInput: refundZeroChange,
         },
       },
@@ -1047,13 +1175,15 @@ export interface WithdrawV2WitnessParams extends SynthesizeDummyInputOptions {
   readonly bindingHashFr: Uint8Array;
   /** Explicit opt-in required to allow unquantized or refund-note zero-change dust-sweeps (`S-4`). */
   readonly allowLinkableDustSweep?: boolean;
+  readonly shieldDenominations?: readonly (bigint | string)[];
+  readonly relayFeeQuantizationStep?: bigint;
   readonly denominationQuantum?: bigint;
   readonly relayFeeQuantum?: bigint;
   /** Optional callback invoked with a privacy warning when `allowLinkableDustSweep: true` permits a linkable dust-sweep. */
   readonly onPrivacyWarning?: (warning: string) => void;
 }
 
-/** Ergonomic `WITHDRAW` (`action_kind = 4`) witness builder for `ShieldJoinSplitV2` (enforces `S-4` Dust-Sweep Fingerprint Guard by default). */
+/** Ergonomic `WITHDRAW` (`action_kind = 4`) witness builder for `ShieldJoinSplitV2` (enforces `R2-SDK-04` denomination/step checks and `S-4` Dust-Sweep Fingerprint Guard). */
 export function buildWithdrawV2Witness(params: WithdrawV2WitnessParams): ShieldCircuitWitness {
   const recRaw20 =
     params.recipientAddress !== undefined
@@ -1090,6 +1220,10 @@ export function buildWithdrawV2Witness(params: WithdrawV2WitnessParams): ShieldC
     relayFee: params.relayFee,
     changeAmount: params.changeAmount,
     hasRefundInput,
+    ...(params.shieldDenominations !== undefined ? { shieldDenominations: params.shieldDenominations } : {}),
+    ...(params.relayFeeQuantizationStep !== undefined
+      ? { relayFeeQuantizationStep: params.relayFeeQuantizationStep }
+      : {}),
     ...(params.denominationQuantum !== undefined ? { denominationQuantum: params.denominationQuantum } : {}),
     ...(params.relayFeeQuantum !== undefined ? { relayFeeQuantum: params.relayFeeQuantum } : {}),
     ...(params.allowLinkableDustSweep !== undefined ? { allowLinkableDustSweep: params.allowLinkableDustSweep } : {}),

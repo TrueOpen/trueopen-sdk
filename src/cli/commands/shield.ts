@@ -16,6 +16,7 @@ import {
   ShieldWalletScanner,
   ShieldedSessionManager,
   createPrivateShieldReader,
+  createRpcShieldRefundEventSource,
   deriveNoteCommitment,
   deriveNoteSecret,
   deriveOwnerBinding,
@@ -30,6 +31,7 @@ import type {
   ShieldFetchLike,
   ShieldMerkleTreeSnapshot,
   ShieldMemoNoteKind,
+  ShieldRefundEventSource,
   TrackedShieldNote,
 } from '../../shield/index';
 import { fromHex, toHex } from '../../util/bytes';
@@ -406,23 +408,36 @@ export async function cmdShieldInit(
 export async function cmdShieldSync(
   cfg: CliConfig,
   a: { passphraseFile?: string; pageLimit?: string },
-  deps?: { readonly fetch?: ShieldFetchLike; readonly env?: NodeJS.ProcessEnv },
+  deps?: {
+    readonly fetch?: ShieldFetchLike;
+    readonly refundEventSource?: ShieldRefundEventSource;
+    readonly env?: NodeJS.ProcessEnv;
+  },
 ): Promise<unknown> {
   const passphrase = loadShieldPassphrase(a.passphraseFile, deps?.env);
   const loaded = loadEncryptedWalletAndScanner(cfg.stateDir, passphrase);
+  const effectiveFetch = deps?.fetch ?? (fetchLike as unknown as ShieldFetchLike);
   const reader = createPrivateShieldReader({
     baseUrl: cfg.requireRest(),
-    fetch: deps?.fetch ?? (fetchLike as unknown as ShieldFetchLike),
+    fetch: effectiveFetch,
   });
+  const refundEventSource =
+    deps?.refundEventSource ??
+    (cfg.rpcUrl !== undefined && cfg.rpcUrl !== ''
+      ? createRpcShieldRefundEventSource({ rpcUrl: cfg.rpcUrl, fetch: effectiveFetch })
+      : undefined);
   const limit = a.pageLimit !== undefined ? Number(a.pageLimit) : 200;
-  const syncRes = await loaded.scanner.syncFromReader(reader, { limit });
+  const syncRes = await loaded.scanner.syncFromReader(reader, {
+    limit,
+    ...(refundEventSource !== undefined ? { refundEventSource } : {}),
+  });
   saveEncryptedScannerState(
     cfg.stateDir,
     passphrase,
     loaded.chainId,
     loaded.depositAddress,
     loaded.scanner,
-    loaded.knownRefundAmounts,
+    loaded.scanner.exportKnownRefundAmounts(),
   );
   return {
     chainId: loaded.chainId,

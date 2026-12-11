@@ -26,9 +26,13 @@ import type { StreamStateView } from '../types/node';
 import { bytesEqual, toHex } from '../util/bytes';
 import { assertProductionShieldArtifact, isAllowedDevShieldChainId } from './artifact-guard';
 import {
+  DEFAULT_SHIELD_DENOMINATIONS,
   assertUnlinkableWithdrawAmounts,
+  assertValidShieldDenomination,
   buildCreateSessionV2Witness,
   buildWithdrawV2Witness,
+  deriveRelayFeeQuantizationStep,
+  normalizeShieldDenominations,
   proveShieldFast,
   witnessNullifiersBytes,
 } from './groth16';
@@ -55,10 +59,12 @@ import type {
   RelayWithdrawShieldParams,
   ShieldRelayClient,
 } from './relay-client';
+import type { ShieldRestReader } from './rest-reader';
 import {
   DEFAULT_MIN_ANONYMITY_SET_DELTA,
   DEFAULT_MIN_NOTE_AGE_BLOCKS,
   SHIELD_ANONYMITY_SET_INSUFFICIENT,
+  SHIELD_ANONYMITY_SET_METADATA_MISSING,
   evaluateSpendPrivacy,
 } from './scanner';
 import type { AnonymitySetPolicy, ShieldWalletScanner, SpendPrivacyEvaluation } from './scanner';
@@ -107,8 +113,17 @@ export interface PrepareShieldWithdrawalOptions {
   readonly anonymitySetPolicy?: AnonymitySetPolicy | false;
   /** Explicit opt-in acknowledging linkability of an unquantized or refund-note zero-change dust-sweep (`S-4`). */
   readonly allowLinkableDustSweep?: boolean;
+  /** Optional explicit allowed shield denominations (overrides manager / chain `ShieldParams`). */
+  readonly shieldDenominations?: readonly (bigint | string)[];
+  /** Optional explicit active relay-fee quantization step (defaults to `min(shieldDenominations) / 200` = `500n`). */
+  readonly relayFeeQuantizationStep?: bigint;
   readonly denominationQuantum?: bigint;
   readonly relayFeeQuantum?: bigint;
+  /**
+   * Reserves selected input nullifiers in `reservedNullifiersHex` during proving and until
+   * `withdraw()` finishes or `releaseWithdrawalReservation()` is called (`R2-SDK-05`, default `true`).
+   */
+  readonly reserveNullifiers?: boolean;
   readonly onPrivacyWarning?: (warning: string) => void;
   readonly signal?: AbortSignal;
 }
@@ -323,6 +338,12 @@ export interface ShieldedSessionManagerConfig {
   readonly sessionKeyExpiryBlocks?: bigint | number;
   /** Delegated session key spend cap in atomic units (defaults to `depositAmount`). */
   readonly sessionKeySpendCap?: bigint | string;
+  /** Optional allowed shield denominations (overrides `shieldParamsReader` / default 7-tier V2 denominations). */
+  readonly shieldDenominations?: readonly (bigint | string)[];
+  /** Optional active relay-fee quantization step (defaults to `min(shieldDenominations) / 200` = `500n`). */
+  readonly relayFeeQuantizationStep?: bigint;
+  /** Optional `ShieldRestReader` (or `{ getParams }`) used to auto-load `shieldDenominations` from chain `x/shield` params (`R2-SDK-04`). */
+  readonly shieldParamsReader?: Pick<ShieldRestReader, 'getParams'>;
 
   /** Number of pre-proved tickets to maintain in the background pool (default `1`). */
   readonly poolSize?: number;
@@ -410,6 +431,7 @@ export class ShieldedSessionManager {
   private readonly initialDeposit: bigint;
   private readonly relayFee: bigint;
   private cachedAdminReserve: bigint | undefined;
+  private cachedShieldDenominations: readonly bigint[] | undefined;
 
   private readonly readyTickets: PreparedShieldedSessionTicket[] = [];
   private readonly prebuiltSessions = new WeakMap<
@@ -422,6 +444,8 @@ export class ShieldedSessionManager {
     readonly leafIndex: bigint;
     readonly commitment: Uint8Array;
   }[] = [];
+  private refillTimer: ReturnType<typeof setTimeout> | undefined;
+  private closed = false;
 
   constructor(config: ShieldedSessionManagerConfig) {
     if (typeof config.chainId !== 'string' || config.chainId.trim() === '') {
@@ -481,9 +505,16 @@ export class ShieldedSessionManager {
    * `useWorkerThread !== false`), adding it to the ready ticket pool on completion.
    */
   prepareNextSessionInBackground(): Promise<PreparedShieldedSessionTicket> {
+    if (this.closed) {
+      return Promise.reject(invalidManager('manager is closed'));
+    }
     let job!: Promise<PreparedShieldedSessionTicket>;
     job = this.proveFreshTicket(true)
       .then((ticket) => {
+        if (this.closed) {
+          this.releaseTicketReservation(ticket);
+          return ticket;
+        }
         this.readyTickets.push(ticket);
         return ticket;
       })
@@ -492,6 +523,24 @@ export class ShieldedSessionManager {
       });
     this.inflightJobs.add(job);
     return job;
+  }
+
+  /**
+   * Stops background ticket pool refills, releases any unconsumed pre-proved ticket reservations,
+   * and waits for any in-flight background Groth16 worker jobs to settle cleanly.
+   */
+  async close(): Promise<void> {
+    this.closed = true;
+    if (this.refillTimer !== undefined) {
+      clearTimeout(this.refillTimer);
+      this.refillTimer = undefined;
+    }
+    for (const ticket of this.readyTickets.splice(0, this.readyTickets.length)) {
+      this.releaseTicketReservation(ticket);
+    }
+    if (this.inflightJobs.size > 0) {
+      await Promise.allSettled([...this.inflightJobs]);
+    }
   }
 
   /** Fills the background pre-proved ticket pool up to `this.poolSize` (at least 1 if `poolSize === 0`). */
@@ -519,13 +568,17 @@ export class ShieldedSessionManager {
   }
 
   private maybeRefillPoolInBackground(): void {
+    if (this.closed) return;
     const hasPendingTree = this.pendingTreeAppends.length > 0;
     const needed = this.poolSize - (this.readyTickets.length + this.inflightJobs.size);
     if (!hasPendingTree && needed <= 0) return;
+    if (this.refillTimer !== undefined) return;
     // Defer 32-level Merkle tree hash update + next-ticket witness generation to the next macrotask
     // so foreground acquireSession() checkout + relay completes in <1ms!
-    setTimeout(() => {
+    this.refillTimer = setTimeout(() => {
+      this.refillTimer = undefined;
       this.flushPendingTreeAppends();
+      if (this.closed) return;
       const stillNeeded = this.poolSize - (this.readyTickets.length + this.inflightJobs.size);
       for (let i = 0; i < stillNeeded; i++) {
         void this.prepareNextSessionInBackground().catch(() => undefined);
@@ -537,6 +590,51 @@ export class ShieldedSessionManager {
     for (const nf of ticket.nullifiers) {
       this.reservedNullifiersHex.delete(toHex(nf));
     }
+  }
+
+  /**
+   * Releases reserved input nullifiers for a standalone `PreparedShieldWithdrawal` if the caller
+   * decides not to broadcast it (`withdraw()` automatically releases on relay failure).
+   */
+  releaseWithdrawalReservation(prepared: Pick<PreparedShieldWithdrawal, 'nullifiers'>): void {
+    for (const nf of prepared.nullifiers) {
+      this.reservedNullifiersHex.delete(toHex(nf));
+    }
+  }
+
+  private async resolveProtocolDenominationPolicy(override?: {
+    readonly shieldDenominations?: readonly (bigint | string)[];
+    readonly relayFeeQuantizationStep?: bigint;
+  }): Promise<{
+    readonly shieldDenominations: readonly bigint[];
+    readonly relayFeeQuantizationStep: bigint;
+  }> {
+    let shieldDenominations: readonly bigint[];
+    if (override?.shieldDenominations !== undefined) {
+      shieldDenominations = normalizeShieldDenominations(override.shieldDenominations);
+    } else if (this.cfg.shieldDenominations !== undefined) {
+      if (this.cachedShieldDenominations === undefined) {
+        this.cachedShieldDenominations = normalizeShieldDenominations(this.cfg.shieldDenominations);
+      }
+      shieldDenominations = this.cachedShieldDenominations;
+    } else if (this.cachedShieldDenominations !== undefined) {
+      shieldDenominations = this.cachedShieldDenominations;
+    } else if (this.cfg.shieldParamsReader !== undefined) {
+      const params = await this.cfg.shieldParamsReader.getParams();
+      this.cachedShieldDenominations =
+        params.shieldDenominations.length > 0
+          ? normalizeShieldDenominations(params.shieldDenominations)
+          : DEFAULT_SHIELD_DENOMINATIONS;
+      shieldDenominations = this.cachedShieldDenominations;
+    } else {
+      shieldDenominations = DEFAULT_SHIELD_DENOMINATIONS;
+    }
+
+    const relayFeeQuantizationStep =
+      override?.relayFeeQuantizationStep ??
+      this.cfg.relayFeeQuantizationStep ??
+      deriveRelayFeeQuantizationStep(shieldDenominations);
+    return { shieldDenominations, relayFeeQuantizationStep };
   }
 
   private async resolveAdminReserve(): Promise<bigint> {
@@ -628,31 +726,74 @@ export class ShieldedSessionManager {
       currentHeight = snap.currentHeight;
 
       const policy = this.resolveEffectiveAnonymityPolicy(policyOverride, true);
-      if (policy !== undefined && (snap.treeLeafCount !== undefined || unreserved.some((n) => n.insertedHeight !== undefined))) {
-        const treeCount =
-          snap.treeLeafCount ??
-          unreserved.reduce((mx, n) => {
-            const idx = BigInt(n.leafIndex) + 1n;
-            return idx > mx ? idx : mx;
-          }, 0n);
-        readyCandidates = unreserved.filter((n) => {
-          const leafIdx = BigInt(n.leafIndex);
-          let ownAfter = 0n;
-          for (const other of snap.notes) {
-            const oIdx = BigInt(other.leafIndex);
-            if (oIdx > leafIdx && oIdx < treeCount) ownAfter++;
+      if (policy !== undefined) {
+        const minAge = policy.minNoteAgeBlocks ?? DEFAULT_MIN_NOTE_AGE_BLOCKS;
+        const minDelta = policy.minAnonymitySetDelta ?? DEFAULT_MIN_ANONYMITY_SET_DELTA;
+        const hasExplicitPolicy =
+          (policyOverride !== undefined && policyOverride !== false) ||
+          (this.cfg.anonymitySetPolicy !== undefined && this.cfg.anonymitySetPolicy !== false);
+        const requireMetadata = !isAllowedDevShieldChainId(this.chainId) || hasExplicitPolicy;
+
+        if (requireMetadata) {
+          if (minDelta > 0n && snap.treeLeafCount === undefined) {
+            throw new TrueOpenError(
+              'SDK_LOCAL',
+              SHIELD_ANONYMITY_SET_METADATA_MISSING,
+              `ShieldedSessionManager: custom noteSource snapshot is missing treeLeafCount required to enforce AnonymitySetPolicy on chain "${this.chainId}"; populate ShieldNoteSourceSnapshot.treeLeafCount or pass anonymitySetPolicy: false explicitly`,
+              {
+                category: 'invalid',
+                details: { missingField: 'treeLeafCount', chainId: this.chainId },
+              },
+            );
           }
-          const ev = evaluateSpendPrivacy({
-            ...policy,
-            noteLeafIndex: leafIdx,
-            noteInsertedHeight: n.insertedHeight ?? 0n,
-            currentHeight,
-            currentTreeLeafCount: treeCount,
-            ownLeavesInsertedAfterNote: ownAfter,
+          if (minAge > 0n && snap.notes.some((n) => n.insertedHeight === undefined)) {
+            throw new TrueOpenError(
+              'SDK_LOCAL',
+              SHIELD_ANONYMITY_SET_METADATA_MISSING,
+              `ShieldedSessionManager: custom noteSource note is missing insertedHeight required to enforce AnonymitySetPolicy on chain "${this.chainId}"; populate ShieldNoteSourceInputNote.insertedHeight on every note or pass anonymitySetPolicy: false explicitly`,
+              {
+                category: 'invalid',
+                details: { missingField: 'insertedHeight', chainId: this.chainId },
+              },
+            );
+          }
+        }
+
+        if (
+          !requireMetadata &&
+          minDelta === 0n &&
+          snap.treeLeafCount === undefined &&
+          unreserved.every((n) => n.insertedHeight === undefined)
+        ) {
+          readyCandidates = unreserved;
+        } else {
+          const treeCount =
+            snap.treeLeafCount ??
+            unreserved.reduce((mx, n) => {
+              const idx = BigInt(n.leafIndex) + 1n;
+              return idx > mx ? idx : mx;
+            }, 0n);
+          readyCandidates = unreserved.filter((n) => {
+            const leafIdx = BigInt(n.leafIndex);
+            let ownAfter = 0n;
+            for (const other of snap.notes) {
+              const oIdx = BigInt(other.leafIndex);
+              if (oIdx > leafIdx && oIdx < treeCount) ownAfter++;
+            }
+            // Fail-closed if insertedHeight is omitted (treat as inserted at currentHeight -> blockAge = 0n, never height 0n!).
+            const insertedHeight = n.insertedHeight !== undefined ? n.insertedHeight : currentHeight;
+            const ev = evaluateSpendPrivacy({
+              ...policy,
+              noteLeafIndex: leafIdx,
+              noteInsertedHeight: insertedHeight,
+              currentHeight,
+              currentTreeLeafCount: treeCount,
+              ownLeavesInsertedAfterNote: ownAfter,
+            });
+            if (!ev.ready) blockedEvaluations.push(ev);
+            return ev.ready;
           });
-          if (!ev.ready) blockedEvaluations.push(ev);
-          return ev.ready;
-        });
+        }
       } else {
         readyCandidates = unreserved;
       }
@@ -1306,6 +1447,7 @@ export class ShieldedSessionManager {
 
     const relayFee =
       options.relayFee !== undefined ? parseNonNegativeAmount('relayFee', options.relayFee) : this.relayFee;
+    const denomPolicy = await this.resolveProtocolDenominationPolicy(options);
     const signerAddress = options.signerAddress ?? this.relayerAddress;
     canonicalAccountAddressBytes('signer_address', signerAddress);
     const recipientAddress =
@@ -1317,6 +1459,9 @@ export class ShieldedSessionManager {
       options.withdrawAmount !== undefined && options.withdrawAmount !== 'ALL'
         ? parsePositiveAmount('withdrawAmount', options.withdrawAmount)
         : undefined;
+    if (explicitWithdraw !== undefined) {
+      assertValidShieldDenomination(explicitWithdraw, denomPolicy.shieldDenominations);
+    }
     const sweepAll = options.sweepAll === true || options.withdrawAmount === 'ALL' || explicitWithdraw === undefined;
     const minRequired = explicitWithdraw !== undefined ? explicitWithdraw + relayFee : relayFee + 1n;
 
@@ -1324,129 +1469,165 @@ export class ShieldedSessionManager {
       minRequired,
       options.anonymitySetPolicy,
     );
-    const totalIn = selected.reduce((sum, n) => sum + BigInt(n.amount), 0n);
-    const withdrawAmount = sweepAll && explicitWithdraw === undefined ? totalIn - relayFee : explicitWithdraw!;
-    if (withdrawAmount <= 0n || withdrawAmount + relayFee > totalIn) {
-      throw invalidManager(
-        `withdrawAmount (${withdrawAmount.toString(10)}) + relayFee (${relayFee.toString(10)}) exceeds selected inputs (${totalIn.toString(10)})`,
-      );
-    }
-    const changeAmount = totalIn - withdrawAmount - relayFee;
 
-    // Enforce S-4 Dust-Sweep Fingerprint Guard BEFORE spending CPU on Groth16 proving!
-    const hasRefundInput = selected.some((n) => n.salt !== undefined && !isZero32(n.salt));
-    const dustCheck = assertUnlinkableWithdrawAmounts({
-      withdrawAmount,
-      relayFee,
-      changeAmount,
-      hasRefundInput,
-      ...(options.denominationQuantum !== undefined ? { denominationQuantum: options.denominationQuantum } : {}),
-      ...(options.relayFeeQuantum !== undefined ? { relayFeeQuantum: options.relayFeeQuantum } : {}),
-      ...(options.allowLinkableDustSweep !== undefined
-        ? { allowLinkableDustSweep: options.allowLinkableDustSweep }
-        : {}),
-    });
-    if (dustCheck.warning !== undefined) {
-      options.onPrivacyWarning?.(dustCheck.warning);
+    // R2-SDK-05: Immediately reserve selected withdrawal input nullifiers in reservedNullifiersHex
+    // so concurrent background session pre-proving never selects an in-flight withdrawal note!
+    const shouldReserve = options.reserveNullifiers ?? true;
+    const newlyReservedHexes: string[] = [];
+    if (shouldReserve) {
+      for (const n of selected) {
+        const h = toHex(n.nullifier);
+        if (!this.reservedNullifiersHex.has(h)) {
+          this.reservedNullifiersHex.add(h);
+          newlyReservedHexes.push(h);
+        }
+      }
     }
 
-    let changeNote: PreparedShieldedChangeNote;
-    if (changeAmount > 0n) {
-      const changeRho = generateNoteRandomness();
-      const changeSecret = deriveNoteSecret(this.keys.pk, changeRho);
-      const changeOwnerBinding = deriveOwnerBinding(this.depositAddressBytes, changeSecret);
-      const changeCommitment = deriveNoteCommitment(changeAmount, changeOwnerBinding);
-      const changeEncryptedMemo = encryptShieldMemo(this.viewingKey, {
-        noteKind: SHIELD_MEMO_NOTE_KIND.CHANGE,
-        amount: changeAmount,
-        rho: changeRho,
+    try {
+      const totalIn = selected.reduce((sum, n) => sum + BigInt(n.amount), 0n);
+      const withdrawAmount = sweepAll && explicitWithdraw === undefined ? totalIn - relayFee : explicitWithdraw!;
+      if (withdrawAmount <= 0n || withdrawAmount + relayFee > totalIn) {
+        throw invalidManager(
+          `withdrawAmount (${withdrawAmount.toString(10)}) + relayFee (${relayFee.toString(10)}) exceeds selected inputs (${totalIn.toString(10)})`,
+        );
+      }
+      assertValidShieldDenomination(withdrawAmount, denomPolicy.shieldDenominations);
+      const changeAmount = totalIn - withdrawAmount - relayFee;
+
+      // Enforce R2-SDK-04 + S-4 Dust-Sweep Fingerprint Guard BEFORE spending CPU on Groth16 proving!
+      const hasRefundInput = selected.some((n) => n.salt !== undefined && !isZero32(n.salt));
+      const dustCheck = assertUnlinkableWithdrawAmounts({
+        withdrawAmount,
+        relayFee,
+        changeAmount,
+        hasRefundInput,
+        shieldDenominations: denomPolicy.shieldDenominations,
+        relayFeeQuantizationStep: denomPolicy.relayFeeQuantizationStep,
+        ...(options.denominationQuantum !== undefined ? { denominationQuantum: options.denominationQuantum } : {}),
+        ...(options.relayFeeQuantum !== undefined ? { relayFeeQuantum: options.relayFeeQuantum } : {}),
+        ...(options.allowLinkableDustSweep !== undefined
+          ? { allowLinkableDustSweep: options.allowLinkableDustSweep }
+          : {}),
       });
-      changeNote = {
-        amount: changeAmount,
-        rho: changeRho,
-        noteSecret: changeSecret,
-        ownerBinding: changeOwnerBinding,
-        commitment: changeCommitment,
-        encryptedMemo: changeEncryptedMemo,
+      if (dustCheck.warning !== undefined) {
+        options.onPrivacyWarning?.(dustCheck.warning);
+      }
+
+      let changeNote: PreparedShieldedChangeNote;
+      if (changeAmount > 0n) {
+        const changeRho = generateNoteRandomness();
+        const changeSecret = deriveNoteSecret(this.keys.pk, changeRho);
+        const changeOwnerBinding = deriveOwnerBinding(this.depositAddressBytes, changeSecret);
+        const changeCommitment = deriveNoteCommitment(changeAmount, changeOwnerBinding);
+        const changeEncryptedMemo = encryptShieldMemo(this.viewingKey, {
+          noteKind: SHIELD_MEMO_NOTE_KIND.CHANGE,
+          amount: changeAmount,
+          rho: changeRho,
+        });
+        changeNote = {
+          amount: changeAmount,
+          rho: changeRho,
+          noteSecret: changeSecret,
+          ownerBinding: changeOwnerBinding,
+          commitment: changeCommitment,
+          encryptedMemo: changeEncryptedMemo,
+        };
+      } else {
+        changeNote = {
+          amount: 0n,
+          rho: ZERO32,
+          noteSecret: ZERO32,
+          ownerBinding: ZERO32,
+          commitment: ZERO32,
+          encryptedMemo: EMPTY_BYTES,
+        };
+      }
+
+      const binding = shieldWithdrawBindingV1({
+        chainId: this.chainId,
+        circuitVersion: this.circuitVersion,
+        signerAddress,
+        recipientAddress,
+        withdrawAmount,
+        relayFee,
+        changeCommitment: changeNote.commitment,
+        ...(changeNote.encryptedMemo.length > 0 ? { changeEncryptedMemo: changeNote.encryptedMemo } : {}),
+      });
+
+      const witness = buildWithdrawV2Witness({
+        sk: this.cfg.spendSecret,
+        depositAddress: this.depositAddressBytes,
+        recipientAddress: this.depositAddressBytes,
+        merkleRoot,
+        inputs: selected,
+        withdrawAmount,
+        relayFee,
+        changeAmount,
+        changeRho: changeNote.rho,
+        changeCommitment: changeNote.commitment,
+        bindingHashFr: binding.fr253,
+        shieldDenominations: denomPolicy.shieldDenominations,
+        relayFeeQuantizationStep: denomPolicy.relayFeeQuantizationStep,
+        ...(options.allowLinkableDustSweep !== undefined
+          ? { allowLinkableDustSweep: options.allowLinkableDustSweep }
+          : {}),
+        ...(options.denominationQuantum !== undefined ? { denominationQuantum: options.denominationQuantum } : {}),
+        ...(options.relayFeeQuantum !== undefined ? { relayFeeQuantum: options.relayFeeQuantum } : {}),
+      });
+      const nullifiers = witnessNullifiersBytes(witness);
+      if (shouldReserve) {
+        for (const nf of nullifiers) {
+          const h = toHex(nf);
+          if (!this.reservedNullifiersHex.has(h)) {
+            this.reservedNullifiersHex.add(h);
+            newlyReservedHexes.push(h);
+          }
+        }
+      }
+
+      const proofResult = await proveShieldFast(witness, this.cfg.wasmFile, this.cfg.zkeyFile, {
+        ...this.cfg.proverOptions,
+        useWorkerThread: this.cfg.useWorkerThread ?? true,
+        allowFallback: this.cfg.proverOptions?.allowFallback ?? true,
+        chainId: this.chainId,
+        ...(this.cfg.allowDevArtifacts !== undefined ? { allowDevArtifacts: this.cfg.allowDevArtifacts } : {}),
+      });
+
+      const relayParams: RelayWithdrawShieldParams = {
+        signerAddress,
+        recipientAddress,
+        circuitVersion: this.circuitVersion,
+        proof: proofResult.proof,
+        merkleRoot: new Uint8Array(merkleRoot),
+        nullifiers,
+        changeCommitment: changeNote.commitment,
+        withdrawAmount: withdrawAmount.toString(10),
+        relayFee: relayFee.toString(10),
+        ...(changeNote.encryptedMemo.length > 0 ? { changeEncryptedMemo: changeNote.encryptedMemo } : {}),
       };
-    } else {
-      changeNote = {
-        amount: 0n,
-        rho: ZERO32,
-        noteSecret: ZERO32,
-        ownerBinding: ZERO32,
-        commitment: ZERO32,
-        encryptedMemo: EMPTY_BYTES,
+
+      return {
+        snapshotHeight: currentHeight,
+        circuitVersion: this.circuitVersion,
+        merkleRoot: new Uint8Array(merkleRoot),
+        inputLeafIndices: selected.map((s) => BigInt(s.leafIndex)),
+        nullifiers,
+        recipientAddress,
+        signerAddress,
+        withdrawAmount,
+        relayFee,
+        changeNote,
+        proofResult,
+        relayParams,
+        ...(dustCheck.warning !== undefined ? { privacyWarning: dustCheck.warning } : {}),
       };
+    } catch (err) {
+      for (const h of newlyReservedHexes) {
+        this.reservedNullifiersHex.delete(h);
+      }
+      throw err;
     }
-
-    const binding = shieldWithdrawBindingV1({
-      chainId: this.chainId,
-      circuitVersion: this.circuitVersion,
-      signerAddress,
-      recipientAddress,
-      withdrawAmount,
-      relayFee,
-      changeCommitment: changeNote.commitment,
-      ...(changeNote.encryptedMemo.length > 0 ? { changeEncryptedMemo: changeNote.encryptedMemo } : {}),
-    });
-
-    const witness = buildWithdrawV2Witness({
-      sk: this.cfg.spendSecret,
-      depositAddress: this.depositAddressBytes,
-      recipientAddress: this.depositAddressBytes,
-      merkleRoot,
-      inputs: selected,
-      withdrawAmount,
-      relayFee,
-      changeAmount,
-      changeRho: changeNote.rho,
-      changeCommitment: changeNote.commitment,
-      bindingHashFr: binding.fr253,
-      ...(options.allowLinkableDustSweep !== undefined
-        ? { allowLinkableDustSweep: options.allowLinkableDustSweep }
-        : {}),
-      ...(options.denominationQuantum !== undefined ? { denominationQuantum: options.denominationQuantum } : {}),
-      ...(options.relayFeeQuantum !== undefined ? { relayFeeQuantum: options.relayFeeQuantum } : {}),
-    });
-    const nullifiers = witnessNullifiersBytes(witness);
-
-    const proofResult = await proveShieldFast(witness, this.cfg.wasmFile, this.cfg.zkeyFile, {
-      ...this.cfg.proverOptions,
-      useWorkerThread: this.cfg.useWorkerThread ?? true,
-      allowFallback: this.cfg.proverOptions?.allowFallback ?? true,
-      chainId: this.chainId,
-      ...(this.cfg.allowDevArtifacts !== undefined ? { allowDevArtifacts: this.cfg.allowDevArtifacts } : {}),
-    });
-
-    const relayParams: RelayWithdrawShieldParams = {
-      signerAddress,
-      recipientAddress,
-      circuitVersion: this.circuitVersion,
-      proof: proofResult.proof,
-      merkleRoot: new Uint8Array(merkleRoot),
-      nullifiers,
-      changeCommitment: changeNote.commitment,
-      withdrawAmount: withdrawAmount.toString(10),
-      relayFee: relayFee.toString(10),
-      ...(changeNote.encryptedMemo.length > 0 ? { changeEncryptedMemo: changeNote.encryptedMemo } : {}),
-    };
-
-    return {
-      snapshotHeight: currentHeight,
-      circuitVersion: this.circuitVersion,
-      merkleRoot: new Uint8Array(merkleRoot),
-      inputLeafIndices: selected.map((s) => BigInt(s.leafIndex)),
-      nullifiers,
-      recipientAddress,
-      signerAddress,
-      withdrawAmount,
-      relayFee,
-      changeNote,
-      proofResult,
-      relayParams,
-      ...(dustCheck.warning !== undefined ? { privacyWarning: dustCheck.warning } : {}),
-    };
   }
 
   /**
@@ -1461,15 +1642,20 @@ export class ShieldedSessionManager {
     }
     const prepared = await this.prepareWithdrawal(options);
     let outcome: ShieldedWithdrawOutcome;
-    if (this.cfg.relayWithdraw !== undefined) {
-      outcome = await this.cfg.relayWithdraw(prepared.relayParams, prepared);
-    } else {
-      const res = await this.cfg.relayClient!.relayWithdrawShield!(prepared.relayParams, options.signal);
-      outcome = {
-        ...(res.txHash !== undefined ? { txHash: res.txHash } : {}),
-        ...(res.changeLeafIndex !== undefined ? { changeLeafIndex: res.changeLeafIndex } : {}),
-        ...(res.newRoot !== undefined ? { newRoot: res.newRoot } : {}),
-      };
+    try {
+      if (this.cfg.relayWithdraw !== undefined) {
+        outcome = await this.cfg.relayWithdraw(prepared.relayParams, prepared);
+      } else {
+        const res = await this.cfg.relayClient!.relayWithdrawShield!(prepared.relayParams, options.signal);
+        outcome = {
+          ...(res.txHash !== undefined ? { txHash: res.txHash } : {}),
+          ...(res.changeLeafIndex !== undefined ? { changeLeafIndex: res.changeLeafIndex } : {}),
+          ...(res.newRoot !== undefined ? { newRoot: res.newRoot } : {}),
+        };
+      }
+    } catch (relayErr) {
+      this.releaseWithdrawalReservation(prepared);
+      throw relayErr;
     }
     if (this.cfg.scanner !== undefined) {
       for (const nf of prepared.nullifiers) {

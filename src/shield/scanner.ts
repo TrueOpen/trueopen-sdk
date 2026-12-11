@@ -27,7 +27,12 @@ import type {
   ShieldMerkleTreeSnapshot,
 } from './notes';
 import { SHIELD_FIELD_BYTES } from './poseidon';
-import type { ShieldNoteLeafView, ShieldRefundProvenanceView, ShieldRestReader } from './rest-reader';
+import type {
+  ShieldNoteLeafView,
+  ShieldRefundEventSource,
+  ShieldRefundProvenanceView,
+  ShieldRestReader,
+} from './rest-reader';
 
 export const DEFAULT_MIN_NOTE_AGE_BLOCKS = 10n;
 export const DEFAULT_MIN_ANONYMITY_SET_DELTA = 5n;
@@ -35,6 +40,7 @@ export const DEFAULT_RELAY_JITTER_BASE_MS = 1_500;
 export const DEFAULT_RELAY_JITTER_MIN_MS = 250;
 export const DEFAULT_RELAY_JITTER_MAX_MS = 60_000;
 export const SHIELD_ANONYMITY_SET_INSUFFICIENT = 'SHIELD_ANONYMITY_SET_INSUFFICIENT' as const;
+export const SHIELD_ANONYMITY_SET_METADATA_MISSING = 'SHIELD_ANONYMITY_SET_METADATA_MISSING' as const;
 
 // 72-byte minimum memo always encodes to >= 96 base64 characters.
 const MIN_MEMO_BASE64_CHARS = 96;
@@ -246,6 +252,11 @@ export interface ShieldWalletScannerConfig {
    * `refund_encrypted_memo` was pre-created at `CreateShieldedSession` with a placeholder amount.
    */
   readonly knownRefundAmounts?: ReadonlyMap<string, bigint>;
+  /**
+   * Optional block-level `EventShieldRefundNoteInserted` source (`D/F-1`) used by `syncFromReader`
+   * to auto-discover and cryptographically verify session refund amounts for owned refund leaves.
+   */
+  readonly refundEventSource?: ShieldRefundEventSource;
 }
 
 /**
@@ -268,6 +279,7 @@ export class ShieldWalletScanner {
   private readonly notesByLeaf = new Map<bigint, TrackedShieldNote>();
   private readonly leafByNullifierHex = new Map<string, bigint>();
   private readonly knownRefundAmounts = new Map<string, bigint>();
+  private readonly refundEventSource: ShieldRefundEventSource | undefined;
   private totalStats: {
     scannedLeaves: number;
     candidateMemoLeaves: number;
@@ -304,10 +316,16 @@ export class ShieldWalletScanner {
         this.knownRefundAmounts.set(k.toLowerCase(), v);
       }
     }
+    this.refundEventSource = config.refundEventSource;
   }
 
   get cumulativeStats(): ShieldScanStats {
     return { ...this.totalStats };
+  }
+
+  /** Exports all known / auto-discovered session refund amounts for encrypted state persistence. */
+  exportKnownRefundAmounts(): Map<string, bigint> {
+    return new Map(this.knownRefundAmounts);
   }
 
   /**
@@ -432,7 +450,11 @@ export class ShieldWalletScanner {
    */
   async syncFromReader(
     reader: Pick<ShieldRestReader, 'getNotes'>,
-    options?: { readonly limit?: number; readonly signal?: AbortSignal },
+    options?: {
+      readonly limit?: number;
+      readonly signal?: AbortSignal;
+      readonly refundEventSource?: ShieldRefundEventSource;
+    },
   ): Promise<ShieldSyncScanResult> {
     let inserted = 0;
     const allNew: TrackedShieldNote[] = [];
@@ -441,6 +463,8 @@ export class ShieldWalletScanner {
     let decryptedMemos = 0;
     let verifiedOwnedNotes = 0;
     let commitmentMismatches = 0;
+    const eventSource = options?.refundEventSource ?? this.refundEventSource;
+    const fetchedRefundHeights = new Set<bigint>();
 
     for (;;) {
       const page = await reader.getNotes(this.tree.leafCount, {
@@ -463,6 +487,39 @@ export class ShieldWalletScanner {
         verifiedOwnedNotes += batchRes.stats.verifiedOwnedNotes;
         commitmentMismatches += batchRes.stats.commitmentMismatches;
         allNew.push(...batchRes.newlyDiscovered);
+
+        // D/F-1: If local 2-Byte View Tag + AES-256-GCM decryption confirmed this wallet owns a
+        // session refund leaf whose memo carries placeholder amount 0n, auto-discover the block's
+        // public EventShieldRefundNoteInserted events once per block height and verify commitment!
+        if (
+          eventSource !== undefined &&
+          note.refundProvenance !== undefined &&
+          batchRes.stats.decryptedMemos === 1 &&
+          batchRes.stats.commitmentMismatches === 1 &&
+          note.insertedHeight > 0n
+        ) {
+          if (!fetchedRefundHeights.has(note.insertedHeight)) {
+            fetchedRefundHeights.add(note.insertedHeight);
+            const events = await eventSource(note.insertedHeight, options?.signal);
+            for (const ev of events) {
+              this.registerKnownRefundAmount({ leafIndex: ev.leafIndex }, ev.amount);
+              if (ev.sessionId !== undefined && ev.payoutSeq !== undefined && ev.payoutSeq >= 1n) {
+                this.registerKnownRefundAmount(
+                  { sessionId: ev.sessionId, payoutSeq: ev.payoutSeq },
+                  ev.amount,
+                );
+              }
+            }
+          }
+          const recovered = this.tryRecoverOwnedLeafAfterEventDiscovery(note);
+          if (recovered !== null) {
+            commitmentMismatches--;
+            this.totalStats.commitmentMismatches--;
+            verifiedOwnedNotes++;
+            this.totalStats.verifiedOwnedNotes++;
+            allNew.push(recovered);
+          }
+        }
       }
       inserted += Number(this.tree.leafCount - startTreeCount);
       if (page.nextPageTokenBase64 === '') break;
@@ -488,6 +545,24 @@ export class ShieldWalletScanner {
         commitmentMismatches,
       },
     };
+  }
+
+  private tryRecoverOwnedLeafAfterEventDiscovery(leaf: ShieldNoteLeafView): TrackedShieldNote | null {
+    const b64 = leaf.encryptedMemoBase64;
+    if (b64.length < MIN_MEMO_BASE64_CHARS) return null;
+    let memoBytes: Uint8Array;
+    try {
+      memoBytes = base64ToBytes(b64);
+    } catch {
+      return null;
+    }
+    if (memoBytes.length < SHIELD_MEMO_MIN_BYTES || memoBytes.length > SHIELD_MEMO_MAX_BYTES) {
+      return null;
+    }
+    const payload = this.memoDecryptor(memoBytes);
+    if (payload === null) return null;
+    const onChainCm = strictHash32('note_commitment', leaf.noteCommitment);
+    return this.verifyAndTrackNote(leaf, onChainCm, payload);
   }
 
   private verifyAndTrackNote(

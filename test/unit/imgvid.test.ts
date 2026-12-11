@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   IMGVID_LEAF,
   IVC4_LEAF,
@@ -533,5 +534,139 @@ describe('[AS-11] IVC4 and ASR1 delivered-file Merkle commitments', () => {
         path,
       }),
     ).toThrow(expect.objectContaining({ code: 'DATA_ASR_FILE_MISMATCH' }));
+  });
+
+  it('[CX-F3] reproduces wire cross-language golden vectors (multimodal_adr0047_vectors_v1.json) for IVC4 and ASR1 Merkle roots & file proofs', () => {
+    const wireVectorPath = resolve(
+      __dirname,
+      '../../../wire/dispatch/testdata/multimodal_adr0047_vectors_v1.json',
+    );
+    if (!existsSync(wireVectorPath)) {
+      return;
+    }
+    const vectors = JSON.parse(readFileSync(wireVectorPath, 'utf8')) as {
+      readonly ivc4_merkle: {
+        readonly request_id: string;
+        readonly steps: number;
+        readonly calls_per_step: number;
+        readonly frames: number;
+        readonly b_lat: number;
+        readonly num_chunks: number;
+        readonly leaf_count: number;
+        readonly file_leaf_index: number;
+        readonly file_utf8: string;
+        readonly file_sha256_hex: string;
+        readonly leaves_hex: readonly string[];
+        readonly file_leaf_hash_hex: string;
+        readonly output_file_path_hex: readonly string[];
+        readonly anchor_root_hex: string;
+      };
+      readonly asr1_merkle: {
+        readonly request_id: string;
+        readonly chunks: number;
+        readonly leaf_count: number;
+        readonly file_leaf_index: number;
+        readonly transcript_json_utf8: string;
+        readonly file_sha256_hex: string;
+        readonly leaves_hex: readonly string[];
+        readonly file_leaf_hash_hex: string;
+        readonly output_file_path_hex: readonly string[];
+        readonly anchor_root_hex: string;
+      };
+    };
+
+    // 1. IVC4 golden vector parity
+    const ivc4 = vectors.ivc4_merkle;
+    expect(ivc4ChunkCount(ivc4.frames, ivc4.b_lat)).toBe(ivc4.num_chunks);
+    expect(ivc4LeafCount(ivc4.steps, ivc4.calls_per_step, ivc4.frames, ivc4.b_lat)).toBe(ivc4.leaf_count);
+    expect(
+      ivc4LeafPosition(IVC4_LEAF.FILE, 0, ivc4.steps, ivc4.calls_per_step, ivc4.frames, ivc4.b_lat),
+    ).toBe(ivc4.file_leaf_index);
+
+    const ivc4FileBytes = new TextEncoder().encode(ivc4.file_utf8);
+    const ivc4FileSha = sha256(ivc4FileBytes);
+    expect(toHex(ivc4FileSha)).toBe(ivc4.file_sha256_hex);
+    const ivc4FileLeaf = ivc4FileLeafHash(ivc4.request_id, ivc4FileSha);
+    expect(toHex(ivc4FileLeaf)).toBe(ivc4.file_leaf_hash_hex);
+
+    const ivc4Leaves = ivc4.leaves_hex.map(fromHex);
+    expect(toHex(imgvidRoot(ivc4Leaves))).toBe(ivc4.anchor_root_hex);
+    expect(imgvidAuditPath(ivc4Leaves, ivc4.file_leaf_index).map(toHex)).toEqual(
+      ivc4.output_file_path_hex,
+    );
+
+    const ivc4GoldenReg = imgvidRegistryFromJson({
+      format: 'ivc-registry-1',
+      env_class_id: '11'.repeat(32),
+      model_ids: { 'wan-ivc4-golden': '22'.repeat(32) },
+      models: {
+        'wan-ivc4-golden': {
+          kind: 'video',
+          profile: 'ivc4',
+          cfg_rule: 'none',
+          b_lat: ivc4.b_lat,
+          calls_per_step: ivc4.calls_per_step,
+          specs: [
+            {
+              width: 832,
+              height: 480,
+              frames: ivc4.frames,
+              steps: ivc4.steps,
+              batch_cap: 1,
+              work_units: 100,
+            },
+          ],
+        },
+      },
+    });
+    const ivc4Receipt = verifyImgvidDeliveredFile({
+      registry: ivc4GoldenReg,
+      request: {
+        requestId: ivc4.request_id,
+        model: 'wan-ivc4-golden',
+        steps: ivc4.steps,
+        frames: ivc4.frames,
+      },
+      root: ivc4.anchor_root_hex,
+      file: ivc4FileBytes,
+      proof: {
+        requestId: ivc4.request_id,
+        nLeaves: ivc4.leaf_count,
+        index: ivc4.file_leaf_index,
+        path: [...ivc4.output_file_path_hex],
+      },
+    });
+    expect(ivc4Receipt.root).toBe(ivc4.anchor_root_hex);
+    expect(ivc4Receipt.fileSha256).toBe(ivc4.file_sha256_hex);
+
+    // 2. ASR1 golden vector parity
+    const asr1 = vectors.asr1_merkle;
+    expect(asr1LeafCount(asr1.chunks)).toBe(asr1.leaf_count);
+    const asr1FileBytes = new TextEncoder().encode(asr1.transcript_json_utf8);
+    const asr1FileSha = sha256(asr1FileBytes);
+    expect(toHex(asr1FileSha)).toBe(asr1.file_sha256_hex);
+    const asr1FileLeaf = asr1FileLeafHash(asr1.request_id, asr1FileSha);
+    expect(toHex(asr1FileLeaf)).toBe(asr1.file_leaf_hash_hex);
+
+    const asr1Leaves = asr1.leaves_hex.map(fromHex);
+    expect(toHex(imgvidRoot(asr1Leaves))).toBe(asr1.anchor_root_hex);
+    expect(imgvidAuditPath(asr1Leaves, asr1.file_leaf_index).map(toHex)).toEqual(
+      asr1.output_file_path_hex,
+    );
+
+    const asr1Verified = verifyAsrDeliveredFile({
+      requestId: asr1.request_id,
+      root: asr1.anchor_root_hex,
+      file: asr1FileBytes,
+      proof: {
+        requestId: asr1.request_id,
+        nLeaves: asr1.leaf_count,
+        index: asr1.file_leaf_index,
+        path: [...asr1.output_file_path_hex],
+      },
+    });
+    expect(asr1Verified.chunks).toBe(asr1.chunks);
+    expect(asr1Verified.receipt.root).toBe(asr1.anchor_root_hex);
+    expect(asr1Verified.receipt.fileSha256).toBe(asr1.file_sha256_hex);
   });
 });

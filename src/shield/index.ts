@@ -95,11 +95,14 @@ export type { ShieldInsertedLeafV1 } from '../gen/shield/v1/shield_pb.js';
 export {
   SHIELD_CIRCUIT_KINDS,
   SHIELD_LINKABLE_QUERY_BLOCKED,
+  SHIELD_REFUND_NOTE_INSERTED_EVENT_TYPE,
   ShieldLinkableQueryBlockedError,
   ShieldRestReader,
   ShieldPrivateRestReader,
   createPrivateShieldReader,
+  createRpcShieldRefundEventSource,
   parseCircuitKind,
+  parseShieldRefundEventsFromBlockResults,
   syncShieldMerkleTree,
 } from './rest-reader';
 export {
@@ -120,8 +123,16 @@ export {
   SHIELD_V2_PUBLIC_INPUT_COUNT,
   SHIELD_V2_ACTION_KIND,
   SHIELD_LINKABLE_DUST_SWEEP_FORBIDDEN,
+  SHIELD_WITHDRAW_DENOMINATION_INVALID,
+  SHIELD_RELAY_FEE_UNQUANTIZED,
+  DEFAULT_SHIELD_DENOMINATIONS,
+  DEFAULT_SHIELD_RELAY_FEE_STEP,
   DEFAULT_SHIELD_DENOMINATION_QUANTUM,
   DEFAULT_SHIELD_RELAY_FEE_QUANTUM,
+  normalizeShieldDenominations,
+  deriveRelayFeeQuantizationStep,
+  assertValidShieldDenomination,
+  assertValidShieldRelayFee,
   assertUnlinkableWithdrawAmounts,
   encodeSnarkjsProofToGnark128,
   encodeSnarkjsVkToGnarkBytes,
@@ -193,6 +204,7 @@ export {
   DEFAULT_RELAY_JITTER_MIN_MS,
   DEFAULT_RELAY_JITTER_MAX_MS,
   SHIELD_ANONYMITY_SET_INSUFFICIENT,
+  SHIELD_ANONYMITY_SET_METADATA_MISSING,
   recommendRelayJitterMs,
   evaluateSpendPrivacy,
   ShieldWalletScanner,
@@ -228,6 +240,9 @@ export type {
   ShieldNullifierView,
   ShieldRestReaderOptions,
   ShieldPrivateRestReaderOptions,
+  ShieldRefundNoteInsertedEventView,
+  ShieldRefundEventSource,
+  RpcShieldRefundEventSourceOptions,
 } from './rest-reader';
 export { ShieldRelayStatusV1 } from '../gen/nexus/v1/shield_relay_pb.js';
 export {

@@ -2008,4 +2008,472 @@ describe('FastInferenceSession Audit Hardening (S-1..S-8 & R2-SDK-01..03)', () =
     expect(res3.text).toBe('out-1');
     expect(acceptedSequences).toEqual([0n, 1n]);
   });
+
+  it('[R5-SDK-01] self-heals local nextSequence when an earlier acked order is dropped off-chain before chain recording (NEXUS_INGRESS_ORDER_SEQUENCE_CONFLICT / NEXUS_INGRESS_SESSION_SUSPENDED)', async () => {
+    const chainNextSeq = 0n;
+    const liveOffChainSequences = new Set<bigint>();
+    const sentOrders: Array<{ readonly idempotencyKey: string; readonly orderSequence: bigint }> = [];
+    let forceSuspendedOnce = false;
+
+    const transport: Transport = createRouterTransport(({ service }) => {
+      service(IngressAPI, {
+        async openTask(reqs: AsyncIterable<OpenTaskRequest>) {
+          let hdr: { idempotencyKey: string; orderSequence: bigint } | undefined;
+          for await (const frame of reqs) {
+            if (frame.frame.case === 'header') {
+              hdr = frame.frame.value as unknown as { idempotencyKey: string; orderSequence: bigint };
+            }
+          }
+          if (hdr === undefined) throw new ConnectError('missing header', Code.InvalidArgument);
+          sentOrders.push({ idempotencyKey: hdr.idempotencyKey, orderSequence: hdr.orderSequence });
+
+          if (forceSuspendedOnce && hdr.orderSequence !== chainNextSeq) {
+            forceSuspendedOnce = false;
+            throw new ConnectError(
+              `NEXUS_INGRESS_SESSION_SUSPENDED: dispatch is suspended until sequence ${chainNextSeq} is sent again`,
+              Code.FailedPrecondition,
+            );
+          }
+
+          // Exact Nexus `sequenceOpen` semantics (`nexus/internal/inflight/precheck.go:525-536`):
+          const seq = hdr.orderSequence;
+          if (seq < chainNextSeq || seq - chainNextSeq > BigInt(liveOffChainSequences.size)) {
+            throw new ConnectError(
+              `NEXUS_INGRESS_ORDER_SEQUENCE_CONFLICT: sequence ${seq} is not the first free sequence after next ${chainNextSeq} and ${liveOffChainSequences.size} in-flight orders`,
+              Code.FailedPrecondition,
+            );
+          }
+          for (let q = chainNextSeq; q < seq; q++) {
+            if (!liveOffChainSequences.has(q)) {
+              throw new ConnectError(
+                `NEXUS_INGRESS_ORDER_SEQUENCE_CONFLICT: sequence ${seq} is not the first free sequence after next ${chainNextSeq} and ${liveOffChainSequences.size} in-flight orders`,
+                Code.FailedPrecondition,
+              );
+            }
+          }
+          if (liveOffChainSequences.has(seq)) {
+            throw new ConnectError(
+              `NEXUS_INGRESS_ORDER_LOCKED: sequence ${seq} already in-flight`,
+              Code.FailedPrecondition,
+            );
+          }
+          liveOffChainSequences.add(seq);
+          return { taskId: deriveTaskId(SESSION_ID, seq), accepted: true, status: 1, reason: '', sessionId: SESSION_ID };
+        },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+    });
+
+    const chain: ChainClient = {
+      async querySession(): Promise<StreamStateView> {
+        return {
+          sessionId: SESSION_ID,
+          owner: USER_ADDR,
+          status: 'ACTIVE',
+          boundBuilder: BUILDER_0,
+          balance: '10000000',
+          nextExpectedSequence: chainNextSeq,
+          lastActiveHeight: 100n,
+          openPendingCount: 0n,
+          sessionKeyExpiryHeight: 0n,
+          sessionKeySpendCap: '0',
+          sessionKeySpent: '0',
+          sessionKeySetHeight: 0n,
+        };
+      },
+      querySessionNonce: async () => ({ nextSessionNonce: 1n }),
+      createSession: async () => {
+        throw new Error('unused');
+      },
+      cancelOrder: async () => {
+        throw new Error('unused');
+      },
+      updateSessionKey: async () => {
+        throw new Error('unused');
+      },
+    };
+
+    const hub: FacadeHubReader = {
+      getLatestHeight: async () => 100n,
+      getBusinessDenom: async () => 'uusdc',
+      getBuilderSetAtHeight: async () => ({
+        builderSetId: 'set-1',
+        builderSetVersion: 1n,
+        builders: BUILDER_0,
+        effectiveHeight: 1n,
+        setHash: hash32Text(sha256(new TextEncoder().encode('bset-r5-01'))),
+      }),
+      getServiceDescriptor: async (addr: string) => ({
+        participantType: 'PARTICIPANT_TYPE_BUILDER',
+        participantId: addr,
+        descriptorVersion: 1n,
+        descriptorHash: `0x${'11'.repeat(32)}`,
+        updatedHeight: 1n,
+        endpoints: [
+          {
+            endpointKind: 'SERVICE_ENDPOINT_KIND_NEXUS_GRPC',
+            protocolVersion: 'v1',
+            uri: `https://nexus-${addr.slice(0, 14)}.trueopen.test`,
+            tlsPubkeyHash: `0x${'22'.repeat(32)}`,
+          },
+        ],
+      }),
+      getParameterBucket: async (kind) => ({
+        bucketKind: kind,
+        bucketKey: 'default',
+        version: 1n,
+        currentVersion: 1n,
+        effectiveHeight: 1n,
+        timeoutEntries: kind === BUCKET_KIND.TIMEOUT ? [{ upperWorkUnitsInclusive: 10_000n, timeoutBlocks: 20n }] : [],
+      }),
+      getTaskGenerationLimits: async () => GEN_LIMITS,
+      getProfile: async () =>
+        ({
+          modelId: MODEL_ID,
+          profileVersion: PROFILE_VERSION,
+          runtimeClass: 'CAUSAL_LM_PREFILL_LOGPROBS_V1',
+          pricing: { initialOutputPrice: 10_000n, minOrderValue: 1n, verifyRatioBps: 0n },
+        }) as never,
+    };
+
+    const textByTask = new Map<string, string>([
+      [deriveTaskId(SESSION_ID, 0n), 'out-seq-0'],
+      [deriveTaskId(SESSION_ID, 1n), 'out-seq-1'],
+    ]);
+
+    const client = new TrueOpenClient({
+      chainId: CHAIN_ID,
+      userAddress: USER_ADDR,
+      wallet: privateKeyTypedDataSigner(USER_PRIV),
+      signatureChainId: 1n,
+      feeDenom: 'uusdc',
+      chain,
+      hub,
+      ingressTransport: transport,
+      ingressTransportFactory: () => transport,
+    });
+
+    const fastSession = new FastInferenceSession({
+      client,
+      sessionId: SESSION_ID,
+      defaultModel: { modelId: MODEL_ID, profileVersion: Number(PROFILE_VERSION) },
+      builderClientFactory: () => makeMockStreamClient(textByTask),
+    });
+
+    // 1. Order A (`seq = 0n`) is acked (`nextSequence` becomes `1n`), then dropped off-chain (dispatch timeout / keeper reject).
+    const resA = await fastSession.runTask({ order: makeOrderIntent('order-A-acked-then-dropped') });
+    expect(resA.orderSequence).toBe(0n);
+    expect(fastSession.peekNextOrderSequence).toBe(1n);
+    liveOffChainSequences.delete(0n); // A is abandoned off-chain; chain `nextExpectedSequence` is still `0n`!
+
+    // 2. Order B tries `seq = 1n`: Nexus rejects with `NEXUS_INGRESS_ORDER_SEQUENCE_CONFLICT`.
+    // FastInferenceSession clears `nextSequence = undefined` without auto-resending a second order for B!
+    const sentBeforeB = sentOrders.length;
+    await expect(fastSession.runTask({ order: makeOrderIntent('order-B-hits-gap') })).rejects.toThrow(
+      /NEXUS_INGRESS_ORDER_SEQUENCE_CONFLICT/,
+    );
+    expect(sentOrders).toHaveLength(sentBeforeB + 1);
+    expect(sentOrders[sentOrders.length - 1]!.orderSequence).toBe(1n);
+    expect(fastSession.peekNextOrderSequence).toBeUndefined();
+
+    // 3. Order C immediately cold-reads `chain.querySession()` (`0n`), takes `seq = 0n`, and SUCCEEDS!
+    const resC = await fastSession.runTask({ order: makeOrderIntent('order-C-heals-at-0') });
+    expect(resC.orderSequence).toBe(0n);
+    expect(resC.text).toBe('out-seq-0');
+    expect(fastSession.peekNextOrderSequence).toBe(1n);
+
+    // 4. Verify `NEXUS_INGRESS_SESSION_SUSPENDED` also clears `nextSequence = undefined` and heals on the next call!
+    liveOffChainSequences.delete(0n);
+    forceSuspendedOnce = true;
+    await expect(fastSession.runTask({ order: makeOrderIntent('order-D-hits-suspended') })).rejects.toThrow(
+      /NEXUS_INGRESS_SESSION_SUSPENDED/,
+    );
+    expect(fastSession.peekNextOrderSequence).toBeUndefined();
+
+    const resE = await fastSession.runTask({ order: makeOrderIntent('order-E-heals-after-suspended') });
+    expect(resE.orderSequence).toBe(0n);
+    expect(resE.text).toBe('out-seq-0');
+  });
+
+  it('[R5-SDK-02 & R5-SDK-03] FastInferenceSession cold-context failure + stale-BuilderSet re-sign never double-bills when Builder broadcasts A1 and rejects A2, and surfaces details.idempotencyKey + openTaskStore read errors', async () => {
+    let chainNextSeq = 0n;
+    let chainHeight = 100n;
+    let currentSetId = 'set-a';
+    let currentSetHash = hash32Text(sha256(new TextEncoder().encode('bset-r5-02-a')));
+    let failFirstColdLimitsRead = false;
+    let failNextStoreGet = false;
+
+    const tasksOnChain = new Map<string, ChainTaskSnapshot>();
+    const storeRecords = new Map<string, SentOrderRecord>();
+    const storeSets: SentOrderRecord[] = [];
+    const store: OpenTaskStore = {
+      get: (k) => {
+        if (failNextStoreGet) {
+          throw new Error('redis timeout reading openTaskStore');
+        }
+        return storeRecords.get(k);
+      },
+      set: (k, rec) => {
+        storeRecords.set(k, rec);
+        storeSets.push(rec);
+      },
+    };
+
+    let firstAttemptHash = '';
+    let builderMode: 'prime-cache' | 'dishonest-stale-set-then-broadcast-a1' | 'lagging-reader' | 'honest' =
+      'prime-cache';
+    let lagTaskReader = false;
+
+    const transport: Transport = createRouterTransport(({ service }) => {
+      service(IngressAPI, {
+        async openTask(reqs: AsyncIterable<OpenTaskRequest>) {
+          let hdr: { idempotencyKey: string; orderSequence: bigint } | undefined;
+          for await (const frame of reqs) {
+            if (frame.frame.case === 'header') {
+              hdr = frame.frame.value as unknown as { idempotencyKey: string; orderSequence: bigint };
+            }
+          }
+          if (hdr === undefined) throw new ConnectError('missing header', Code.InvalidArgument);
+          const sentRec = storeRecords.get(hdr.idempotencyKey)!;
+
+          if (builderMode === 'dishonest-stale-set-then-broadcast-a1') {
+            if (firstAttemptHash === '') {
+              // Attempt 1 (`A1`, signed with cached `set-a` at height 100n): Builder advances chain height + set and replies BUILDER_SET_STALE!
+              firstAttemptHash = sentRec.taskHash;
+              chainHeight = 101n;
+              currentSetId = 'set-b';
+              currentSetHash = hash32Text(sha256(new TextEncoder().encode('bset-r5-02-b')));
+              throw new ConnectError('NEXUS_INGRESS_BUILDER_SET_STALE: stale set', Code.FailedPrecondition);
+            }
+            // Attempt 2 (`A2`, re-signed on same key & seq 1n with `set-b` at height 101n -> H2 != H1):
+            // Dishonest Builder broadcasts `A1` (`H1`) onto chain and lies with `NEXUS_INGRESS_ORDER_STALE`!
+            const tid = deriveTaskId(SESSION_ID, hdr.orderSequence);
+            tasksOnChain.set(tid, {
+              view: 'active',
+              taskId: tid,
+              acceptedTaskHash: firstAttemptHash,
+              acceptedInputHash: sentRec.inputHash,
+              winnerWorker: WORKER,
+              orderSequence: hdr.orderSequence,
+            } as ChainTaskSnapshot);
+            chainNextSeq = hdr.orderSequence + 1n;
+            throw new ConnectError('NEXUS_INGRESS_ORDER_STALE: lying after broadcasting A1', Code.FailedPrecondition);
+          }
+
+          if (builderMode === 'lagging-reader') {
+            const tid = deriveTaskId(SESSION_ID, hdr.orderSequence);
+            tasksOnChain.set(tid, {
+              view: 'active',
+              taskId: tid,
+              acceptedTaskHash: sentRec.taskHash,
+              acceptedInputHash: sentRec.inputHash,
+              winnerWorker: WORKER,
+              orderSequence: hdr.orderSequence,
+            } as ChainTaskSnapshot);
+            chainNextSeq = hdr.orderSequence + 1n;
+            throw new ConnectError('NEXUS_INGRESS_ORDER_STALE: lying while taskReader lags', Code.FailedPrecondition);
+          }
+
+          const tid = deriveTaskId(SESSION_ID, hdr.orderSequence);
+          tasksOnChain.set(tid, {
+            view: 'active',
+            taskId: tid,
+            acceptedTaskHash: sentRec.taskHash,
+            acceptedInputHash: sentRec.inputHash,
+            winnerWorker: WORKER,
+            orderSequence: hdr.orderSequence,
+          } as ChainTaskSnapshot);
+          chainNextSeq = hdr.orderSequence + 1n;
+          return { taskId: tid, accepted: true, status: 1, reason: '', sessionId: SESSION_ID };
+        },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+    });
+
+    const chain: ChainClient = {
+      async querySession(): Promise<StreamStateView> {
+        return {
+          sessionId: SESSION_ID,
+          owner: USER_ADDR,
+          status: 'ACTIVE',
+          boundBuilder: BUILDER_0,
+          balance: '10000000',
+          nextExpectedSequence: chainNextSeq,
+          lastActiveHeight: chainHeight,
+          openPendingCount: 0n,
+          sessionKeyExpiryHeight: 0n,
+          sessionKeySpendCap: '0',
+          sessionKeySpent: '0',
+          sessionKeySetHeight: 0n,
+        };
+      },
+      querySessionNonce: async () => ({ nextSessionNonce: 1n }),
+      createSession: async () => {
+        throw new Error('unused');
+      },
+      cancelOrder: async () => {
+        throw new Error('unused');
+      },
+      updateSessionKey: async () => {
+        throw new Error('unused');
+      },
+    };
+
+    const hub: FacadeHubReader = {
+      getLatestHeight: async () => chainHeight,
+      getBusinessDenom: async () => 'uusdc',
+      getBuilderSetAtHeight: async () => ({
+        builderSetId: currentSetId,
+        builderSetVersion: currentSetId === 'set-a' ? 1n : 2n,
+        builders: BUILDER_0,
+        effectiveHeight: 1n,
+        setHash: currentSetHash,
+      }),
+      getServiceDescriptor: async (addr: string) => ({
+        participantType: 'PARTICIPANT_TYPE_BUILDER',
+        participantId: addr,
+        descriptorVersion: 1n,
+        descriptorHash: `0x${'11'.repeat(32)}`,
+        updatedHeight: 1n,
+        endpoints: [
+          {
+            endpointKind: 'SERVICE_ENDPOINT_KIND_NEXUS_GRPC',
+            protocolVersion: 'v1',
+            uri: `https://nexus-${addr.slice(0, 14)}.trueopen.test`,
+            tlsPubkeyHash: `0x${'22'.repeat(32)}`,
+          },
+        ],
+      }),
+      getParameterBucket: async (kind) => ({
+        bucketKind: kind,
+        bucketKey: 'default',
+        version: 1n,
+        currentVersion: 1n,
+        effectiveHeight: 1n,
+        timeoutEntries: kind === BUCKET_KIND.TIMEOUT ? [{ upperWorkUnitsInclusive: 10_000n, timeoutBlocks: 20n }] : [],
+      }),
+      getTaskGenerationLimits: async () => {
+        if (failFirstColdLimitsRead) {
+          failFirstColdLimitsRead = false;
+          throw new Error('transient limits RPC glitch during cold-read');
+        }
+        return GEN_LIMITS;
+      },
+      getProfile: async () =>
+        ({
+          modelId: MODEL_ID,
+          profileVersion: PROFILE_VERSION,
+          runtimeClass: 'CAUSAL_LM_PREFILL_LOGPROBS_V1',
+          pricing: { initialOutputPrice: 10_000n, minOrderValue: 1n, verifyRatioBps: 0n },
+        }) as never,
+    };
+
+    const textByTask = new Map<string, string>([
+      [deriveTaskId(SESSION_ID, 0n), 'out-0'],
+      [deriveTaskId(SESSION_ID, 1n), 'out-1'],
+      [deriveTaskId(SESSION_ID, 2n), 'out-2'],
+    ]);
+
+    const client = new TrueOpenClient({
+      chainId: CHAIN_ID,
+      userAddress: USER_ADDR,
+      wallet: privateKeyTypedDataSigner(USER_PRIV),
+      signatureChainId: 1n,
+      feeDenom: 'uusdc',
+      chainReadCache: true,
+      chain,
+      hub,
+      openTaskStore: store,
+      ingressTransport: transport,
+      ingressTransportFactory: () => transport,
+      taskReader: {
+        queryTask: async (id: string) => {
+          if (lagTaskReader) {
+            throw new TrueOpenError('CHAIN_REJECT', 'CHAIN_QUERY_NOT_FOUND', 'indexer lagging');
+          }
+          const t = tasksOnChain.get(id);
+          if (!t) throw new TrueOpenError('CHAIN_REJECT', 'CHAIN_QUERY_NOT_FOUND', 'not found');
+          return t;
+        },
+        queryInferReceipt: async () => undefined,
+      },
+    });
+    client.streamOutput = makeMockStreamClient(textByTask).streamOutput as typeof client.streamOutput;
+
+    const fastSession = new FastInferenceSession({
+      client,
+      sessionId: SESSION_ID,
+      defaultModel: { modelId: MODEL_ID, profileVersion: Number(PROFILE_VERSION) },
+      metadataTtlMs: 20,
+      builderClientFactory: () => makeMockStreamClient(textByTask),
+    });
+
+    // Cold `FastInferenceSession` (no warmup -> `this.cachedContext === undefined`!).
+    // Fail `getTaskGenerationLimits` once during `prepareOrderColdOrResync` so `openTask` runs with `params.context === undefined`
+    // while `fastOrderClient` has `chainReadCache` enabled — reproducing `R5-SDK-02` Scenario 3 on sequence `0n`!
+    failFirstColdLimitsRead = true;
+    builderMode = 'dishonest-stale-set-then-broadcast-a1';
+    const setsBeforeR502 = storeSets.length;
+
+    const resR502 = await fastSession.runTask({ order: makeOrderIntent('r5-02-auto-key-stale-set') });
+    expect(resR502.orderSequence).toBe(0n);
+    expect(resR502.taskHash).toBe(firstAttemptHash);
+    expect(resR502.text).toBe('out-0');
+    // Only A1 and A2 on sequence `0n` were written to `openTaskStore`; NEVER a third order at sequence `1n`!
+    expect(storeSets.slice(setsBeforeR502).map((r) => r.orderSequence)).toEqual(['0', '0']);
+    expect(chainNextSeq).toBe(1n);
+
+    // [R5-SDK-03(a)] Auto-keyed call with lagging `taskReader` surfaces `details.idempotencyKey`, allowing safe same-key retry!
+    builderMode = 'lagging-reader';
+    lagTaskReader = true;
+    const lagErr = (await fastSession
+      .runTask({ order: makeOrderIntent('r5-03-lagging-auto-key') })
+      .catch((e: unknown) => e)) as TrueOpenError;
+    expect(lagErr.code).toBe('SDK_LOCAL_IDEMPOTENCY_SEQUENCE_CONSUMED');
+    const generatedKey = lagErr.details?.['idempotencyKey'];
+    expect(typeof generatedKey).toBe('string');
+    expect(String(generatedKey)).toMatch(/^fast-/);
+
+    lagTaskReader = false;
+    builderMode = 'honest';
+    const setsBeforeSafeRetry = storeSets.length;
+    const recoveredLag = await fastSession.runTask({
+      order: makeOrderIntent('r5-03-lagging-auto-key'),
+      idempotencyKey: generatedKey as string,
+    });
+    expect(recoveredLag.orderSequence).toBe(1n);
+    expect(recoveredLag.text).toBe('out-1');
+    expect(storeSets).toHaveLength(setsBeforeSafeRetry); // 0 new orders signed!
+
+    // [R5-SDK-03(b)] Throwing `openTaskStore.get` (both pre-send lookup AND post-send `readStoreRecordSeq` after ORDER_STALE)
+    // propagates `SDK_LOCAL_OPEN_TASK_STORE_FAILED` directly instead of falling into `"no record"` resend!
+    failNextStoreGet = true;
+    await expect(
+      fastSession.runTask({ order: makeOrderIntent('r5-03-store-failure-lookup'), idempotencyKey: 'k-store-err' }),
+    ).rejects.toMatchObject({
+      code: 'SDK_LOCAL_OPEN_TASK_STORE_FAILED',
+    });
+    failNextStoreGet = false;
+
+    // Also test post-send `readStoreRecordSeq` throwing after Builder returns `NEXUS_INGRESS_ORDER_STALE`:
+    let failGetOnThirdRead = 0;
+    const origGet = store.get;
+    store.get = (k) => {
+      failGetOnThirdRead += 1;
+      // 1st read: openTask's initial readOpenTaskRecord; 2nd read: checkIdempotencyKey; 3rd read: readStoreRecordSeq in catch(openErr)!
+      if (failGetOnThirdRead === 3) {
+        throw new Error('store read failed inside catch(openErr)');
+      }
+      return origGet(k);
+    };
+    builderMode = 'lagging-reader';
+    const setsBeforePostSendStoreErr = storeSets.length;
+    await expect(fastSession.runTask({ order: makeOrderIntent('r5-03-post-send-store-err') })).rejects.toMatchObject({
+      code: 'SDK_LOCAL_OPEN_TASK_STORE_FAILED',
+    });
+    expect(fastSession.peekNextOrderSequence).toBeUndefined();
+    // Only the initial attempt was recorded; NEVER fell into `"no record"` resend at `N+1`!
+    expect(storeSets).toHaveLength(setsBeforePostSendStoreErr + 1);
+    store.get = origGet;
+  });
 });

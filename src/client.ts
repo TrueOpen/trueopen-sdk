@@ -554,6 +554,8 @@ export interface OrderWindowOffsets {
 const READ_SESSION: unique symbol = Symbol('trueopen.readSession');
 /** Internal: the BuilderSet recovery read with its context, used for routing when it is the context's set. */
 const READ_BUILDER_SET: unique symbol = Symbol('trueopen.readBuilderSet');
+/** Internal: record written by the initial attempt before a stale-BuilderSet re-sign (`R5-SDK-02`). */
+const PRIOR_RECORD: unique symbol = Symbol('trueopen.priorRecord');
 
 /** The order's own fields of an OpenTaskResult: what sendOpenTask adds the Builders' outcome to. */
 type SentOrderFields = Pick<
@@ -577,6 +579,7 @@ type SentOrderFields = Pick<
 type InternalOpenTaskParams = OpenTaskParams & {
   readonly [READ_SESSION]?: StreamStateView | undefined;
   readonly [READ_BUILDER_SET]?: BuilderSetSnapshot | undefined;
+  readonly [PRIOR_RECORD]?: SentOrderRecord | undefined;
 };
 
 /**
@@ -2103,6 +2106,18 @@ export class TrueOpenClient {
       // match the context or lacks the dispatching Builder is caught before signing: see
       // routableContext.)
       if (params.context !== undefined || !isStaleBuilderSetRefusal(err)) throw err;
+      // [R5-SDK-02] If the first attempt recorded `A1` at sequence `N` before the Builder replied
+      // `BUILDER_SET_STALE`, pin `orderSequence` to `N` (never advancing to `N+1` when a dishonest
+      // Builder already broadcast `A1` onto the chain) and short-circuit to `recordedOrderResult`
+      // inside `submitOpenTask` if `stream.nextExpectedSequence > N`.
+      const recordedFirst = await this.readOpenTaskRecord(params.idempotencyKey);
+      if (recordedFirst !== undefined) {
+        return this.submitWithFreshReadsOnError({
+          ...params,
+          orderSequence: params.orderSequence ?? BigInt(recordedFirst.orderSequence),
+          [PRIOR_RECORD]: recordedFirst,
+        });
+      }
       return this.submitWithFreshReadsOnError(params);
     }
   }
@@ -2137,7 +2152,13 @@ export class TrueOpenClient {
         `the order recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} expired at height ${orderExpireHeight} ` +
           `(latest ${head}) and the chain has not recorded it: no Builder accepts it any more`,
         {
-          details: { orderExpireHeight, latestHeight: head, orderSequence, taskHash: record.taskHash },
+          details: {
+            idempotencyKey: record.idempotencyKey,
+            orderExpireHeight,
+            latestHeight: head,
+            orderSequence,
+            taskHash: record.taskHash,
+          },
           userAction:
             "send a re-signed order with the first result's retryParams (they carry a new idempotency key, <key>#retry<n>); " +
             'a re-signed order has a new task_hash, so it cannot reuse this key',
@@ -2222,47 +2243,75 @@ export class TrueOpenClient {
         'SDK_LOCAL_TRUST_ANCHORS_UNCONFIGURED',
         `the chain moved past order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)}; ` +
           'config.taskReader is required to tell whether that sequence holds this order',
-        { details: { orderSequence, taskHash: record.taskHash } },
+        { details: { idempotencyKey: record.idempotencyKey, orderSequence, taskHash: record.taskHash } },
       );
     }
     let chainTaskHash: string | undefined;
+    let chainInputHash: string | undefined;
     try {
       const task = await reader.queryTask(record.taskId);
       if (task.taskId !== record.taskId) throw new TrueOpenError('DATA', 'DATA_TASK_SEQUENCE_MISMATCH', 'QueryTask returned another task');
       chainTaskHash = task.acceptedTaskHash;
+      chainInputHash = task.acceptedInputHash;
     } catch (err) {
-      // No task for a consumed sequence: a MsgCancelOrder took it.
+      // No task for a consumed sequence: a MsgCancelOrder took it, or taskReader lagged.
       if (!isTaskNotFound(err)) throw err;
     }
-    if (chainTaskHash !== record.taskHash) {
+    // [R5-SDK-02] Match both the latest recorded `taskHash` AND any earlier `previousTaskHashes`
+    // signed by this client under the same `(idempotencyKey, sessionId, orderSequence)` before an
+    // `openTaskWithRecovery` or stale-`BuilderSet` re-sign replaced the record.
+    if (
+      chainTaskHash === undefined ||
+      (chainTaskHash !== record.taskHash && record.previousTaskHashes?.includes(chainTaskHash) !== true)
+    ) {
       const hasConflictHash = typeof chainTaskHash === 'string' && chainTaskHash !== '';
+      // Defense-in-depth (`R5-SDK-02`): even if a custom external `OpenTaskStore` dropped optional
+      // `previousTaskHashes`, matching `acceptedInputHash === record.inputHash` indicates an
+      // earlier signed version of the same payload on this session, so NEVER report
+      // `provenHashConflict: true` and NEVER advise placing a duplicate order under a new key.
+      const sameInputHash =
+        hasConflictHash &&
+        typeof chainInputHash === 'string' &&
+        chainInputHash.toLowerCase() === record.inputHash.toLowerCase();
+      const provenHashConflict = hasConflictHash && !sameInputHash;
       throw new TrueOpenError(
         'SDK_LOCAL',
         'SDK_LOCAL_IDEMPOTENCY_SEQUENCE_CONSUMED',
-        hasConflictHash
-          ? `order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} was consumed by another order (task_hash ${chainTaskHash}), not by the recorded order ${record.taskHash}`
-          : `chain next_expected_sequence advanced past order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)}, while task ${record.taskId} is not yet observable via taskReader (possible indexer lag or on-chain cancel)`,
+        sameInputHash
+          ? `order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} holds on-chain task ${record.taskId} with the same accepted_input_hash (${record.inputHash}) under an earlier signed task_hash ${chainTaskHash} (latest recorded ${record.taskHash})`
+          : hasConflictHash
+            ? `order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} was consumed by another order (task_hash ${chainTaskHash}), not by the recorded order ${record.taskHash}`
+            : `chain next_expected_sequence advanced past order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)}, while task ${record.taskId} is not yet observable via taskReader (possible indexer lag or on-chain cancel)`,
         {
           category: 'conflict',
           details: {
+            idempotencyKey: record.idempotencyKey,
             orderSequence,
             taskHash: chainTaskHash,
             recordedTaskHash: record.taskHash,
-            provenHashConflict: hasConflictHash,
+            ...(chainInputHash !== undefined ? { acceptedInputHash: chainInputHash } : {}),
+            recordedInputHash: record.inputHash,
+            sameInputHash,
+            provenHashConflict,
           },
-          userAction: hasConflictHash
-            ? 'place the order again under a new idempotency key (it takes the next free sequence)'
-            : 'retry with the same idempotency key first in case taskReader lagged behind querySession; only use a new idempotency key after confirming the sequence was cancelled on chain',
+          userAction: sameInputHash
+            ? `inspect on-chain task ${record.taskId} (task_hash ${chainTaskHash}) before placing any new order: it carries the same accepted_input_hash and is likely an earlier signed version of this request; do not submit under a new idempotency key unless that task belongs to a separate request`
+            : hasConflictHash
+              ? 'place the order again under a new idempotency key (it takes the next free sequence)'
+              : 'retry with the same idempotency key first in case taskReader lagged behind querySession; only use a new idempotency key after confirming the sequence was cancelled on chain',
         },
       );
     }
+    const fields = recordedOrderFields(params, record);
     return {
       sessionId: record.sessionId,
       accepted: true,
       reason: '',
       status: OpenTaskStatusV1.RECORDED,
       ...(stream.boundBuilder ? { boundBuilder: stream.boundBuilder } : {}),
-      ...recordedOrderFields(params, record),
+      ...fields,
+      taskHash: chainTaskHash,
+      retryParams: { ...fields.retryParams, [REJECTED_TASK_HASH]: chainTaskHash },
       endpointsTried: 0,
       builders: [],
       unresolvedBuilders: [],
@@ -2364,7 +2413,7 @@ export class TrueOpenClient {
 
   private async submitOpenTask(input: InternalOpenTaskParams, destination?: string): Promise<OpenTaskResult> {
     // The reads recovery hands over stay out of the params (and so out of retryParams).
-    const { [READ_SESSION]: readSession, [READ_BUILDER_SET]: callerSet, ...params } = input;
+    const { [READ_SESSION]: readSession, [READ_BUILDER_SET]: callerSet, [PRIOR_RECORD]: priorRecord, ...params } = input;
     const { ingressTransportFactory } = this.cfg;
     const rawHub = this.cfg.hub;
     const hub = this.orderHub;
@@ -2406,6 +2455,9 @@ export class TrueOpenClient {
         : this.resolveOrderContext(),
       callerContext && params.expiryHeight === undefined ? this.recentLatestHeight('the OpenTask expiry') : undefined,
     ]);
+    if (priorRecord !== undefined && stream.nextExpectedSequence > BigInt(priorRecord.orderSequence)) {
+      return this.recordedOrderResult(params, priorRecord, stream);
+    }
     if (stream.status === 'CLOSED' || stream.pendingWithdrawKind === 'CLOSE') {
       throw local('SDK_LOCAL_SESSION_CLOSING', `session ${params.sessionId} is closed or has a pending close`);
     }
@@ -2492,7 +2544,10 @@ export class TrueOpenClient {
     if (registered !== undefined) checkSessionKeySpendCap(stream, order.maxFee.atomicUnits);
     const taskId = deriveTaskId(params.sessionId, orderSequence);
     const inputHash = hash32Text(order.inputHash);
-    await this.checkIdempotencyKey(params.idempotencyKey, inputHash);
+    const prevRecord = await this.checkIdempotencyKey(params.idempotencyKey, inputHash);
+    if (prevRecord !== undefined && stream.nextExpectedSequence > BigInt(prevRecord.orderSequence)) {
+      return this.recordedOrderResult(params, prevRecord, stream);
+    }
     // expiry must be a block height: nexus interprets values >= 1e12 as unix milliseconds and rejects them.
     // The envelope is signed now, so its expiry counts from the current head. A context the caller
     // (or recovery, moving to another Builder) passes in may be many blocks old: counting from its
@@ -2556,6 +2611,18 @@ export class TrueOpenClient {
     });
 
     const orderSignedBy = registered !== undefined ? 'session-key' : 'wallet';
+    const previousTaskHashes: string[] = [];
+    if (
+      prevRecord !== undefined &&
+      prevRecord.sessionId === params.sessionId &&
+      prevRecord.orderSequence === orderSequence.toString()
+    ) {
+      for (const h of [...(prevRecord.previousTaskHashes ?? []), prevRecord.taskHash]) {
+        if (h !== built.taskHash && !previousTaskHashes.includes(h)) {
+          previousTaskHashes.push(h);
+        }
+      }
+    }
     return this.sendOpenTask({
       params,
       built,
@@ -2563,7 +2630,8 @@ export class TrueOpenClient {
       registered,
       ...(destination !== undefined ? { destination } : {}),
       // Written before the first byte is sent: a retry under this key then resends this exact
-      // order (or finds it on chain). A recovery re-sign overwrites it with the latest version.
+      // order (or finds it on chain). A recovery re-sign overwrites it with the latest version
+      // while retaining earlier signed `task_hash` values in `previousTaskHashes` (`R5-SDK-02`).
       record: {
         version: SENT_ORDER_RECORD_VERSION,
         idempotencyKey: params.idempotencyKey,
@@ -2586,6 +2654,7 @@ export class TrueOpenClient {
         orderSignedBy,
         ...(registered !== undefined ? { orderSignerAddress: toHex(registered.address) } : {}),
         context: contextToRecord(ctx),
+        ...(previousTaskHashes.length > 0 ? { previousTaskHashes } : {}),
       },
       order: {
         taskId,
@@ -5743,11 +5812,13 @@ export class TrueOpenClient {
    * unflagged `globalThis.crypto`) and to `globalThis.crypto` in browsers, which covers both
    * without importing a Node built-in into the browser bundle.
    */
-  private async checkIdempotencyKey(key: string, inputHash: string): Promise<void> {
-    const first = (await this.readOpenTaskRecord(key))?.inputHash;
+  private async checkIdempotencyKey(key: string, inputHash: string): Promise<SentOrderRecord | undefined> {
+    const firstRecord = await this.readOpenTaskRecord(key);
+    const first = firstRecord?.inputHash;
     if (first !== undefined && first !== inputHash) {
       throw keyReused(key, `was first used with input_hash ${first}, not ${inputHash}`);
     }
+    return firstRecord;
   }
 
   /** The order recorded under `key` (config.openTaskStore), checked. */

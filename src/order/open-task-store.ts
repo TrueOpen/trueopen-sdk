@@ -63,6 +63,12 @@ export interface SentOrderRecord {
   readonly orderSignerAddress?: string;
   /** The chain context the order was built on. */
   readonly context: SentOrderContextRecord;
+  /**
+   * Earlier `task_hash` values (`0x` + 64 lowercase hex) signed by this client under the same
+   * `(idempotencyKey, sessionId, orderSequence)` before an `openTaskWithRecovery` or
+   * stale-`BuilderSet` re-sign replaced the record (`R5-SDK-02`).
+   */
+  readonly previousTaskHashes?: readonly string[];
 }
 
 /**
@@ -184,6 +190,11 @@ export function checkSentOrderRecord(key: string, value: unknown): SentOrderReco
   for (const k of ['maxOutputTokens', 'topKMax', 'stopSequenceMaxItems', 'stopSequenceMaxBytesEach', 'stopSequenceMaxTotalBytes', 'stopTokenMaxItems']) {
     const v = (g as Record<string, unknown>)[k];
     if (typeof v !== 'string' || !DECIMAL.test(v)) throw bad(`field context.generationLimits.${k} is not a decimal string`);
+  }
+  if (r['previousTaskHashes'] !== undefined) {
+    if (!Array.isArray(r['previousTaskHashes']) || r['previousTaskHashes'].some((h) => !isHash32Text(h))) {
+      throw bad('field previousTaskHashes is not an array of 0x + 64 lowercase hex strings');
+    }
   }
   return value as SentOrderRecord;
 }

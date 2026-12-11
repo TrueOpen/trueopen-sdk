@@ -209,6 +209,51 @@ function isStaleBoundBuilderPreBroadcastRejection(err: unknown): boolean {
 }
 
 /**
+ * Returns `true` for sequence-gap / suspended-dispatch rejections (`R5-SDK-01`) where local
+ * optimistic `nextSequence` jumped ahead of an off-chain hole (e.g. an earlier acked order at `N`
+ * was abandoned before chain recording) or fell out of sync with the Builder's session ledger.
+ * Clearing `this.nextSequence = undefined` lets the next order cold-read `chain.querySession()`
+ * and heal without auto-resending the rejected request.
+ */
+function isSequenceGapRejectionError(err: unknown): boolean {
+  if (err instanceof TaskBuilderAllEndpointsFailedError) {
+    return err.results.some((r) => r.error !== undefined && isSequenceGapRejectionError(r.error));
+  }
+  if (err instanceof TrueOpenError) {
+    if (
+      err.code === 'NEXUS_INGRESS_ORDER_SEQUENCE_CONFLICT' ||
+      err.code === 'NEXUS_INGRESS_SESSION_SUSPENDED' ||
+      err.code === 'SDK_LOCAL_SEQUENCE_GAP'
+    ) {
+      return true;
+    }
+  }
+  const msg = (err as { message?: string })?.message ?? String(err);
+  return /\b(?:NEXUS_INGRESS_ORDER_SEQUENCE_CONFLICT|NEXUS_INGRESS_SESSION_SUSPENDED)\b/.test(msg);
+}
+
+function makeOpenTaskStoreReadError(idemKey: string, cause: unknown): TrueOpenError {
+  if (cause instanceof TrueOpenError && cause.code === 'SDK_LOCAL_OPEN_TASK_STORE_FAILED') {
+    return cause;
+  }
+  return new TrueOpenError(
+    'SDK_LOCAL',
+    'SDK_LOCAL_OPEN_TASK_STORE_FAILED',
+    `reading the openTask record for idempotency_key ${JSON.stringify(idemKey)} failed`,
+    { cause, retriable: true, details: { idempotencyKey: idemKey } },
+  );
+}
+
+function attachRecordedIdempotencyKey(err: unknown, idemKey: string): void {
+  if (err instanceof TrueOpenError) {
+    const cur = err.details;
+    if (cur?.['idempotencyKey'] === undefined) {
+      (err as { details: Readonly<Record<string, unknown>> }).details = { ...(cur ?? {}), idempotencyKey: idemKey };
+    }
+  }
+}
+
+/**
  * Returns `true` only for ambiguous transport/timeout/internal failures where the Builder may have
  * accepted or broadcast the order before the response was lost (`R4-SDK-03`). Explicit local or
  * server pre-execution rejections return `false` so `rollbackIfTip` preserves in-flight sequences.
@@ -577,7 +622,14 @@ export class FastInferenceSession {
       this.client.config?.openTaskStore;
     if (store === undefined) return undefined;
     const extract = (rec: Awaited<ReturnType<OpenTaskStore['get']>>): bigint | undefined => {
-      if (rec !== undefined && rec.sessionId === this.sessionId && /^[0-9]+$/.test(rec.orderSequence)) {
+      if (
+        rec !== undefined &&
+        typeof rec === 'object' &&
+        rec !== null &&
+        rec.sessionId === this.sessionId &&
+        typeof rec.orderSequence === 'string' &&
+        /^[0-9]+$/.test(rec.orderSequence)
+      ) {
         const parsed = BigInt(rec.orderSequence);
         this.rememberIdempotencySequence(idempotencyKey, parsed);
         return parsed;
@@ -590,11 +642,13 @@ export class FastInferenceSession {
         maybePromise !== undefined &&
         typeof (maybePromise as PromiseLike<unknown>).then === 'function'
       ) {
-        return Promise.resolve(maybePromise).then(extract, () => undefined);
+        return Promise.resolve(maybePromise).then(extract, (cause: unknown) => {
+          throw makeOpenTaskStoreReadError(idempotencyKey, cause);
+        });
       }
       return extract(maybePromise as Exclude<typeof maybePromise, Promise<unknown>>);
-    } catch {
-      return undefined;
+    } catch (cause) {
+      throw makeOpenTaskStoreReadError(idempotencyKey, cause);
     }
   }
 
@@ -1289,13 +1343,25 @@ export class FastInferenceSession {
               (submitClient as unknown as { openTaskStore?: OpenTaskStore }).openTaskStore ??
               this.client.config?.openTaskStore;
             if (store === undefined) return undefined;
+            let rec: Awaited<ReturnType<OpenTaskStore['get']>>;
             try {
-              const rec = await store.get(idemKey);
-              if (rec !== undefined && rec.sessionId === this.sessionId && /^[0-9]+$/.test(rec.orderSequence)) {
-                return BigInt(rec.orderSequence);
-              }
-            } catch {
-              // Ignore malformed record here; openTask itself will surface SDK_LOCAL_OPEN_TASK_RECORD_INVALID.
+              rec = await store.get(idemKey);
+            } catch (cause) {
+              // [R5-SDK-03] Never swallow store read errors as "no record" (which could trigger an
+              // unverified resend); reset local sequence to cold and propagate `SDK_LOCAL_OPEN_TASK_STORE_FAILED`.
+              this.invalidateCache();
+              this.nextSequence = undefined;
+              throw makeOpenTaskStoreReadError(idemKey, cause);
+            }
+            if (
+              rec !== undefined &&
+              typeof rec === 'object' &&
+              rec !== null &&
+              rec.sessionId === this.sessionId &&
+              typeof rec.orderSequence === 'string' &&
+              /^[0-9]+$/.test(rec.orderSequence)
+            ) {
+              return BigInt(rec.orderSequence);
             }
             return undefined;
           };
@@ -1415,23 +1481,25 @@ export class FastInferenceSession {
                           readonly provenHashConflict?: unknown;
                         })
                       : undefined;
-                  // [R4-SDK-01 Bug 2] Only treat sequence N as provably occupied by another order when
-                  // `taskReader` returned a non-null task with a different `task_hash`! A missing task
-                  // (`taskHash === undefined`, e.g. `taskReader` 1-block lag) is unconfirmed/ambiguous.
+                  // [R4-SDK-01 Bug 2 & R5-SDK-02] Only treat sequence N as provably occupied by a
+                  // DIFFERENT order when `provenHashConflict` is explicitly `true` (different
+                  // non-null `task_hash` NOT matching `previousTaskHashes` and NOT sharing the same
+                  // `acceptedInputHash`!).
                   const provenOccupiedByOtherTaskHash =
                     verifyErr instanceof TrueOpenError &&
                     verifyErr.code === 'SDK_LOCAL_IDEMPOTENCY_SEQUENCE_CONSUMED' &&
-                    (detailsRec?.provenHashConflict === true ||
-                      (typeof detailsRec?.taskHash === 'string' && detailsRec.taskHash !== ''));
+                    (typeof detailsRec?.provenHashConflict === 'boolean'
+                      ? detailsRec.provenHashConflict
+                      : typeof detailsRec?.taskHash === 'string' && detailsRec.taskHash !== '');
 
                   if (!provenOccupiedByOtherTaskHash || params.idempotencyKey !== undefined) {
-                    if (params.idempotencyKey !== undefined) {
-                      this.rememberIdempotencySequence(params.idempotencyKey, persistedSeq);
-                    }
-                    // [R4-SDK-02 & R4-SDK-03] Never pre-allocate/discard a sequence via warmup!
-                    // If true chain `nextExpectedSequence` is still `<= persistedSeq` (order N has not
-                    // landed on chain), roll back tip to N; otherwise clear `nextSequence = undefined`.
-                    if (chainSeqObserved !== undefined && chainSeqObserved <= persistedSeq) {
+                    this.rememberIdempotencySequence(baseIdempotencyKey, persistedSeq);
+                    attachRecordedIdempotencyKey(verifyErr, baseIdempotencyKey);
+                    // [R4-SDK-02, R4-SDK-03 & R5-SDK-01] Never pre-allocate/discard a sequence via warmup!
+                    // Roll back tip to `persistedSeq` ONLY when true chain `nextExpectedSequence === persistedSeq`;
+                    // whenever `chainSeqObserved < persistedSeq` (an off-chain gap exists below `persistedSeq`)
+                    // or `chainSeqObserved > persistedSeq`, clear `this.nextSequence = undefined` to heal on cold read.
+                    if (chainSeqObserved !== undefined && chainSeqObserved === persistedSeq) {
                       rollbackIfTip(usedOrderSequence, allocatedNewSeq);
                     } else {
                       this.nextSequence = undefined;
@@ -1439,9 +1507,9 @@ export class FastInferenceSession {
                     throw verifyErr;
                   }
 
-                  // Sequence N is provably occupied on chain by a DIFFERENT non-null `task_hash` and
-                  // the caller did not pin `idempotencyKey`: resync to fresh `nextExpectedSequence` and
-                  // send once under a fresh generated key.
+                  // Sequence N is provably occupied on chain by a DIFFERENT non-null `task_hash` (with
+                  // a different input hash) and the caller did not pin `idempotencyKey`: resync to fresh
+                  // `nextExpectedSequence` and send once under a fresh generated key.
                   this.nextSequence = undefined;
                   resyncedSequence = true;
                   const tResync0 = performance.now();
@@ -1449,11 +1517,21 @@ export class FastInferenceSession {
                   prepMs += Math.max(0, Math.round(performance.now() - tResync0));
                   usedOrderSequence = resynced.orderSequence;
                   allocatedNewSeq = resynced.allocatedNewSequence;
+                  const retryIdemKey = generateIdempotencyKey();
                   try {
-                    result = await submitClient.openTask(buildOpenParams(resynced, generateIdempotencyKey()));
+                    result = await submitClient.openTask(buildOpenParams(resynced, retryIdemKey));
                   } catch (retryErr) {
                     this.invalidateCache();
-                    if (isAmbiguousOpenTaskFailure(retryErr) || isSequenceMismatchError(retryErr)) {
+                    const retryPersisted = await readStoreRecordSeq(retryIdemKey);
+                    if (retryPersisted !== undefined) {
+                      this.rememberIdempotencySequence(retryIdemKey, retryPersisted);
+                      attachRecordedIdempotencyKey(retryErr, retryIdemKey);
+                    }
+                    if (
+                      isAmbiguousOpenTaskFailure(retryErr) ||
+                      isSequenceMismatchError(retryErr) ||
+                      isSequenceGapRejectionError(retryErr)
+                    ) {
                       this.nextSequence = undefined;
                     } else {
                       rollbackIfTip(usedOrderSequence, allocatedNewSeq);
@@ -1482,11 +1560,21 @@ export class FastInferenceSession {
                 }
                 usedOrderSequence = resynced.orderSequence;
                 allocatedNewSeq = resynced.allocatedNewSequence;
+                const retryIdemKey = generateIdempotencyKey();
                 try {
-                  result = await submitClient.openTask(buildOpenParams(resynced, generateIdempotencyKey()));
+                  result = await submitClient.openTask(buildOpenParams(resynced, retryIdemKey));
                 } catch (retryErr) {
                   this.invalidateCache();
-                  if (isAmbiguousOpenTaskFailure(retryErr) || isSequenceMismatchError(retryErr)) {
+                  const retryPersisted = await readStoreRecordSeq(retryIdemKey);
+                  if (retryPersisted !== undefined) {
+                    this.rememberIdempotencySequence(retryIdemKey, retryPersisted);
+                    attachRecordedIdempotencyKey(retryErr, retryIdemKey);
+                  }
+                  if (
+                    isAmbiguousOpenTaskFailure(retryErr) ||
+                    isSequenceMismatchError(retryErr) ||
+                    isSequenceGapRejectionError(retryErr)
+                  ) {
                     this.nextSequence = undefined;
                   } else {
                     rollbackIfTip(usedOrderSequence, allocatedNewSeq);
@@ -1544,28 +1632,40 @@ export class FastInferenceSession {
                     this.nextSequence = usedOrderSequence + 1n;
                   }
                 } catch (retryErr) {
-                  if (params.idempotencyKey !== undefined) {
+                  const retryPersisted = await readStoreRecordSeq(baseIdempotencyKey);
+                  if (retryPersisted !== undefined) {
+                    this.rememberIdempotencySequence(baseIdempotencyKey, retryPersisted);
+                    attachRecordedIdempotencyKey(retryErr, baseIdempotencyKey);
+                  } else if (params.idempotencyKey !== undefined) {
                     this.rememberIdempotencySequence(params.idempotencyKey, usedOrderSequence);
                   }
                   this.invalidateCache();
-                  if (isAmbiguousOpenTaskFailure(retryErr) || isSequenceMismatchError(retryErr)) {
+                  if (
+                    isAmbiguousOpenTaskFailure(retryErr) ||
+                    isSequenceMismatchError(retryErr) ||
+                    isSequenceGapRejectionError(retryErr)
+                  ) {
                     this.nextSequence = undefined;
                   }
                   throw retryErr;
                 }
               }
             } else {
-              // [R2-SDK-01, B/S-8, R3-SDK-02 & R4-SDK-03] Never auto-resubmit with a new sequence (`N+1`)!
-              // Clear `this.nextSequence = undefined` ONLY on ambiguous transport/timeout/internal errors;
-              // on explicit deterministic rejections, `rollbackIfTip` preserves in-flight acked sequences!
+              // [R2-SDK-01, B/S-8, R3-SDK-02, R4-SDK-03 & R5-SDK-01] Never auto-resubmit with a new
+              // sequence (`N+1`)! Clear `this.nextSequence = undefined` on ambiguous transport/timeout
+              // errors AND on sequence-gap/suspended rejections (`NEXUS_INGRESS_ORDER_SEQUENCE_CONFLICT`,
+              // `NEXUS_INGRESS_SESSION_SUSPENDED`) so the next call heals from `chain.querySession()`;
+              // on other explicit deterministic rejections, `rollbackIfTip` preserves in-flight sequences.
               const ambiguous = isAmbiguousOpenTaskFailure(openErr);
-              if (params.idempotencyKey !== undefined) {
-                const persistedSeq = await readStoreRecordSeq(params.idempotencyKey);
-                if (persistedSeq !== undefined || ambiguous) {
-                  this.rememberIdempotencySequence(params.idempotencyKey, persistedSeq ?? usedOrderSequence);
-                }
+              const seqGap = isSequenceGapRejectionError(openErr);
+              const persistedSeq = await readStoreRecordSeq(baseIdempotencyKey);
+              if (persistedSeq !== undefined) {
+                this.rememberIdempotencySequence(baseIdempotencyKey, persistedSeq);
+                attachRecordedIdempotencyKey(openErr, baseIdempotencyKey);
+              } else if (params.idempotencyKey !== undefined && ambiguous) {
+                this.rememberIdempotencySequence(params.idempotencyKey, usedOrderSequence);
               }
-              if (ambiguous || (isSequenceMismatchError(openErr) && params.orderSequence !== undefined)) {
+              if (ambiguous || seqGap || (isSequenceMismatchError(openErr) && params.orderSequence !== undefined)) {
                 this.nextSequence = undefined;
               } else {
                 rollbackIfTip(usedOrderSequence, allocatedNewSeq);

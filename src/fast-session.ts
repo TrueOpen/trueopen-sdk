@@ -149,11 +149,13 @@ function warmCryptoJitOnce(): void {
     const priv = new Uint8Array(32).fill(1);
     const pub = secp256k1.getPublicKey(priv, true);
     const msg = new Uint8Array(32).fill(2);
+    const acc = new MmrAccumulator(OUTPUT_MMR_DOMAIN);
     for (let i = 0; i < 8; i++) {
       const sigObj = secp256k1.sign(msg, priv, { lowS: true, prehash: false });
       sigObj.recoverPublicKey(msg);
       secp256k1.verify(sigObj.toCompactRawBytes(), msg, pub, { lowS: true, prehash: false, format: 'compact' });
       ecvrfEncodeToCurve(msg, priv);
+      acc.append(msg);
     }
   } catch {
     // Best-effort JIT warmup only.
@@ -243,7 +245,8 @@ export class FastInferenceSession {
   private cachedBuilderSet: BuilderSetSnapshot | undefined;
   private cachedFeeDenom: TimedCacheEntry<string> | undefined;
 
-  private orderSequenceMutex: Promise<void> = Promise.resolve();
+  private orderSequenceLockHeld = false;
+  private readonly orderSequenceWaiters: Array<() => void> = [];
   private backgroundRefreshP: Promise<void> | undefined;
   private warmupP: Promise<FastWarmupResult> | undefined;
   private fastOrderClient: TrueOpenClient | undefined;
@@ -327,18 +330,31 @@ export class FastInferenceSession {
     this.invalidateCache();
   }
 
-  private async withOrderSequenceLock<T>(fn: () => Promise<T>): Promise<T> {
-    const prev = this.orderSequenceMutex;
-    let release!: () => void;
-    this.orderSequenceMutex = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await prev;
-    try {
-      return await fn();
-    } finally {
-      release();
+  private withOrderSequenceLock<T>(fn: () => Promise<T>): Promise<T> {
+    const release = (): void => {
+      const next = this.orderSequenceWaiters.shift();
+      if (next !== undefined) {
+        next();
+      } else {
+        this.orderSequenceLockHeld = false;
+      }
+    };
+    if (!this.orderSequenceLockHeld) {
+      this.orderSequenceLockHeld = true;
+      let p: Promise<T>;
+      try {
+        p = fn();
+      } catch (err) {
+        release();
+        return Promise.reject(err);
+      }
+      return p.finally(release);
     }
+    return new Promise<void>((resolve) => {
+      this.orderSequenceWaiters.push(resolve);
+    })
+      .then(() => fn())
+      .finally(release);
   }
 
   private rememberIdempotencySequence(idempotencyKey: string, sequence: bigint): void {
@@ -351,27 +367,36 @@ export class FastInferenceSession {
     this.idempotencySequences.set(idempotencyKey, sequence);
   }
 
-  private async lookupRecordedIdempotencySequence(
+  private lookupRecordedIdempotencySequence(
     submitClient: TrueOpenClient,
     idempotencyKey: string,
-  ): Promise<bigint | undefined> {
+  ): bigint | undefined | Promise<bigint | undefined> {
     const local = this.idempotencySequences.get(idempotencyKey);
     if (local !== undefined) return local;
     const store =
       (submitClient as unknown as { openTaskStore?: OpenTaskStore }).openTaskStore ??
       this.client.config?.openTaskStore;
     if (store === undefined) return undefined;
-    try {
-      const rec = await store.get(idempotencyKey);
+    const extract = (rec: Awaited<ReturnType<OpenTaskStore['get']>>): bigint | undefined => {
       if (rec !== undefined && rec.sessionId === this.sessionId && /^[0-9]+$/.test(rec.orderSequence)) {
         const parsed = BigInt(rec.orderSequence);
         this.rememberIdempotencySequence(idempotencyKey, parsed);
         return parsed;
       }
+      return undefined;
+    };
+    try {
+      const maybePromise = store.get(idempotencyKey);
+      if (
+        maybePromise !== undefined &&
+        typeof (maybePromise as PromiseLike<unknown>).then === 'function'
+      ) {
+        return Promise.resolve(maybePromise).then(extract, () => undefined);
+      }
+      return extract(maybePromise as Exclude<typeof maybePromise, Promise<unknown>>);
     } catch {
-      // Ignore corrupt record here; openTask itself will surface SDK_LOCAL_OPEN_TASK_RECORD_INVALID.
+      return undefined;
     }
-    return undefined;
   }
 
   private getFreshSession(nowMs = Date.now()): StreamStateView | undefined {
@@ -1045,10 +1070,14 @@ export class FastInferenceSession {
         if (params.signal?.aborted === true) throw aborted();
 
         const submitClient = this.getOrderSubmitClient();
-        const recordedIdempotencySeq =
-          params.idempotencyKey !== undefined && params.orderSequence === undefined
-            ? await this.lookupRecordedIdempotencySequence(submitClient, params.idempotencyKey)
-            : undefined;
+        let recordedIdempotencySeq: bigint | undefined;
+        if (params.idempotencyKey !== undefined && params.orderSequence === undefined) {
+          const maybeSeq = this.lookupRecordedIdempotencySequence(submitClient, params.idempotencyKey);
+          recordedIdempotencySeq =
+            maybeSeq !== undefined && typeof (maybeSeq as PromiseLike<bigint | undefined>).then === 'function'
+              ? await maybeSeq
+              : (maybeSeq as bigint | undefined);
+        }
 
         const hadWarmMetadata =
           this.cachedSession !== undefined ||

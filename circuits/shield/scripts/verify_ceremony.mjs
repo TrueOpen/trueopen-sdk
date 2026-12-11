@@ -3,14 +3,20 @@
  * Independent Phase-2 Groth16 Trusted Setup Ceremony Verifier (`verify_ceremony.mjs`).
  *
  * Independently verifies:
- *  1. `ceremony_transcript.json` append-only hash chain (`prevTranscriptHash -> entryHash`)
+ *  1. Phase-1 Powers-of-Tau (`.ptau`) SHA-256 membership in `TRUSTED_PHASE1_PTAU_ALLOWLIST`
+ *     (refusing untrusted `.ptau` unless `--allow-untrusted-dev-ptau` is explicitly passed,
+ *     and requiring `manifest.production_ready === false` whenever an untrusted dev ptau was used);
+ *  2. `ceremony_transcript.json` append-only hash chain (`prevTranscriptHash -> entryHash`)
  *     and every intermediate `.zkey` SHA-256;
- *  2. `ceremony_manifest.json` consistency, `isDevArtifact === false`, contributor count >= 1,
- *     and rejection of any known repository dev setup artifact SHA-256;
- *  3. `snarkjs.zKey.verifyFromR1cs(r1csPath, ptauPath, finalZkeyPath)` full cryptographic MPC
+ *  3. `>= minContributions` (default `>= 2` for production verification) distinct cryptographically
+ *     signed participant contributions (`ed25519` or `secp256k1` over
+ *     `{contribution_index, new_zkey_sha256, participant_id, prev_zkey_sha256}`);
+ *  4. External public randomness beacon verification (`drand` round + BLS signature with
+ *     `SHA-256(signature) === beaconHex` or `bitcoin-block` height + PoW block hash);
+ *  5. `snarkjs.zKey.verifyFromR1cs(r1csPath, ptauPath, finalZkeyPath)` full cryptographic MPC
  *     and public randomness beacon verification against `.r1cs` and `.ptau`;
- *  4. Deterministic re-export of `verification_key.json` & canonical gnark BN254 `.vk.bin`
- *     byte-for-byte digest equality.
+ *  6. Deterministic re-export of `verification_key.json` & canonical gnark BN254 `.vk.bin`
+ *     byte-for-byte digest equality and rejection of known dev artifacts.
  *
  * Exits non-zero on any mismatch.
  */
@@ -19,16 +25,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as snarkjs from 'snarkjs';
 import {
+  DEFAULT_MIN_CEREMONY_CONTRIBUTIONS,
   FINAL_ZKEY_FILENAME,
   GNARK_VK_BIN_FILENAME,
   MANIFEST_FILENAME,
   TRANSCRIPT_FILENAME,
+  TRUSTED_PHASE1_PTAU_ALLOWLIST,
   VK_JSON_FILENAME,
   canonicalJsonString,
   encodeSnarkjsVkToGnarkBytes,
   sha256FileHex,
   sha256Hex,
   terminateCurvePool,
+  validatePublicRandomnessBeacon,
+  validateSignedContributions,
   validateTranscriptChain,
 } from './ceremony_phase2.mjs';
 
@@ -53,10 +63,22 @@ export async function verifyCeremony({
   r1csPath,
   ptauPath,
   artifactsDir,
+  minContributions = DEFAULT_MIN_CEREMONY_CONTRIBUTIONS,
+  allowUntrustedDevPtau = false,
 }) {
   if (!dir) {
     throw new Error('--dir <ceremony-dir> is required');
   }
+  const minContribsNum = Number(minContributions);
+  if (!Number.isSafeInteger(minContribsNum) || minContribsNum < 1) {
+    throw new Error(`--min-contributions must be a positive integer, got ${minContributions}`);
+  }
+  if (!allowUntrustedDevPtau && minContribsNum < DEFAULT_MIN_CEREMONY_CONTRIBUTIONS) {
+    throw new Error(
+      `Production ceremony verification requires --min-contributions >= ${DEFAULT_MIN_CEREMONY_CONTRIBUTIONS}, got ${minContribsNum}`,
+    );
+  }
+
   const resolvedDir = path.resolve(dir);
   const transcriptPath = path.join(resolvedDir, TRANSCRIPT_FILENAME);
   if (!fs.existsSync(transcriptPath)) {
@@ -84,7 +106,7 @@ export async function verifyCeremony({
     throw new Error(`PTAU file not found: ${resolvedPtau}`);
   }
 
-  // 1. Verify R1CS & PTAU SHA-256 match transcript
+  // 1. Verify R1CS & PTAU SHA-256 match transcript AND check TRUSTED_PHASE1_PTAU_ALLOWLIST
   const actualR1csSha = sha256FileHex(resolvedR1cs);
   if (actualR1csSha !== transcript.r1csSha256) {
     throw new Error(`R1CS SHA-256 mismatch: got ${actualR1csSha}, transcript recorded ${transcript.r1csSha256}`);
@@ -92,6 +114,12 @@ export async function verifyCeremony({
   const actualPtauSha = sha256FileHex(resolvedPtau);
   if (actualPtauSha !== transcript.ptauSha256) {
     throw new Error(`PTAU SHA-256 mismatch: got ${actualPtauSha}, transcript recorded ${transcript.ptauSha256}`);
+  }
+  const isTrustedPtau = TRUSTED_PHASE1_PTAU_ALLOWLIST.has(actualPtauSha);
+  if (!isTrustedPtau && allowUntrustedDevPtau !== true) {
+    throw new Error(
+      `Untrusted Phase-1 Powers-of-Tau (.ptau) SHA-256 ${actualPtauSha} is not in TRUSTED_PHASE1_PTAU_ALLOWLIST`,
+    );
   }
 
   // 2. Verify every zkey referenced in transcript entries exists and matches SHA-256
@@ -109,7 +137,28 @@ export async function verifyCeremony({
     }
   }
 
-  // 3. Verify ceremony_manifest.json
+  // 3. Verify >= minContributions distinct cryptographically signed contributions
+  const contribEntries = transcript.entries.filter((e) => e.kind === 'contribute');
+  validateSignedContributions(contribEntries, minContribsNum);
+
+  // 4. Verify external public randomness beacon format & cryptographic derivation
+  const finalizeEntry = transcript.entries[transcript.entries.length - 1];
+  if (!finalizeEntry || finalizeEntry.kind !== 'finalize') {
+    throw new Error('Final transcript entry must be of kind "finalize"');
+  }
+  const verifiedBeacon = validatePublicRandomnessBeacon({
+    beaconSource: finalizeEntry.beaconSource,
+    beaconHex: finalizeEntry.beaconHex,
+    beaconRound: finalizeEntry.drandRound,
+    beaconSignature: finalizeEntry.drandSignature,
+    beaconChainHash: finalizeEntry.drandChainHash,
+    beaconBlockHeight: finalizeEntry.bitcoinBlockHeight,
+  });
+  if (verifiedBeacon.beaconHex !== finalizeEntry.beaconHex) {
+    throw new Error('Finalized beaconHex does not match verified public randomness beacon');
+  }
+
+  // 5. Verify ceremony_manifest.json
   const manifestPath = path.join(resolvedArtifactsDir, MANIFEST_FILENAME);
   if (!fs.existsSync(manifestPath)) {
     throw new Error(`Missing ${MANIFEST_FILENAME} at ${manifestPath}`);
@@ -118,15 +167,50 @@ export async function verifyCeremony({
   if (manifest.schema !== 'trueopen.shield.ceremony_manifest.v1') {
     throw new Error(`Unexpected manifest schema: ${JSON.stringify(manifest.schema)}`);
   }
-  if (manifest.isDevArtifact !== false) {
-    throw new Error(`Production ceremony manifest must have isDevArtifact === false, got ${String(manifest.isDevArtifact)}`);
+
+  if (isTrustedPtau) {
+    if (manifest.production_ready !== true || manifest.isDevArtifact !== false) {
+      throw new Error(
+        `Trusted production ceremony manifest must have production_ready === true and isDevArtifact === false (got production_ready=${String(manifest.production_ready)}, isDevArtifact=${String(manifest.isDevArtifact)})`,
+      );
+    }
+  } else {
+    // Untrusted dev ptau explicitly permitted via --allow-untrusted-dev-ptau MUST be marked production_ready: false!
+    if (manifest.production_ready !== false) {
+      throw new Error(
+        `Ceremony initialized with untrusted dev .ptau MUST mark manifest production_ready === false (got ${String(manifest.production_ready)})`,
+      );
+    }
   }
-  const contribEntries = transcript.entries.filter((e) => e.kind === 'contribute');
-  if (manifest.contributorCount !== contribEntries.length || manifest.contributorCount < 1) {
+
+  if (
+    manifest.contributorCount !== contribEntries.length ||
+    !Array.isArray(manifest.contributors) ||
+    manifest.contributors.length !== contribEntries.length
+  ) {
     throw new Error(
       `Manifest contributorCount (${manifest.contributorCount}) mismatch with transcript (${contribEntries.length})`,
     );
   }
+  for (let i = 0; i < contribEntries.length; i++) {
+    const tc = contribEntries[i];
+    const mc = manifest.contributors[i];
+    if (
+      mc.participantId !== tc.participantId ||
+      mc.participantPubkey !== tc.participantPubkey ||
+      mc.participantSignature !== tc.participantSignature ||
+      mc.outputZkeySha256 !== tc.outputZkeySha256
+    ) {
+      throw new Error(`Manifest contributor #${i + 1} metadata diverges from signed transcript entry`);
+    }
+  }
+  if (
+    manifest.beacon?.source !== verifiedBeacon.source ||
+    manifest.beacon?.beaconHex !== verifiedBeacon.beaconHex
+  ) {
+    throw new Error('Manifest beacon metadata diverges from verified finalize transcript entry');
+  }
+
   if (manifest.headTranscriptHash !== transcript.headTranscriptHash) {
     throw new Error(
       `Manifest headTranscriptHash (${manifest.headTranscriptHash}) != transcript headTranscriptHash (${transcript.headTranscriptHash})`,
@@ -176,13 +260,13 @@ export async function verifyCeremony({
     );
   }
 
-  // 4. Cryptographically verify Phase-2 MPC chain & beacon against R1CS + PTAU
+  // 6. Cryptographically verify Phase-2 MPC chain & beacon against R1CS + PTAU
   const zkeyValid = await snarkjs.zKey.verifyFromR1cs(resolvedR1cs, resolvedPtau, finalZkeyPath);
   if (zkeyValid !== true) {
     throw new Error('snarkjs.zKey.verifyFromR1cs failed: final .zkey is invalid against .r1cs and .ptau');
   }
 
-  // 5. Re-export verification_key.json & gnark .vk.bin and compare deterministic digests
+  // 7. Re-export verification_key.json & gnark .vk.bin and compare deterministic digests
   const reExportedVkJson = await snarkjs.zKey.exportVerificationKey(finalZkeyPath);
   const diskVkJson = JSON.parse(fs.readFileSync(vkJsonPath, 'utf8'));
   if (canonicalJsonString(reExportedVkJson) !== canonicalJsonString(diskVkJson)) {
@@ -203,6 +287,7 @@ export async function verifyCeremony({
 
   return {
     ok: true,
+    productionReady: manifest.production_ready === true,
     circuitName: manifest.circuitName,
     contributorCount: manifest.contributorCount,
     finalZkeySha256: finalZkeySha,
@@ -234,7 +319,7 @@ async function runCli() {
   const flags = parseCliFlags(process.argv.slice(2));
   if (flags.help || flags.h || !flags.dir) {
     console.error(
-      'Usage: node verify_ceremony.mjs --dir <ceremony-dir> [--r1cs <path>] [--ptau <path>] [--artifacts-dir <dir>]',
+      'Usage: node verify_ceremony.mjs --dir <ceremony-dir> [--r1cs <path>] [--ptau <path>] [--artifacts-dir <dir>] [--min-contributions <n>] [--allow-untrusted-dev-ptau]',
     );
     process.exit(flags.help || flags.h ? 0 : 1);
   }
@@ -244,9 +329,11 @@ async function runCli() {
       r1csPath: typeof flags.r1cs === 'string' ? flags.r1cs : undefined,
       ptauPath: typeof flags.ptau === 'string' ? flags.ptau : undefined,
       artifactsDir: typeof flags['artifacts-dir'] === 'string' ? flags['artifacts-dir'] : undefined,
+      minContributions: flags['min-contributions'] ?? DEFAULT_MIN_CEREMONY_CONTRIBUTIONS,
+      allowUntrustedDevPtau: flags['allow-untrusted-dev-ptau'] === true,
     });
     console.log(
-      `[verify_ceremony] VERIFIED circuit=${res.circuitName} contributors=${res.contributorCount} gnark_vk_sha256=${res.gnarkVkBinSha256} transcript_head=${res.headTranscriptHash}`,
+      `[verify_ceremony] VERIFIED production_ready=${res.productionReady} circuit=${res.circuitName} contributors=${res.contributorCount} gnark_vk_sha256=${res.gnarkVkBinSha256} transcript_head=${res.headTranscriptHash}`,
     );
   } finally {
     await terminateCurvePool();

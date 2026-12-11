@@ -6,8 +6,21 @@ import { toHex } from '../util/bytes';
 
 export const SHIELD_DEV_ARTIFACT_FORBIDDEN = 'SHIELD_DEV_ARTIFACT_FORBIDDEN' as const;
 
-/** Matches TrueOpen mainnet chain IDs (`trueopen-1` and `trueopen-mainnet*`). */
-export const MAINNET_SHIELD_CHAIN_ID_RE = /^trueopen-mainnet|^trueopen-1$/;
+/**
+ * Strict allowlist of explicit development / localnet / unit-test chain IDs permitted to use
+ * deterministic dev Groth16 `.zkey` / `.vk.bin` artifacts:
+ *   - `'testing'`, `'localnet'`, `'devnet'`
+ *   - `'trueopen-devnet-*'`, `'trueopen-localnet-*'`, `'trueopen-e2e-*'`, `'trueopen-test-*'`
+ *
+ * EVERY other chain ID (including `undefined`, empty string, whitespace, uppercase anomalies,
+ * `'trueopen'`, `'trueopen-1'`, `'trueopen-2'`, `'trueopen-testnet-1'`, `'cosmos-1'`, `'mainnet'`,
+ * or custom chain names) is treated fail-closed as production/mainnet and REJECTS dev artifacts.
+ */
+export const ALLOWED_DEV_SHIELD_CHAIN_ID_RE =
+  /^(?:testing|localnet|devnet|trueopen-(?:devnet|localnet|e2e|test)-[a-z0-9][a-z0-9._-]*)$/;
+
+/** Legacy export retained for callers inspecting mainnet pattern examples. */
+export const MAINNET_SHIELD_CHAIN_ID_RE = /^trueopen-mainnet|^trueopen-[1-9][0-9]*$|^trueopen$/;
 
 /**
  * Exact SHA-256 digests (lowercase 64-char hex) of all deterministic dev Groth16 `.zkey`,
@@ -46,10 +59,10 @@ export interface AssertProductionShieldArtifactOptions {
   readonly chainId?: string;
   /**
    * Explicit override:
-   * - `false`: always reject known dev artifacts even on devnet/testnet or when `chainId` is omitted;
+   * - `false`: always reject known dev artifacts even on allowlisted devnet/localnet chain IDs;
    * - `true`: explicitly allow dev artifacts;
-   * - `undefined` (default): reject known dev artifacts on mainnet (`/^trueopen-mainnet|^trueopen-1$/`)
-   *   and allow devnet/testnet/unit-test chain IDs seamlessly.
+   * - `undefined` (default): allow dev artifacts ONLY when `isAllowedDevShieldChainId(chainId)`
+   *   is `true`, and reject fail-closed on every other chain ID (including empty/omitted).
    */
   readonly allowDevArtifacts?: boolean;
 }
@@ -57,10 +70,24 @@ export interface AssertProductionShieldArtifactOptions {
 const fileDigestCache = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly sha256Hex: string }>();
 const HEX64_RE = /^(?:0x)?([0-9a-fA-F]{64})$/;
 
-/** Returns `true` when `chainId` names TrueOpen mainnet (`trueopen-1` or `trueopen-mainnet*`). */
+/**
+ * Returns `true` ONLY when `chainId` is an exact, canonical lowercase test/devnet chain ID
+ * on the strict allowlist (`trueopen-devnet-*`, `trueopen-localnet-*`, `trueopen-e2e-*`,
+ * `trueopen-test-*`, `testing`, `localnet`, `devnet`). Leading/trailing whitespace, empty
+ * strings, `undefined`, uppercase variants, and all other chain IDs return `false`.
+ */
+export function isAllowedDevShieldChainId(chainId?: string): boolean {
+  if (typeof chainId !== 'string' || chainId.length === 0) return false;
+  if (chainId !== chainId.trim() || chainId !== chainId.toLowerCase()) return false;
+  return ALLOWED_DEV_SHIELD_CHAIN_ID_RE.test(chainId);
+}
+
+/**
+ * Fail-closed production/mainnet chain ID predicate: returns `true` for EVERY `chainId` NOT on the
+ * strict devnet/localnet allowlist (`!isAllowedDevShieldChainId(chainId)`).
+ */
 export function isMainnetShieldChainId(chainId?: string): boolean {
-  if (typeof chainId !== 'string') return false;
-  return MAINNET_SHIELD_CHAIN_ID_RE.test(chainId.trim());
+  return !isAllowedDevShieldChainId(chainId);
 }
 
 /** Returns `true` when `sha256Hex` (with or without `0x`) matches a known dev shield artifact. */
@@ -134,10 +161,10 @@ export function assertProductionShieldArtifact(
   bytesOrPath: Uint8Array | string,
   opts: AssertProductionShieldArtifactOptions = {},
 ): string {
-  const isMainnet = isMainnetShieldChainId(opts.chainId);
+  const requiresProductionArtifact = !isAllowedDevShieldChainId(opts.chainId);
   const enforce =
     opts.allowDevArtifacts === false ||
-    (isMainnet && opts.allowDevArtifacts !== true);
+    (requiresProductionArtifact && opts.allowDevArtifacts !== true);
 
   const digest = resolveArtifactSha256(bytesOrPath, enforce);
   if (digest === undefined) {

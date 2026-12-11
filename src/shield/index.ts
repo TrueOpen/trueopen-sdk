@@ -104,8 +104,10 @@ export {
 } from './rest-reader';
 export {
   SHIELD_DEV_ARTIFACT_FORBIDDEN,
+  ALLOWED_DEV_SHIELD_CHAIN_ID_RE,
   MAINNET_SHIELD_CHAIN_ID_RE,
   KNOWN_DEV_SHIELD_ARTIFACT_SHA256S,
+  isAllowedDevShieldChainId,
   isMainnetShieldChainId,
   isKnownDevShieldArtifactSha256,
   assertProductionShieldArtifact,

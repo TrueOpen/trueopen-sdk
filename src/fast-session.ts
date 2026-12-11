@@ -83,7 +83,11 @@ export interface FastWarmupResult {
 
 export interface FastStreamTaskParams {
   readonly order: TaskOrderIntent;
-  /** Optional explicit idempotency key; auto-generated via CSPRNG if omitted. */
+  /**
+   * Optional explicit idempotency key; auto-generated via CSPRNG if omitted.
+   * Supply an explicit key when retrying after an ambiguous timeout or connection drop so the
+   * SDK re-checks whether the original order already landed on chain instead of placing a new one.
+   */
   readonly idempotencyKey?: string;
   /** Optional explicit sequence override (for manual RBF); defaults to optimistic cached sequence. */
   readonly orderSequence?: bigint;
@@ -190,15 +194,19 @@ function isSequenceMismatchError(err: unknown): boolean {
 
 function isStaleBoundBuilderPreBroadcastRejection(err: unknown): boolean {
   if (err instanceof TrueOpenError) {
-    return err.code === 'NEXUS_INGRESS_BUILDER_NOT_BOUND';
+    return (
+      err.code === 'NEXUS_INGRESS_SESSION_BOUND_ELSEWHERE' ||
+      err.code === 'NEXUS_INGRESS_BUILDER_NOT_BOUND'
+    );
   }
   const msg = (err as { message?: string })?.message ?? String(err);
-  return /\bNEXUS_INGRESS_BUILDER_NOT_BOUND\b/.test(msg);
+  return /\b(?:NEXUS_INGRESS_SESSION_BOUND_ELSEWHERE|NEXUS_INGRESS_BUILDER_NOT_BOUND)\b/.test(msg);
 }
 
 interface SequenceLockWaiter {
   active: boolean;
   readonly grant: () => void;
+  readonly cancel: (err: TrueOpenError) => void;
 }
 
 function makeFastAbortedError(): TrueOpenError {
@@ -406,9 +414,16 @@ export class FastInferenceSession {
     maybeFast?.invalidateChainReadCache?.();
   }
 
-  /** Disposes cached per-Builder clients and session metadata caches. */
+  /** Disposes cached per-Builder clients, session metadata caches, and rejects queued sequence-lock waiters. */
   close(): void {
     this.invalidateCache();
+    const waiters = this.orderSequenceWaiters.splice(0, this.orderSequenceWaiters.length);
+    if (waiters.length > 0) {
+      const err = makeFastAbortedError();
+      for (const w of waiters) {
+        w.cancel(err);
+      }
+    }
   }
 
   private withOrderSequenceLock<T>(
@@ -470,6 +485,12 @@ export class FastInferenceSession {
           waiter.active = false;
           cleanup();
           resolve();
+        },
+        cancel: (err: TrueOpenError) => {
+          if (!waiter.active) return;
+          waiter.active = false;
+          cleanup();
+          reject(err);
         },
       };
       options?.signal?.addEventListener('abort', onAbort, { once: true });
@@ -998,7 +1019,11 @@ export class FastInferenceSession {
     // let the cold path fetch and cache it once so steady-state task #2+ is 0ms within metadataTtlMs.
     const profileKey = `${params.order.modelId}:${params.order.profileVersion}`;
     const pricing = params.pricing ?? this.getFreshPricing(profileKey, nowMs);
+    const hadCachedSessionBeforeCheck = this.cachedSession !== undefined;
     const freshSession = this.getFreshSession(nowMs);
+    if (hadCachedSessionBeforeCheck && freshSession === undefined) {
+      return undefined;
+    }
     const needsRealClientReads =
       this.client instanceof TrueOpenClient &&
       this.client.openTask === TrueOpenClient.prototype.openTask;
@@ -1078,8 +1103,9 @@ export class FastInferenceSession {
     const readDoneMs = Date.now();
     if (freshSession !== undefined) {
       this.cachedSession = { value: freshSession, atMs: readDoneMs };
-      if (forceResync || this.nextSequence === undefined) {
-        this.nextSequence = freshSession.nextExpectedSequence;
+      const chainNext = freshSession.nextExpectedSequence;
+      if (forceResync || this.nextSequence === undefined || chainNext > this.nextSequence) {
+        this.nextSequence = chainNext;
       }
     } else if (this.nextSequence === undefined) {
       this.nextSequence = 0n;
@@ -1302,7 +1328,7 @@ export class FastInferenceSession {
                   this.rememberIdempotencySequence(params.idempotencyKey, persistedSeq);
                 }
               }
-              rollbackIfTip(usedOrderSequence, allocatedNewSeq);
+              this.nextSequence = undefined;
               throw aborted();
             }
 
@@ -1316,40 +1342,90 @@ export class FastInferenceSession {
             const staleBoundBuilder = isStaleBoundBuilderPreBroadcastRejection(openErr);
 
             if (seqMismatch && recordedIdempotencySeq === undefined) {
-              // Unambiguous pre-execution sequence drift (`ORDER_STALE` / `ErrInvalidOrderSequence`).
-              // When the caller explicitly supplied `params.idempotencyKey` and `openTaskStore` already
-              // recorded `K` at stale sequence `N`, never rebind `K -> M != N` (`R2-SDK-03`).
-              const persistedSeq =
-                params.idempotencyKey !== undefined ? await readStoreRecordSeq(params.idempotencyKey) : undefined;
-              rollbackIfTip(usedOrderSequence, allocatedNewSeq);
-              resyncedSequence = true;
-              const tResync0 = performance.now();
-              const resynced = await this.prepareOrderColdOrResync(params, true);
-              prepMs += Math.max(0, Math.round(performance.now() - tResync0));
+              // [R3-SDK-01] Never blindly allocate a fresh sequence on sequence-mismatch errors:
+              // a dishonest bound Builder can broadcast order A at sequence N and then return
+              // NEXUS_INGRESS_ORDER_STALE. Always re-check `(baseIdempotencyKey, N)` first via
+              // `submitClient.openTask` (`retryRecordedOrder`) when recorded in `openTaskStore`!
+              const persistedSeq = await readStoreRecordSeq(baseIdempotencyKey);
+              if (persistedSeq !== undefined) {
+                try {
+                  result = await submitClient.openTask(
+                    buildOpenParams(
+                      {
+                        orderSequence: persistedSeq,
+                        ...(prep.context !== undefined ? { context: prep.context } : {}),
+                        ...(prep.pricing !== undefined ? { pricing: prep.pricing } : {}),
+                      },
+                      baseIdempotencyKey,
+                    ),
+                  );
+                } catch (verifyErr) {
+                  this.nextSequence = undefined;
+                  const occupiedByOtherOrder =
+                    verifyErr instanceof TrueOpenError &&
+                    verifyErr.code === 'SDK_LOCAL_IDEMPOTENCY_SEQUENCE_CONSUMED';
 
-              if (persistedSeq !== undefined && persistedSeq !== resynced.orderSequence) {
-                // Keep `this.nextSequence` healed to the chain's free sequence (`resynced.orderSequence`),
-                // remember `K -> persistedSeq` (`N`), and surface the mismatch without placing a second key.
-                rollbackIfTip(resynced.orderSequence, resynced.allocatedNewSequence);
-                this.rememberIdempotencySequence(params.idempotencyKey!, persistedSeq);
-                throw openErr;
-              }
+                  if (!occupiedByOtherOrder || params.idempotencyKey !== undefined) {
+                    if (params.idempotencyKey !== undefined) {
+                      this.rememberIdempotencySequence(params.idempotencyKey, persistedSeq);
+                    }
+                    // Pre-warm fresh chain `nextSequence` when sequence N was consumed externally so the next
+                    // distinct order does not need an extra round-trip.
+                    if (occupiedByOtherOrder) {
+                      await this.prepareOrderColdOrResync(params, true, persistedSeq).catch(() => undefined);
+                    }
+                    throw verifyErr;
+                  }
 
-              usedOrderSequence = resynced.orderSequence;
-              allocatedNewSeq = resynced.allocatedNewSequence;
-              const retryIdemKey =
-                params.idempotencyKey !== undefined ? params.idempotencyKey : `${baseIdempotencyKey}#retry1`;
-              try {
-                result = await submitClient.openTask(buildOpenParams(resynced, retryIdemKey));
-              } catch (retryErr) {
+                  // Sequence N is provably occupied on chain by a DIFFERENT order (or cancel) and the caller
+                  // did not pin an idempotencyKey: resync to the fresh `nextExpectedSequence` and send once
+                  // under a fresh generated key (never `#retry1`, keeping docs/reference.md invariant).
+                  resyncedSequence = true;
+                  const tResync0 = performance.now();
+                  const resynced = await this.prepareOrderColdOrResync(params, true);
+                  prepMs += Math.max(0, Math.round(performance.now() - tResync0));
+                  usedOrderSequence = resynced.orderSequence;
+                  allocatedNewSeq = resynced.allocatedNewSequence;
+                  try {
+                    result = await submitClient.openTask(buildOpenParams(resynced, generateIdempotencyKey()));
+                  } catch (retryErr) {
+                    this.nextSequence = undefined;
+                    this.invalidateCache();
+                    throw retryErr;
+                  }
+                }
+              } else {
+                // `openTaskStore` has no record for `baseIdempotencyKey` (pre-sign error or custom client stub):
+                // resync cold from chain so `this.nextSequence` heals to the fresh chain sequence, and only
+                // auto-retry when the caller did NOT pin an explicit `idempotencyKey`.
                 rollbackIfTip(usedOrderSequence, allocatedNewSeq);
-                this.invalidateCache();
-                throw retryErr;
+                resyncedSequence = true;
+                const tResync0 = performance.now();
+                const resynced = await this.prepareOrderColdOrResync(params, true);
+                prepMs += Math.max(0, Math.round(performance.now() - tResync0));
+                if (params.idempotencyKey !== undefined) {
+                  rollbackIfTip(resynced.orderSequence, resynced.allocatedNewSequence);
+                  this.rememberIdempotencySequence(params.idempotencyKey, usedOrderSequence);
+                  throw openErr;
+                }
+                if (resynced.orderSequence === usedOrderSequence) {
+                  this.nextSequence = undefined;
+                  throw openErr;
+                }
+                usedOrderSequence = resynced.orderSequence;
+                allocatedNewSeq = resynced.allocatedNewSequence;
+                try {
+                  result = await submitClient.openTask(buildOpenParams(resynced, generateIdempotencyKey()));
+                } catch (retryErr) {
+                  this.nextSequence = undefined;
+                  this.invalidateCache();
+                  throw retryErr;
+                }
               }
             } else if (staleBoundBuilder && (seqCached || hadWarmMetadata)) {
-              // [R2-SDK-01 & R2-SDK-03] Explicit pre-broadcast `NEXUS_INGRESS_BUILDER_NOT_BOUND` rejection:
-              // verify on-chain `nextExpectedSequence` is STILL `=== N` (`usedOrderSequence`) before
-              // re-sending on the newly bound Builder under the EXACT SAME `(baseIdempotencyKey, N)`!
+              // [R2-SDK-01, R2-SDK-03 & R3-SDK-03] Explicit pre-broadcast `NEXUS_INGRESS_SESSION_BOUND_ELSEWHERE`
+              // (or `NEXUS_INGRESS_BUILDER_NOT_BOUND`) rejection: verify on-chain `nextExpectedSequence` is STILL
+              // `=== N` (`usedOrderSequence`) before re-sending on the newly bound Builder under `(baseIdempotencyKey, N)`.
               this.invalidateCache();
               rollbackIfTip(usedOrderSequence, allocatedNewSeq);
               const tRefresh0 = performance.now();
@@ -1358,8 +1434,6 @@ export class FastInferenceSession {
               const chainSeqNow = this.cachedSession?.value.nextExpectedSequence;
 
               if (chainSeqNow !== undefined && chainSeqNow > usedOrderSequence) {
-                // Order `N` already landed on chain! Advance `nextSequence` to `chainSeqNow`, bind `K -> N`
-                // so a caller retry (or `openTaskStore` recorded check) sees `RECORDED` without a second order!
                 this.nextSequence = chainSeqNow;
                 if (params.idempotencyKey !== undefined) {
                   this.rememberIdempotencySequence(params.idempotencyKey, usedOrderSequence);
@@ -1380,8 +1454,6 @@ export class FastInferenceSession {
                   throw openErr;
                 }
               } else {
-                // Chain `nextExpectedSequence` is still `=== N`: re-send exact `(baseIdempotencyKey, N)`
-                // against the refreshed bound Builder and bump `this.nextSequence = N + 1` on success.
                 try {
                   result = await submitClient.openTask(
                     buildOpenParams(
@@ -1403,19 +1475,20 @@ export class FastInferenceSession {
                   if (params.idempotencyKey !== undefined) {
                     this.rememberIdempotencySequence(params.idempotencyKey, usedOrderSequence);
                   }
+                  this.nextSequence = undefined;
                   this.invalidateCache();
                   throw retryErr;
                 }
               }
             } else {
-              // [R2-SDK-01 & B/S-8 & R2-SDK-03] Ambiguous failure (ack timeout, stream drop, network error)
-              // or other rejection: NEVER auto-resubmit with a new sequence (`N+1`) or `#retry1` key!
-              // Preserve `K -> N` so a caller retry with `idempotencyKey: K` re-checks sequence `N` on chain.
+              // [R2-SDK-01, B/S-8, R2-SDK-03 & R3-SDK-02] Ambiguous failure (ack timeout, stream drop, network error)
+              // or other rejection: NEVER auto-resubmit with a new sequence (`N+1`), preserve `K -> N` for caller retries,
+              // and clear `this.nextSequence = undefined` so the next distinct order is forced to read fresh chain sequence!
               if (params.idempotencyKey !== undefined) {
                 const persistedSeq = await readStoreRecordSeq(params.idempotencyKey);
                 this.rememberIdempotencySequence(params.idempotencyKey, persistedSeq ?? usedOrderSequence);
               }
-              rollbackIfTip(usedOrderSequence, allocatedNewSeq);
+              this.nextSequence = undefined;
               throw openErr;
             }
           }

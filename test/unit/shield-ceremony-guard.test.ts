@@ -128,18 +128,31 @@ describe('Production Phase-2 Groth16 Trusted Setup Ceremony & Strict Dev-Artifac
       }),
     ).toThrow(/strictly AFTER last contribution timestamp/i);
 
-    // 2. Authentic Bitcoin Mainnet Block #1 80-byte raw header PoW verification:
+    // 2. [R3-SDK-04] Bitcoin 80-byte raw header PoW is forbidden for production ceremonies (allowDevCustomBeacon: false)
+    // and allowed ONLY in non-production dev mode (where it always marks usedCustomDevBeacon: true -> production_ready: false):
     const btcBeforeIso = new Date((1231469665 - 60) * 1000).toISOString();
+    expect(() =>
+      ceremonyMod.validatePublicRandomnessBeacon({
+        beaconSource: 'bitcoin-block',
+        beaconBlockHeight: 1,
+        beaconHeaderHex: BITCOIN_BLOCK_1_HEADER_HEX,
+        beaconHex: BITCOIN_BLOCK_1_HASH_HEX,
+        lastContributionTimestamp: btcBeforeIso,
+      }),
+    ).toThrow(/forbidden for production ceremonies/i);
+
     const verifiedBtc = ceremonyMod.validatePublicRandomnessBeacon({
       beaconSource: 'bitcoin-block',
       beaconBlockHeight: 1,
       beaconHeaderHex: BITCOIN_BLOCK_1_HEADER_HEX,
       beaconHex: BITCOIN_BLOCK_1_HASH_HEX,
       lastContributionTimestamp: btcBeforeIso,
+      allowDevCustomBeacon: true,
     });
     expect(verifiedBtc.source).toBe('bitcoin-block');
     expect(verifiedBtc.beaconHex).toBe(BITCOIN_BLOCK_1_HASH_HEX);
     expect(verifiedBtc.beaconTimestampSec).toBe(1231469665);
+    expect((verifiedBtc as { usedCustomDevBeacon?: boolean }).usedCustomDevBeacon).toBe(true);
 
     // Rejects Bitcoin beacon missing 80-byte header, tampered PoW nonce, or timestamp <= last contribution:
     expect(() =>
@@ -148,6 +161,7 @@ describe('Production Phase-2 Groth16 Trusted Setup Ceremony & Strict Dev-Artifac
         beaconBlockHeight: 1,
         beaconHex: BITCOIN_BLOCK_1_HASH_HEX,
         lastContributionTimestamp: btcBeforeIso,
+        allowDevCustomBeacon: true,
       }),
     ).toThrow(/--beacon-header-hex/i);
 
@@ -158,6 +172,7 @@ describe('Production Phase-2 Groth16 Trusted Setup Ceremony & Strict Dev-Artifac
         beaconBlockHeight: 1,
         beaconHeaderHex: badNonceHeader,
         lastContributionTimestamp: btcBeforeIso,
+        allowDevCustomBeacon: true,
       }),
     ).toThrow(/Proof-of-Work verification FAILED/i);
 
@@ -167,6 +182,7 @@ describe('Production Phase-2 Groth16 Trusted Setup Ceremony & Strict Dev-Artifac
         beaconBlockHeight: 1,
         beaconHeaderHex: BITCOIN_BLOCK_1_HEADER_HEX,
         lastContributionTimestamp: new Date(1231469665 * 1000).toISOString(),
+        allowDevCustomBeacon: true,
       }),
     ).toThrow(/strictly AFTER last contribution timestamp/i);
   });
@@ -268,47 +284,37 @@ describe('Production Phase-2 Groth16 Trusted Setup Ceremony & Strict Dev-Artifac
 
         // =========================================================================
         // Part A: Full `production_ready: true` Ceremony Positive + Negative Path
-        // (Executed in a standalone child Node process so snarkjs CJS heap stays isolated)
+        // Uses PINNED League of Entropy Quicknet round 1000 BLS12-381 signature (no injected drand key!),
+        // plus R3-SDK-04 (bitcoin-block rejected for production), R3-SDK-05 (signed contributed_at
+        // prevents backdating), and D/S-8 residual (used_insecure_cli_secrets forces production_ready: false).
         // =========================================================================
         const prodDir = join(tmpDir, 'prod_ceremony');
         const prodArtifactsDir = join(tmpDir, 'prod_artifacts');
+        const insecureDir = join(tmpDir, 'insecure_cli_ceremony');
+        const insecureArtifactsDir = join(tmpDir, 'insecure_cli_artifacts');
 
         const drandBlsPriv = bls12_381.utils.randomPrivateKey();
-        const drandGenesisSec = 1_700_000_000;
-        const drandPeriodSec = 3;
-        const postContribRound = 100; // round_time = 1,700,000,000 + 99*3 = 1,700,000,297
-        const signedDrand = signQuicknetDrandRound(postContribRound, drandBlsPriv);
-        const earlyDrand = signQuicknetDrandRound(20, drandBlsPriv); // round_time = 1,700,000,057 <= 1,700,000,200
+        const quicknetRound1000RandomnessHex = createHash('sha256')
+          .update(Buffer.from(QUICKNET_ROUND_1000_SIG_HEX, 'hex'))
+          .digest('hex');
 
         const prodCeremonyRunnerPath = join(tmpDir, 'run_prod_ceremony.mjs');
         writeFileSync(
           prodCeremonyRunnerPath,
           `
           import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import path from 'node:path';
           import {
-            DRAND_QUICKNET_CHAIN_HASH,
             ceremonyInit,
             ceremonyContribute,
             ceremonyFinalize,
+            computeTranscriptEntryHash,
             terminateCurvePool,
           } from ${JSON.stringify(pathToFileURL(CEREMONY_SCRIPT).href)};
           import { verifyCeremony } from ${JSON.stringify(pathToFileURL(VERIFY_SCRIPT).href)};
 
           const injectedTrustedPtau = new Map([[${JSON.stringify(pot5Sha256)}, 'test-allowlisted-pot5']]);
-          const injectedTrustedDrand = new Map([
-            [
-              DRAND_QUICKNET_CHAIN_HASH,
-              {
-                name: 'Test Pinned Quicknet',
-                chainHash: DRAND_QUICKNET_CHAIN_HASH,
-                scheme: 'bls-unchained-g1-rfc9380',
-                publicKeyHex: ${JSON.stringify(signedDrand.pubkeyHex)},
-                genesisTimeSec: ${drandGenesisSec},
-                periodSec: ${drandPeriodSec},
-                dst: 'BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_',
-              },
-            ],
-          ]);
 
           try {
             await ceremonyInit({
@@ -361,7 +367,7 @@ describe('Production Phase-2 Groth16 Trusted Setup Ceremony & Strict Dev-Artifac
               /NOT authorized by this ceremony's pinned participants allowlist/i,
             );
 
-            // 4. Positive Contribution #1 (Alice, Ed25519, contributedAt = 1,700,000,100)
+            // 4. Positive Contribution #1 (Alice, Ed25519, contributedAt = 1692806100 < Quicknet round 1000 @ 1692806364)
             await ceremonyContribute({
               dir: ${JSON.stringify(prodDir)},
               name: 'Contributor-Alice',
@@ -369,7 +375,7 @@ describe('Production Phase-2 Groth16 Trusted Setup Ceremony & Strict Dev-Artifac
               signatureScheme: 'ed25519',
               signingKeyFile: ${JSON.stringify(aliceKeyFile)},
               entropyFile: ${JSON.stringify(aliceEntropyFile)},
-              contributedAt: new Date(1_700_000_100 * 1000).toISOString(),
+              contributedAt: new Date(1692806100 * 1000).toISOString(),
             });
 
             // 5. Negative [D/S-1]: Missing required allowlisted participant #2 (Bob) MUST fail finalize!
@@ -380,16 +386,15 @@ describe('Production Phase-2 Groth16 Trusted Setup Ceremony & Strict Dev-Artifac
                   participantsAllowlistPath: ${JSON.stringify(allowlistPath)},
                   minContributions: 1,
                   beaconSource: 'drand',
-                  beaconRound: ${postContribRound},
-                  beaconSignature: ${JSON.stringify(signedDrand.signatureHex)},
+                  beaconRound: ${QUICKNET_ROUND_1000},
+                  beaconSignature: ${JSON.stringify(QUICKNET_ROUND_1000_SIG_HEX)},
                   outArtifactsDir: ${JSON.stringify(prodArtifactsDir)},
                   trustedPtauAllowlist: injectedTrustedPtau,
-                  trustedDrandNetworks: injectedTrustedDrand,
                 }),
               /Required allowlisted participant/i,
             );
 
-            // 6. Positive Contribution #2 (Bob, secp256k1, contributedAt = 1,700,000,200 < beacon 1,700,000,297)
+            // 6. Positive Contribution #2 (Bob, secp256k1, contributedAt = 1692806200 < Quicknet round 1000 @ 1692806364)
             await ceremonyContribute({
               dir: ${JSON.stringify(prodDir)},
               name: 'Contributor-Bob',
@@ -397,71 +402,173 @@ describe('Production Phase-2 Groth16 Trusted Setup Ceremony & Strict Dev-Artifac
               signatureScheme: 'secp256k1',
               signingKeyFile: ${JSON.stringify(bobKeyFile)},
               entropyFile: ${JSON.stringify(bobEntropyFile)},
-              contributedAt: new Date(1_700_000_200 * 1000).toISOString(),
+              contributedAt: new Date(1692806200 * 1000).toISOString(),
             });
 
-            // 7. Negative [D/S-1]: Pre-computed earlier drand round (round 20 <= last contribution) MUST fail!
+            // 7. Negative [R3-SDK-04]: bitcoin-block beacon MUST be rejected for production ceremonies!
             await assert.rejects(
               () =>
                 ceremonyFinalize({
                   dir: ${JSON.stringify(prodDir)},
                   participantsAllowlistPath: ${JSON.stringify(allowlistPath)},
-                  beaconSource: 'drand',
-                  beaconRound: 20,
-                  beaconSignature: ${JSON.stringify(earlyDrand.signatureHex)},
+                  beaconSource: 'bitcoin-block',
+                  beaconBlockHeight: 1,
+                  beaconHeaderHex: ${JSON.stringify(BITCOIN_BLOCK_1_HEADER_HEX)},
                   outArtifactsDir: ${JSON.stringify(prodArtifactsDir)},
                   trustedPtauAllowlist: injectedTrustedPtau,
-                  trustedDrandNetworks: injectedTrustedDrand,
                 }),
-              /strictly AFTER last contribution timestamp/i,
+              /forbidden for production ceremonies/i,
             );
 
-            // 8. Positive Finalize -> MUST output production_ready: true and isDevArtifact: false!
+            // 8. Positive Finalize against PINNED League of Entropy Quicknet round 1000 -> production_ready: true!
             const prodFinal = await ceremonyFinalize({
               dir: ${JSON.stringify(prodDir)},
               participantsAllowlistPath: ${JSON.stringify(allowlistPath)},
               beaconSource: 'drand',
-              beaconRound: ${postContribRound},
-              beaconSignature: ${JSON.stringify(signedDrand.signatureHex)},
-              beaconHex: ${JSON.stringify(signedDrand.randomnessHex)},
+              beaconRound: ${QUICKNET_ROUND_1000},
+              beaconSignature: ${JSON.stringify(QUICKNET_ROUND_1000_SIG_HEX)},
+              beaconHex: ${JSON.stringify(quicknetRound1000RandomnessHex)},
               beaconIter: 10,
               outArtifactsDir: ${JSON.stringify(prodArtifactsDir)},
               trustedPtauAllowlist: injectedTrustedPtau,
-              trustedDrandNetworks: injectedTrustedDrand,
             });
             assert.equal(prodFinal.manifest.production_ready, true);
             assert.equal(prodFinal.manifest.isDevArtifact, false);
 
-            // 9. Positive independent verifyCeremony -> productionReady: true!
+            // 9. Positive independent verifyCeremony against PINNED Quicknet public key -> productionReady: true!
             const verifiedProd = await verifyCeremony({
               dir: ${JSON.stringify(prodDir)},
               artifactsDir: ${JSON.stringify(prodArtifactsDir)},
               participantsAllowlistPath: ${JSON.stringify(allowlistPath)},
               trustedPtauAllowlist: injectedTrustedPtau,
-              trustedDrandNetworks: injectedTrustedDrand,
             });
             assert.equal(verifiedProd.ok, true);
             assert.equal(verifiedProd.productionReady, true);
             assert.equal(verifiedProd.contributorCount, 2);
 
-            // 10. Negative: verifyCeremony without --participants-allowlist MUST fail production verification!
+            // 10. Negative [R3-SDK-05]: Backdating contributedAt in transcript (even after recomputing transcript hash chain!)
+            // MUST invalidate Bob's cryptographic signature!
+            const tPath = path.join(${JSON.stringify(prodDir)}, 'ceremony_transcript.json');
+            const origTranscriptRaw = fs.readFileSync(tPath, 'utf8');
+            try {
+              const tampered = JSON.parse(origTranscriptRaw);
+              const bobEntry = tampered.entries[2];
+              bobEntry.contributedAt = new Date(1692806150 * 1000).toISOString();
+              bobEntry.timestamp = bobEntry.contributedAt;
+              delete bobEntry.entryHash;
+              bobEntry.entryHash = computeTranscriptEntryHash(bobEntry);
+              const finEntry = tampered.entries[3];
+              finEntry.prevTranscriptHash = bobEntry.entryHash;
+              delete finEntry.entryHash;
+              finEntry.entryHash = computeTranscriptEntryHash(finEntry);
+              tampered.headTranscriptHash = finEntry.entryHash;
+              fs.writeFileSync(tPath, JSON.stringify(tampered, null, 2) + '\\n');
+
+              await assert.rejects(
+                () =>
+                  verifyCeremony({
+                    dir: ${JSON.stringify(prodDir)},
+                    artifactsDir: ${JSON.stringify(prodArtifactsDir)},
+                    participantsAllowlistPath: ${JSON.stringify(allowlistPath)},
+                    trustedPtauAllowlist: injectedTrustedPtau,
+                  }),
+                /Cryptographic signature verification failed/i,
+              );
+            } finally {
+              fs.writeFileSync(tPath, origTranscriptRaw);
+            }
+
+            // 11. Negative: verifyCeremony without --participants-allowlist MUST fail production verification!
             await assert.rejects(
               () =>
                 verifyCeremony({
                   dir: ${JSON.stringify(prodDir)},
                   artifactsDir: ${JSON.stringify(prodArtifactsDir)},
                   trustedPtauAllowlist: injectedTrustedPtau,
-                  trustedDrandNetworks: injectedTrustedDrand,
                 }),
               /--participants-allowlist/i,
             );
           } finally {
             await terminateCurvePool();
           }
+          process.exit(0);
           `,
         );
 
         execFileSync(process.execPath, [prodCeremonyRunnerPath], {
+          cwd: REPO_ROOT,
+          stdio: 'pipe',
+        });
+
+        // 12. Negative [D/S-8 residual]: Using allowInsecureCliSecrets records used_insecure_cli_secrets: true
+        // and forces production_ready: false even when ptau, allowlist, and pinned drand beacon are all production!
+        const insecureCeremonyRunnerPath = join(tmpDir, 'run_insecure_ceremony.mjs');
+        writeFileSync(
+          insecureCeremonyRunnerPath,
+          `
+          import assert from 'node:assert/strict';
+          import {
+            ceremonyInit,
+            ceremonyContribute,
+            ceremonyFinalize,
+            terminateCurvePool,
+          } from ${JSON.stringify(pathToFileURL(CEREMONY_SCRIPT).href)};
+          import { verifyCeremony } from ${JSON.stringify(pathToFileURL(VERIFY_SCRIPT).href)};
+
+          const injectedTrustedPtau = new Map([[${JSON.stringify(pot5Sha256)}, 'test-allowlisted-pot5']]);
+          try {
+            await ceremonyInit({
+              r1csPath: ${JSON.stringify(r1csPath)},
+              ptauPath: ${JSON.stringify(ptauPath)},
+              outDir: ${JSON.stringify(insecureDir)},
+              participantsAllowlistPath: ${JSON.stringify(allowlistPath)},
+              trustedPtauAllowlist: injectedTrustedPtau,
+            });
+            await ceremonyContribute({
+              dir: ${JSON.stringify(insecureDir)},
+              name: 'Contributor-Alice',
+              participantId: 'alice-ed25519',
+              signatureScheme: 'ed25519',
+              signingKey: ${JSON.stringify(alicePriv.toString('hex'))},
+              allowInsecureCliSecrets: true,
+              contributedAt: new Date(1692806100 * 1000).toISOString(),
+            });
+            await ceremonyContribute({
+              dir: ${JSON.stringify(insecureDir)},
+              name: 'Contributor-Bob',
+              participantId: 'bob-secp256k1',
+              signatureScheme: 'secp256k1',
+              signingKeyFile: ${JSON.stringify(bobKeyFile)},
+              entropyFile: ${JSON.stringify(bobEntropyFile)},
+              contributedAt: new Date(1692806200 * 1000).toISOString(),
+            });
+            const insecureFinal = await ceremonyFinalize({
+              dir: ${JSON.stringify(insecureDir)},
+              participantsAllowlistPath: ${JSON.stringify(allowlistPath)},
+              beaconSource: 'drand',
+              beaconRound: ${QUICKNET_ROUND_1000},
+              beaconSignature: ${JSON.stringify(QUICKNET_ROUND_1000_SIG_HEX)},
+              outArtifactsDir: ${JSON.stringify(insecureArtifactsDir)},
+              trustedPtauAllowlist: injectedTrustedPtau,
+            });
+            assert.equal(insecureFinal.manifest.production_ready, false);
+            assert.equal(insecureFinal.manifest.contributors[0].used_insecure_cli_secrets, true);
+
+            const verifiedInsecure = await verifyCeremony({
+              dir: ${JSON.stringify(insecureDir)},
+              artifactsDir: ${JSON.stringify(insecureArtifactsDir)},
+              participantsAllowlistPath: ${JSON.stringify(allowlistPath)},
+              trustedPtauAllowlist: injectedTrustedPtau,
+            });
+            assert.equal(verifiedInsecure.ok, true);
+            assert.equal(verifiedInsecure.productionReady, false);
+          } finally {
+            await terminateCurvePool();
+          }
+          process.exit(0);
+          `,
+        );
+        execFileSync(process.execPath, [insecureCeremonyRunnerPath], {
           cwd: REPO_ROOT,
           stdio: 'pipe',
         });

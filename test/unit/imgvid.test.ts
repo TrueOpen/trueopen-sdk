@@ -537,14 +537,20 @@ describe('[AS-11] IVC4 and ASR1 delivered-file Merkle commitments', () => {
   });
 
   it('[CX-F3] reproduces wire cross-language golden vectors (multimodal_adr0047_vectors_v1.json) for IVC4 and ASR1 Merkle roots & file proofs', () => {
-    const wireVectorPath = resolve(
+    const localFixturePath = resolve(__dirname, '../fixtures/multimodal_adr0047_vectors_v1.json');
+    expect(existsSync(localFixturePath)).toBe(true);
+    const localBytes = new Uint8Array(readFileSync(localFixturePath));
+
+    const siblingWireVectorPath = resolve(
       __dirname,
       '../../../wire/dispatch/testdata/multimodal_adr0047_vectors_v1.json',
     );
-    if (!existsSync(wireVectorPath)) {
-      return;
+    if (existsSync(siblingWireVectorPath)) {
+      const wireBytes = new Uint8Array(readFileSync(siblingWireVectorPath));
+      expect(toHex(sha256(wireBytes))).toBe(toHex(sha256(localBytes)));
     }
-    const vectors = JSON.parse(readFileSync(wireVectorPath, 'utf8')) as {
+
+    const vectors = JSON.parse(new TextDecoder().decode(localBytes)) as {
       readonly ivc4_merkle: {
         readonly request_id: string;
         readonly steps: number;

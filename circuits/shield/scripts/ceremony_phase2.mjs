@@ -298,6 +298,7 @@ export function buildContributionSignPayload({
   prevZkeySha256,
   newZkeySha256,
   participantId,
+  contributedAt,
 }) {
   if (!Number.isSafeInteger(contributionIndex) || contributionIndex < 1) {
     throw new Error(`Invalid contribution_index ${contributionIndex}`);
@@ -311,10 +312,12 @@ export function buildContributionSignPayload({
   if (!HEX64_CLEAN_RE.test(prevTranscriptEntrySha256)) {
     throw new Error('prev_transcript_entry_sha256 must be 64-char lowercase hex');
   }
+  parseTimestampMsStrict('contributed_at', contributedAt);
   const cleanCircuitName = sanitizeCeremonyIdentifier('circuit_name', circuitName);
   const cleanId = sanitizeCeremonyIdentifier('participant_id', participantId);
   return canonicalJsonString({
     circuit_name: cleanCircuitName,
+    contributed_at: contributedAt.trim(),
     contribution_index: contributionIndex,
     new_zkey_sha256: newZkeySha256,
     participant_id: cleanId,
@@ -454,6 +457,7 @@ export function signContributionAttestation({
   prevZkeySha256,
   newZkeySha256,
   participantId,
+  contributedAt,
 }) {
   if (!(signingKeyBytes instanceof Uint8Array) || signingKeyBytes.length !== 32) {
     throw new Error(
@@ -511,6 +515,7 @@ export function signContributionAttestation({
     prevZkeySha256,
     newZkeySha256,
     participantId: cleanParticipantId,
+    contributedAt,
   });
   const msgBuf = Buffer.from(payloadStr, 'utf8');
 
@@ -540,6 +545,7 @@ export function verifyContributionAttestation({
   contributionIndex,
   prevZkeySha256,
   newZkeySha256,
+  contributedAt,
 }) {
   if (typeof participantPubkey !== 'string' || typeof participantSignature !== 'string') {
     return false;
@@ -561,6 +567,7 @@ export function verifyContributionAttestation({
       prevZkeySha256,
       newZkeySha256,
       participantId,
+      contributedAt,
     });
   } catch {
     return false;
@@ -812,7 +819,12 @@ export function validatePublicRandomnessBeacon({
     };
   }
 
-  // source === 'bitcoin-block'
+  // source === 'bitcoin-block' (non-production / dev ceremonies only — R3-SDK-04)
+  if (!allowDevCustomBeacon) {
+    throw new Error(
+      'bitcoin-block self-contained PoW headers cannot prove Bitcoin mainnet canonical chain inclusion offline and are forbidden for production ceremonies; use --beacon-source drand for production_ready ceremonies (or pass --allow-untrusted-dev-ptau / --allow-adhoc-participants for non-production dev mode)',
+    );
+  }
   const height = Number(beaconBlockHeight);
   if (!Number.isSafeInteger(height) || height <= 0) {
     throw new Error(
@@ -875,7 +887,7 @@ export function validatePublicRandomnessBeacon({
     bitcoinBlockHash: blockHashHex,
     bitcoinHeaderHex: cleanHeaderHex,
     bitcoinNBits: headerNBits,
-    usedCustomDevBeacon: allowDevCustomBeacon && target > MAX_PRODUCTION_BITCOIN_TARGET,
+    usedCustomDevBeacon: true,
   };
 }
 
@@ -1019,6 +1031,7 @@ export function validateSignedContributions(
       throw new Error(`Contribution #${c.contributionIndex} r1csSha256 (${c.r1csSha256}) != transcript (${r1csSha256})`);
     }
 
+    const signedTimestamp = c.contributedAt ?? c.timestamp;
     const sigValid = verifyContributionAttestation({
       signatureScheme: c.signatureScheme,
       participantId: c.participantId,
@@ -1030,6 +1043,7 @@ export function validateSignedContributions(
       contributionIndex: c.contributionIndex,
       prevZkeySha256: c.inputZkeySha256,
       newZkeySha256: c.outputZkeySha256,
+      contributedAt: signedTimestamp,
     });
     if (!sigValid) {
       throw new Error(
@@ -1477,6 +1491,9 @@ export async function ceremonyContribute({
     const contributionHash = Buffer.from(contributionHashBytes).toString('hex');
     const outputZkeySha256 = sha256FileHex(nextZkeyPath);
     const prevTranscriptHash = transcript.headTranscriptHash;
+    const timestamp = (contributedAt ?? new Date().toISOString()).trim();
+    parseTimestampMsStrict('contributedAt', timestamp);
+
     const attestation = signContributionAttestation({
       signatureScheme: scheme,
       signingKeyBytes: signingKeyBuf,
@@ -1487,10 +1504,8 @@ export async function ceremonyContribute({
       prevZkeySha256: actualPrevSha,
       newZkeySha256: outputZkeySha256,
       participantId: resolvedId,
+      contributedAt: timestamp,
     });
-
-    const timestamp = contributedAt ?? new Date().toISOString();
-    parseTimestampMsStrict('contributedAt', timestamp);
 
     const entryCore = {
       index: transcript.entries.length,
@@ -1511,6 +1526,7 @@ export async function ceremonyContribute({
       contributionHash,
       contributedAt: timestamp,
       timestamp,
+      ...(allowInsecureCliSecrets === true ? { used_insecure_cli_secrets: true } : {}),
     };
     const entry = {
       ...entryCore,
@@ -1614,9 +1630,14 @@ export async function ceremonyFinalize({
 
   const lastContrib = contribEntries[contribEntries.length - 1];
   const lastContribTimestamp = lastContrib.contributedAt ?? lastContrib.timestamp;
+  const anyInsecureCliSecrets = contribEntries.some((c) => c.used_insecure_cli_secrets === true);
   const isTrustedPtau =
     transcript.untrustedDevPtau !== true && trustedPtauAllowlist.has(transcript.ptauSha256);
-  const isDevMode = !isTrustedPtau || effectiveAllowlist === null || allowAdhocParticipants === true;
+  const isDevMode =
+    !isTrustedPtau ||
+    effectiveAllowlist === null ||
+    allowAdhocParticipants === true ||
+    anyInsecureCliSecrets;
 
   const verifiedBeacon = validatePublicRandomnessBeacon({
     beaconSource,
@@ -1687,6 +1708,8 @@ export async function ceremonyFinalize({
   const productionReady =
     isTrustedPtau &&
     hasAuthorizedAllowlist &&
+    !anyInsecureCliSecrets &&
+    verifiedBeacon.source === 'drand' &&
     !verifiedBeacon.usedCustomDevBeacon &&
     contribEntries.length >= DEFAULT_MIN_CEREMONY_CONTRIBUTIONS;
 
@@ -1781,6 +1804,7 @@ export async function ceremonyFinalize({
       contributionHash: c.contributionHash,
       contributedAt: c.contributedAt ?? c.timestamp,
       timestamp: c.timestamp,
+      ...(c.used_insecure_cli_secrets === true ? { used_insecure_cli_secrets: true } : {}),
     })),
     beacon: {
       source: verifiedBeacon.source,

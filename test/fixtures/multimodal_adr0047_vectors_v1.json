@@ -1,0 +1,228 @@
+{
+  "schema": "trueopen-multimodal-adr0047-vectors-v1",
+  "spec_doc": "docs/MULTIMODAL_CAS_ASR_IVC4_V1.md",
+  "note": "Deterministic cross-language golden vectors. All keys derive at test time via secp256k1(SHA-256(utf8(seed))); no private keys are stored.",
+  "tvp2_alg1": {
+    "ephem_seed_utf8": "trueopen-vector-seed-1-tvp2-ephem",
+    "recipient_seed_utf8": "trueopen-vector-seed-1-tvp2-recipient",
+    "kind": "voice",
+    "plaintext_utf8": "{\"mode\":\"xvec\",\"spk_emb\":\"AAAAAP8/AADAPwAA\"}",
+    "plaintext_sha256_hex": "fba353a4181f978ffbfc69f084e7cf5f1e19aa43ccddaa1f511e3cdaf5187dc1",
+    "ephem_pubkey_hex": "0376e67cb92b3420623c2ef251f3199ff58e853f7452685bd46aa4355d8bb5fd5a",
+    "recipient_pubkey_hex": "0350d83e63e6c9ad5db478cd9ece545de63d172c064683e91e4b8365f2bfa29392",
+    "shared_x32_hex": "233046420d138b4312c8ae62f8308de414268cdbb7fb20239f607aa9e73cc922",
+    "salt_hex": "ff2368c97243a53fe3554ea01ef90605f4fbad519f412795d8a06e302a801108",
+    "hkdf_key_hex": "f9ce61f29321ce614714daf081c5084ab8ea98eb08b19b91197c9bf80c5ff226",
+    "nonce_hex": "1c9f8656f7086c5e42fe365c",
+    "aad_hex": "545255454f50454e5f4341535f56323a766f6963653a666261333533613431383166393738666662666336396630383465376366356631653139616134336363646461613166353131653363646166353138376463310376e67cb92b3420623c2ef251f3199ff58e853f7452685bd46aa4355d8bb5fd5a0350d83e63e6c9ad5db478cd9ece545de63d172c064683e91e4b8365f2bfa29392",
+    "ciphertext_with_tag_hex": "2197e20552c16e9318ca37c9db9543c715bb821bee15d5998f407e98feca15b075143237e867f8ccbd9b89e98f9f1f690f306d0329f713523d746d7a",
+    "envelope_hex": "54565032010376e67cb92b3420623c2ef251f3199ff58e853f7452685bd46aa4355d8bb5fd5a1c9f8656f7086c5e42fe365c2197e20552c16e9318ca37c9db9543c715bb821bee15d5998f407e98feca15b075143237e867f8ccbd9b89e98f9f1f690f306d0329f713523d746d7a"
+  },
+  "tvp2_alg2": {
+    "ephem_seed_utf8": "trueopen-vector-seed-1-tvp2-ephem",
+    "recipient_seed_utf8": "trueopen-vector-seed-1-tvp2-recipient",
+    "kind": "lora",
+    "chunk_bytes": 32,
+    "plaintext_utf8": "TRUEOPEN-TVP2-CHUNK0-32-BYTES!!|CHUNK1-DISTINCT-LEAD-BYTE-TAIL",
+    "plaintext_sha256_hex": "cb1b9efa2631cb09ee1e8894f6a404cbc60ee1fcb3dff2ccbb7fcdf504ed2358",
+    "ephem_pubkey_hex": "0376e67cb92b3420623c2ef251f3199ff58e853f7452685bd46aa4355d8bb5fd5a",
+    "recipient_pubkey_hex": "0350d83e63e6c9ad5db478cd9ece545de63d172c064683e91e4b8365f2bfa29392",
+    "base_nonce_hex": "cd999f063d3dd57df67e90b6",
+    "chunk0_nonce_hex": "cd999f063d3dd57df67e90b6",
+    "chunk0_aad_hex": "545255454f50454e5f4341535f56323a6c6f72613a636231623965666132363331636230396565316538383934663661343034636263363065653166636233646666326363626237666364663530346564323335380376e67cb92b3420623c2ef251f3199ff58e853f7452685bd46aa4355d8bb5fd5a0350d83e63e6c9ad5db478cd9ece545de63d172c064683e91e4b8365f2bfa29392000000000000000000",
+    "chunk1_nonce_hex": "cd999f063d3dd57df67e91b7",
+    "chunk1_aad_hex": "545255454f50454e5f4341535f56323a6c6f72613a636231623965666132363331636230396565316538383934663661343034636263363065653166636233646666326363626237666364663530346564323335380376e67cb92b3420623c2ef251f3199ff58e853f7452685bd46aa4355d8bb5fd5a0350d83e63e6c9ad5db478cd9ece545de63d172c064683e91e4b8365f2bfa29392000000000000000101",
+    "envelope_hex": "54565032020376e67cb92b3420623c2ef251f3199ff58e853f7452685bd46aa4355d8bb5fd5acd999f063d3dd57df67e90b60000002000967bff4d7912b6e4f6959c2e1d9e142cb417839e0c6c180ffa4de81f0cea9a94b951024d36fd5ed23b6398eeef70dc1c0000001e0120f434345b395cacb1c5e8939748bc0cec26fa729b0b1cfe7f3a9b00fd69e42d3a12cf76293c0afbaf49f92b5589"
+  },
+  "cas_auth_v2": {
+    "domain": "TRUEOPEN_CAS_AUTH_V2",
+    "signer_seed_utf8": "trueopen-vector-seed-2-cas-auth-v2-signer",
+    "signer_pubkey_hex": "0238a9dc7ff580c268500e602e4d99ee8b4afbc85e857372e04f2c767fcdd347c5",
+    "chain_id": "trueopen-devnet-1",
+    "target_host": "nexus-01.trueopen.network:8443",
+    "method": "GET",
+    "path": "/v1/cas/voice/fba353a4181f978ffbfc69f084e7cf5f1e19aa43ccddaa1f511e3cdaf5187dc1",
+    "kind": "voice",
+    "object_plain_sha256_hex": "fba353a4181f978ffbfc69f084e7cf5f1e19aa43ccddaa1f511e3cdaf5187dc1",
+    "task_id_hex": "472ec3b35a2e4d99bceb2f3b957c5629d0ffd6ea5a2015e4833b83f0b51ba9f4",
+    "role": "winner_worker",
+    "recipient_pubkey_hex": "0238a9dc7ff580c268500e602e4d99ee8b4afbc85e857372e04f2c767fcdd347c5",
+    "unix_sec": 1796900123,
+    "preimage_hex": "0000000000000014545255454f50454e5f4341535f415554485f56320000000000000011747275656f70656e2d6465766e65742d31000000000000001e6e657875732d30312e747275656f70656e2e6e6574776f726b3a383434330000000000000003474554000000000000004e2f76312f6361732f766f6963652f666261333533613431383166393738666662666336396630383465376366356631653139616134336363646461613166353131653363646166353138376463310000000000000005766f6963650000000000000020fba353a4181f978ffbfc69f084e7cf5f1e19aa43ccddaa1f511e3cdaf5187dc10000000000000020472ec3b35a2e4d99bceb2f3b957c5629d0ffd6ea5a2015e4833b83f0b51ba9f4000000000000000d77696e6e65725f776f726b657200000000000000210238a9dc7ff580c268500e602e4d99ee8b4afbc85e857372e04f2c767fcdd347c50000000000000008000000006b1a851b",
+    "digest_hex": "01e3306d69f923a28d0730d5a50c47983197ebe22484daf9c592d30fdbc32077",
+    "signature_hex": "89c97530e328cc0be8fec557e728631b8aa641222d0ab1918890b8ed856065de4fdea23319ef2343837d701449038950ae4c9466ad4c9de45ad63a09168d4d39"
+  },
+  "kc_aead_v2": {
+    "key_domain": "TRUEOPEN_KC_AEAD_KEY_V2",
+    "nonce_domain": "TRUEOPEN_KC_AEAD_NONCE_V2",
+    "ad_domain": "TRUEOPEN_KC_AEAD_AD_V1",
+    "tag_domain": "TRUEOPEN_KC_V1",
+    "cek_seed_utf8": "trueopen-vector-seed-3-kc-cek",
+    "cek_hex": "69d061888220e5cf7af21c2291a443c20055b59e97b98ec450f75dd8a0f1373d",
+    "segment_digest_hex": "d2b2c79dc0412219a5676ce7f91796eb3d7c2a7878b90138d0968be91e990a3c",
+    "plaintext_utf8": "SLPOPN-V2-BOUNDARY-CAPSULE-SEGMENT-0",
+    "plaintext_hex": "534c504f504e2d56322d424f554e444152592d43415053554c452d5345474d454e542d30",
+    "aead_key_hex": "c32c2c9d5b5a55a53c53ee6e56631ec07cab6954e62141fbae7b9fc05c27210c",
+    "nonce_hex": "82ff42f6c5b3eb28ce03c86b",
+    "ad_hex": "545255454f50454e5f4b435f414541445f41445f5631d2b2c79dc0412219a5676ce7f91796eb3d7c2a7878b90138d0968be91e990a3c",
+    "ciphertext_hex": "6a0a2456cc9a226914b7ea16e5578c82f752180ae9f90a7bb6d74c563b3dd177cc792a143dad48799e76eeb0cf98010f6610d646",
+    "kc_tag_hex": "4a7f8f68c00236dcd3587e630fcc4b3d11f7260e3e471b6bc0e099b48d2d8997"
+  },
+  "dleq_fault_v2": {
+    "domain": "TRUEOPEN_DLEQ_FAULT_V2",
+    "party_seeds_utf8": [
+      "trueopen-vector-seed-4-party-0-p1",
+      "trueopen-vector-seed-4-party-1-p2",
+      "trueopen-vector-seed-4-party-2-v1",
+      "trueopen-vector-seed-4-party-3-v2",
+      "trueopen-vector-seed-4-party-4-v3"
+    ],
+    "party_index": 0,
+    "cek_seed_utf8": "trueopen-vector-seed-3-kc-cek",
+    "segment_digest_hex": "d2b2c79dc0412219a5676ce7f91796eb3d7c2a7878b90138d0968be91e990a3c",
+    "plaintext_utf8": "SLPOPN-V2-BOUNDARY-CAPSULE-SEGMENT-0",
+    "recipient_pubkey_hex": "02b001e5b7e3e6d1708afe56dc1ba695a71127d8ed5383a09ce63f70f601ecafd5",
+    "ephemeral_pubkey_hex": "0222d921bae1f993e885a064b74eb10aec6a061c2681510875eeb6e6c7141f0fec",
+    "corrupted_wrapped_cek_hex": "4ca33c2a8c3d2034c4a7bfa95913029505dbab8cdf22bae1128d22c001bc5eb6",
+    "ciphertext_hex": "6a0a2456cc9a226914b7ea16e5578c82f752180ae9f90a7bb6d74c563b3dd177cc792a143dad48799e76eeb0cf98010f6610d646",
+    "ciphertext_sha256_hex": "3b22bdcd8b9e4f9fc8c737076639805b2486d1c66166e9d6f3ca0ae11507bf15",
+    "kc_tag_hex": "4a7f8f68c00236dcd3587e630fcc4b3d11f7260e3e471b6bc0e099b48d2d8997",
+    "shared_point_compressed_hex": "03e27911b0948e25032501952e1f0469c361085a54107add2c7923d3cb3178ea55",
+    "challenge_scalar_hex": "648d64452586835081f604f06950a8ceb6ca93756c679a4145c2ed72a8495d5f",
+    "response_scalar_hex": "3a8cc53ddbf0aba99cc0194a950fd0abe6d0c52c25ba487f93ed3d96358e9436",
+    "proof_hex": "e27911b0948e25032501952e1f0469c361085a54107add2c7923d3cb3178ea55e48d64452586835081f604f06950a8ceb6ca93756c679a4145c2ed72a8495d5f3a8cc53ddbf0aba99cc0194a950fd0abe6d0c52c25ba487f93ed3d96358e9436"
+  },
+  "epoch_audit_seed": {
+    "domain": "TRUEOPEN_EPOCH_AUDIT_SEED_V1",
+    "chain_id": "trueopen-devnet-1",
+    "epoch": 12,
+    "voucher_commit_height": 500,
+    "beacon_height": 502,
+    "raw_beacon_hex": "dcdbbf7aa20ebea6a882ebef268ba698da1dda572837e025fc159428de8be7ab",
+    "epoch_mst_root_hash_hex": "ac1bbed9f86fa9cfe9d8492a3c73b85ede3948f6f7da9ef9e3d16f3b69f33add",
+    "epoch0_seed_hex": "d2add2708d268e5c652690ae94ebb8baa889db048a3cdcd1133974f88b8e546e",
+    "epoch_seed_hex": "0c41e6a663c07bbf501a67b0f0cc84b57144f80f31f03a0f795a616534477051",
+    "total_work_tokens": 16384,
+    "sample_count": 3,
+    "rate_bps": 10000,
+    "verified_offsets": [
+      132,
+      8867,
+      7579
+    ]
+  },
+  "draw_joint_five_party": {
+    "domain": "TRUEOPEN_JOINT_FIVE_PARTY_DRAW_V1",
+    "chain_id": "trueopen-devnet-1",
+    "beacon_h_plus_2_hex": "3e6c97e8ecae5976145b00c0a9f7c3d3e56186db97d8ae25316f37896bb1d496",
+    "segment_digest_hex": "d2b2c79dc0412219a5676ce7f91796eb3d7c2a7878b90138d0968be91e990a3c",
+    "worker_slot": 10,
+    "prover_pool": [
+      {
+        "slot": 10,
+        "weight": 100
+      },
+      {
+        "slot": 20,
+        "weight": 250
+      },
+      {
+        "slot": 30,
+        "weight": 150
+      },
+      {
+        "slot": 40,
+        "weight": 300
+      },
+      {
+        "slot": 50,
+        "weight": 200
+      },
+      {
+        "slot": 60,
+        "weight": 180
+      }
+    ],
+    "verifier_pool": [
+      {
+        "slot": 10,
+        "weight": 100
+      },
+      {
+        "slot": 20,
+        "weight": 250
+      },
+      {
+        "slot": 30,
+        "weight": 150
+      },
+      {
+        "slot": 40,
+        "weight": 300
+      },
+      {
+        "slot": 50,
+        "weight": 200
+      },
+      {
+        "slot": 60,
+        "weight": 180
+      }
+    ],
+    "primary_prover": 40,
+    "backup_prover": 20,
+    "verifiers": [
+      30,
+      60,
+      50
+    ]
+  },
+  "ivc4_merkle": {
+    "tree_prefix_hex": "0049564334",
+    "request_id": "47a606cfc5bdfda12191c12e113fbaf0c89bbbc63bc398b51176b4000bbb557d",
+    "steps": 2,
+    "calls_per_step": 1,
+    "frames": 17,
+    "b_lat": 2,
+    "num_chunks": 2,
+    "leaf_count": 6,
+    "file_leaf_index": 5,
+    "file_utf8": "MOCK-MP4-DELIVERED-VIDEO-PAYLOAD-IVC4",
+    "file_sha256_hex": "2efd44ede755ad53ca9f697b6a498baaadacfbed6288f012c88a9493d76a9756",
+    "leaves_hex": [
+      "d2b6a17825977cae08591a569b6935e42f56c4d8e2821071fe703afe4b9e5dd8",
+      "a7acf103f5eea33ba00017b835dae67c83da32622ba3aa091a36e3220880a26e",
+      "351f756aa688e70097a400bd9ca62c98578ace0196103bafe39c0826793b43e6",
+      "d4d3f100c59fc1c25bef053bb65e6c7021091091eb6419b3cca228f59483197b",
+      "61fa0566368ffff61a5983d83fc8038d8f4431c21326a4c7bb371915104c4cd5",
+      "8b2d4324cdc2eb9a18c4c085cc215bc2e513d9cdbbf4ce0b6a539cae99c0149d"
+    ],
+    "file_leaf_hash_hex": "8b2d4324cdc2eb9a18c4c085cc215bc2e513d9cdbbf4ce0b6a539cae99c0149d",
+    "output_file_path_hex": [
+      "61fa0566368ffff61a5983d83fc8038d8f4431c21326a4c7bb371915104c4cd5",
+      "5b8a0ae1d3a2a093c75fdcbf5a2e88955b60859312c1f864e765480041a8eb5e"
+    ],
+    "anchor_root_hex": "a202817d5f4f9d9fa5a7395602c13a8a72557b03a926b523b724bfad952a06d4"
+  },
+  "asr1_merkle": {
+    "tree_prefix_hex": "0041535231",
+    "request_id": "374b5e4b3184871e11188ba4e6c2e962c1ff2c0c5d8cbf9a5e3e20dd77737a2f",
+    "chunks": 2,
+    "leaf_count": 4,
+    "file_leaf_index": 3,
+    "transcript_json_utf8": "{\"audio_sha256\":\"60f3361d31fcc47be30923889652aefff93f8302445df06d17a90deac4a90847\",\"language\":\"en\",\"model\":\"whisper-large-v3-turbo\",\"segments\":[{\"end_ms\":2500,\"id\":0,\"start_ms\":0,\"text\":\"Hello TrueOpen.\"},{\"end_ms\":5000,\"id\":1,\"start_ms\":2500,\"text\":\"Deterministic audit.\"}],\"task\":\"transcribe\",\"text\":\"Hello TrueOpen. Deterministic audit.\"}",
+    "file_sha256_hex": "8e9f705fc321066c04f06994666f77b71b875970d3a8f676ac1ede559c269137",
+    "leaves_hex": [
+      "4152f830e481778ad11a909108dae022611a9053c4548b6b715094cce44c069f",
+      "e2e0d198897c25918122378106f061202338635c4b05be5fef10bf8c847d95ca",
+      "bac561c85b99509db7045ee852d994cfd833457b46fa5a1bb5e81bb7d2f7b1ca",
+      "4e11fdcfc0f6d5e16d94e8baa8438eca93ec250d008dbeb264e1ebffff30fe1c"
+    ],
+    "file_leaf_hash_hex": "4e11fdcfc0f6d5e16d94e8baa8438eca93ec250d008dbeb264e1ebffff30fe1c",
+    "output_file_path_hex": [
+      "bac561c85b99509db7045ee852d994cfd833457b46fa5a1bb5e81bb7d2f7b1ca",
+      "ed7adf5ab8572b0688c7ee7490100109128bf974911bb3982a484274f691a7b7"
+    ],
+    "anchor_root_hex": "3ac69b6046d2540bbed884c93ad4d94da3622ffb219d156a172c01133ec2c479"
+  }
+}

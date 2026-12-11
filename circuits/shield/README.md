@@ -41,14 +41,14 @@ This compiles all four circuits, downloads Perpetual Powers of Tau (`pot16`), ru
 
 ## Production Multi-Party Phase-2 Trusted Setup Ceremony
 
-1. Pre-register `>= 2` independent contributor public keys (`ed25519` or `secp256k1`) in `participants_allowlist.json`:
+1. Pre-register `>= 2` independent contributor public keys (`ed25519` or `secp256k1`) in `participants_allowlist.json`, and **independently publish the SHA-256 digest of `participants_allowlist.json` out-of-band before `init`** (e.g., signed contributor announcements / public repository tag) so third-party verifiers compare `participants_allowlist_sha256` against that pre-committed anchor:
    ```json
    [
      { "participant_id": "contributor-1", "name": "contributor-1", "scheme": "ed25519", "pubkey_hex": "<64-hex-ed25519-pubkey>" },
      { "participant_id": "contributor-2", "name": "contributor-2", "scheme": "secp256k1", "pubkey_hex": "<66-hex-compressed-secp256k1-pubkey>" }
    ]
    ```
-2. Initialize with a pinned PSE Perpetual Powers-of-Tau file (`ppot_0080_16.ptau`), run each signed contribution on an independent machine using `0600`-permissioned secret files (raw CLI secrets are rejected by default), finalize with a post-contribution League of Entropy `drand` round BLS12-381 signature (or 80-byte Bitcoin PoW block header), and run independent verification:
+2. Initialize with a pinned PSE Perpetual Powers-of-Tau file (`ppot_0080_16.ptau`), run each signed contribution on an independent machine using `0600`-permissioned secret files (raw CLI secrets are rejected by default; `--allow-insecure-cli-secrets` records `used_insecure_cli_secrets: true` and forces `production_ready: false`), finalize strictly with a post-contribution League of Entropy `drand` round BLS12-381 signature (**production ceremonies require `--beacon-source drand`**; `bitcoin-block` 80-byte PoW headers cannot prove canonical mainnet inclusion offline and always mark `production_ready: false`), and run independent verification:
 
 ```sh
 cd circuits/shield

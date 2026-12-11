@@ -190,6 +190,9 @@ export async function verifyCeremony({
   const lastContrib = contribEntries[contribEntries.length - 1];
   const lastContribTimestamp = lastContrib.contributedAt ?? lastContrib.timestamp;
 
+  const anyInsecureCliSecrets = contribEntries.some((c) => c.used_insecure_cli_secrets === true);
+  const isDevBeaconAllowed = isDevRelaxed || anyInsecureCliSecrets || transcript.untrustedDevPtau === true || transcript.adhocParticipants === true;
+
   const verifiedBeacon = validatePublicRandomnessBeacon({
     beaconSource: finalizeEntry.beaconSource,
     beaconHex: finalizeEntry.beaconHex,
@@ -203,7 +206,7 @@ export async function verifyCeremony({
     beaconBlockHeight: finalizeEntry.bitcoinBlockHeight,
     beaconHeaderHex: finalizeEntry.bitcoinHeaderHex,
     lastContributionTimestamp: lastContribTimestamp,
-    allowDevCustomBeacon: isDevRelaxed,
+    allowDevCustomBeacon: isDevBeaconAllowed,
     trustedDrandNetworks,
   });
   if (verifiedBeacon.beaconHex !== finalizeEntry.beaconHex) {
@@ -226,6 +229,8 @@ export async function verifyCeremony({
     verifiedAllowlist !== null &&
     transcript.adhocParticipants !== true &&
     allowAdhocParticipants !== true &&
+    !anyInsecureCliSecrets &&
+    verifiedBeacon.source === 'drand' &&
     !verifiedBeacon.usedCustomDevBeacon &&
     contribEntries.length >= DEFAULT_MIN_CEREMONY_CONTRIBUTIONS;
 

@@ -627,5 +627,77 @@ describe('[R5-SDK-02] chain read cache stale-BuilderSet re-sign safety against d
     });
     expect(rpcCalls).toBe(1); // NEVER sent a second RPC or signed sequence 1n!
   });
+
+  it('[R6-SDK-01] waitForAdmission returns accepted (with taskHash: H1) instead of superseded when dishonest Builder acks A2 after BUILDER_SET_STALE re-sign yet broadcasts A1 onto chain', async () => {
+    const state: ChainState = { height: 1_000n, set: SET_A, bucketVersion: 1n, nextSequence: 0n };
+    const { hub, chain } = fakes(state, new Meter());
+    const store = memoryOpenTaskStore();
+    const tasksOnChain = new Map<string, ChainTaskSnapshot>();
+    let rpcCalls = 0;
+    let firstTaskHash = '';
+
+    const dishonestBuilder: Transport = createRouterTransport(({ service }) => {
+      service(IngressAPI, {
+        async openTask(reqs: AsyncIterable<OpenTaskRequest>) {
+          rpcCalls += 1;
+          let idemKey = '';
+          for await (const f of reqs) {
+            if (f.frame.case === 'header') {
+              idemKey = (f.frame.value as { idempotencyKey: string }).idempotencyKey;
+            }
+          }
+          if (rpcCalls === 1) {
+            firstTaskHash = (await store.get(idemKey))!.taskHash;
+            state.height = 1_001n;
+            state.set = SET_B;
+            throw new ConnectError('NEXUS_INGRESS_BUILDER_SET_STALE: stale set', Code.FailedPrecondition);
+          }
+          // Attempt 2 (`A2`): dishonest Builder ACKS `A2`, yet puts `A1` (`firstTaskHash`) on chain!
+          const tid = deriveTaskId(SESSION, 0n);
+          tasksOnChain.set(tid, {
+            view: 'active',
+            taskId: tid,
+            acceptedTaskHash: firstTaskHash,
+            acceptedInputHash: hash32Text(sha256(order.payload)),
+            winnerWorker: USER,
+            orderSequence: 0n,
+          } as ChainTaskSnapshot);
+          state.nextSequence = 1n;
+          return { taskId: tid, accepted: true, reason: '', sessionId: SESSION, status: 1 };
+        },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+    });
+
+    const client = new TrueOpenClient({
+      chainId: 'trueopen-localnet-1',
+      userAddress: USER,
+      wallet,
+      chain,
+      hub: hub as never,
+      openTaskStore: store,
+      ingressTransport: dishonestBuilder,
+      ingressTransportFactory: () => dishonestBuilder,
+      signatureChainId: 424242n,
+      feeDenom: 'utrueopen',
+      chainReadCache: true,
+      taskReader: {
+        queryTask: async (id) => tasksOnChain.get(id)!,
+        queryInferReceipt: async () => undefined,
+      },
+    });
+
+    await client.prefetch({ sessionId: SESSION, model: order });
+    const res = await client.openTask({ sessionId: SESSION, order, idempotencyKey: 'r6-stale-set-ack-a2-admit-a1' });
+    expect(rpcCalls).toBe(2);
+    expect(res.taskHash).not.toBe(firstTaskHash);
+
+    const admission = await client.waitForAdmission(res, { pollIntervalMs: 5, timeoutMs: 500 });
+    expect(admission).toEqual({
+      kind: 'accepted',
+      taskId: res.taskId,
+      taskHash: firstTaskHash,
+    });
+  });
 });
 

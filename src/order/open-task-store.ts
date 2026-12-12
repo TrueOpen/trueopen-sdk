@@ -75,7 +75,9 @@ export interface SentOrderRecord {
  * Where openTask keeps SentOrderRecords (TrueOpenClientConfig.openTaskStore). Either method may
  * be synchronous or return a promise. A `set` that fails (throws or rejects) aborts the send:
  * nothing is sent without a record. The default keeps them in memory for the client's lifetime;
- * persist them (a file, a database) to make retries idempotent across processes.
+ * persist them (a file, a database) to make retries idempotent across processes. Custom stores
+ * must preserve the full `SentOrderRecord` object verbatim (including optional
+ * `previousTaskHashes`) so earlier re-signed versions remain recognizable after chain compaction.
  */
 export interface OpenTaskStore {
   get(key: string): SentOrderRecord | undefined | Promise<SentOrderRecord | undefined>;

@@ -542,6 +542,8 @@ export interface OpenTaskParams {
   readonly orderWindow?: OrderWindowOffsets;
   /** Internal: the task_hash of the rejected order these params retry (set by retryParams). */
   readonly [REJECTED_TASK_HASH]?: string;
+  /** Internal: the idempotency_key under which the order that produced these retryParams was recorded (`R6-SDK-01`). */
+  readonly [SOURCE_IDEMPOTENCY_KEY]?: string;
 }
 
 /** An order window as offsets from the latest height (OpenTaskParams.orderWindow). May be negative. */
@@ -587,6 +589,9 @@ type InternalOpenTaskParams = OpenTaskParams & {
  * params (`{ ...retry, orderSigner: 'wallet' }`) keeps it while it stays out of the public API.
  */
 const REJECTED_TASK_HASH: unique symbol = Symbol('trueopen.rejectedTaskHash');
+
+/** Internal: carries the source `idempotencyKey` on `OpenTaskResult.retryParams` for `waitForAdmission` (`R6-SDK-01`). */
+const SOURCE_IDEMPOTENCY_KEY: unique symbol = Symbol('trueopen.sourceIdempotencyKey');
 
 /**
  * The first accepted ack's fields stay at the top level for compatibility; `builders` has
@@ -683,9 +688,13 @@ export interface RejectionDiagnosis {
 
 /** What waitForAdmission found on chain. */
 export type AdmissionOutcome =
-  /** The chain has the task with this order's task_hash. */
-  | { readonly kind: 'accepted'; readonly taskId: string }
-  /** The chain has a task for this task_id with a different task_hash: another order took the sequence. */
+  /**
+   * The chain admitted this order (either the latest signed `res.taskHash` or an earlier signed
+   * version of the same request after an `openTaskWithRecovery` / stale-`BuilderSet` re-sign; when
+   * an earlier version landed on chain, `taskHash` reports that admitted on-chain `task_hash`).
+   */
+  | { readonly kind: 'accepted'; readonly taskId: string; readonly taskHash?: string }
+  /** The chain has a task for this task_id from a different order: another order took the sequence. */
   | { readonly kind: 'superseded'; readonly taskId: string; readonly chainTaskHash: string }
   /**
    * Every Builder that acked the order reported it rejected (or timed out), or the latest
@@ -2246,42 +2255,40 @@ export class TrueOpenClient {
         { details: { idempotencyKey: record.idempotencyKey, orderSequence, taskHash: record.taskHash } },
       );
     }
-    let chainTaskHash: string | undefined;
-    let chainInputHash: string | undefined;
+    let task: ChainTaskSnapshot | undefined;
     try {
-      const task = await reader.queryTask(record.taskId);
-      if (task.taskId !== record.taskId) throw new TrueOpenError('DATA', 'DATA_TASK_SEQUENCE_MISMATCH', 'QueryTask returned another task');
-      chainTaskHash = task.acceptedTaskHash;
-      chainInputHash = task.acceptedInputHash;
+      const queried = await reader.queryTask(record.taskId);
+      if (queried.taskId !== record.taskId) {
+        throw new TrueOpenError('DATA', 'DATA_TASK_SEQUENCE_MISMATCH', 'QueryTask returned another task');
+      }
+      task = queried;
     } catch (err) {
       // No task for a consumed sequence: a MsgCancelOrder took it, or taskReader lagged.
       if (!isTaskNotFound(err)) throw err;
     }
-    // [R5-SDK-02] Match both the latest recorded `taskHash` AND any earlier `previousTaskHashes`
-    // signed by this client under the same `(idempotencyKey, sessionId, orderSequence)` before an
-    // `openTaskWithRecovery` or stale-`BuilderSet` re-sign replaced the record.
-    if (
-      chainTaskHash === undefined ||
-      (chainTaskHash !== record.taskHash && record.previousTaskHashes?.includes(chainTaskHash) !== true)
-    ) {
+    // [R5-SDK-02, R6-SDK-01 & R6-SDK-02] Shared matching rule (`classifyRecordedTaskMatch`) used by
+    // both `recordedOrderResult` and `waitForAdmission`:
+    const match =
+      task !== undefined && isHash32Text(task.acceptedTaskHash)
+        ? classifyRecordedTaskMatch(task, record.taskHash, record.previousTaskHashes, record.inputHash)
+        : undefined;
+    if (match?.kind !== 'exact-version') {
+      const chainTaskHash = task?.acceptedTaskHash;
+      const chainInputHash = task?.acceptedInputHash;
       const hasConflictHash = typeof chainTaskHash === 'string' && chainTaskHash !== '';
-      // Defense-in-depth (`R5-SDK-02`): even if a custom external `OpenTaskStore` dropped optional
-      // `previousTaskHashes`, matching `acceptedInputHash === record.inputHash` indicates an
-      // earlier signed version of the same payload on this session, so NEVER report
-      // `provenHashConflict: true` and NEVER advise placing a duplicate order under a new key.
-      const sameInputHash =
-        hasConflictHash &&
-        typeof chainInputHash === 'string' &&
-        chainInputHash.toLowerCase() === record.inputHash.toLowerCase();
-      const provenHashConflict = hasConflictHash && !sameInputHash;
+      const sameInputHash = match?.kind === 'same-input-hash';
+      const compactedTerminalView = match?.kind === 'unproven-terminal-mismatch';
+      const provenHashConflict = match?.kind === 'different-order';
       throw new TrueOpenError(
         'SDK_LOCAL',
         'SDK_LOCAL_IDEMPOTENCY_SEQUENCE_CONSUMED',
         sameInputHash
           ? `order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} holds on-chain task ${record.taskId} with the same accepted_input_hash (${record.inputHash}) under an earlier signed task_hash ${chainTaskHash} (latest recorded ${record.taskHash})`
-          : hasConflictHash
-            ? `order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} was consumed by another order (task_hash ${chainTaskHash}), not by the recorded order ${record.taskHash}`
-            : `chain next_expected_sequence advanced past order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)}, while task ${record.taskId} is not yet observable via taskReader (possible indexer lag or on-chain cancel)`,
+          : compactedTerminalView
+            ? `order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} holds compacted terminal task ${record.taskId} (task_hash ${chainTaskHash}, latest recorded ${record.taskHash}) without accepted_input_hash to disambiguate`
+            : hasConflictHash
+              ? `order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} was consumed by another order (task_hash ${chainTaskHash}), not by the recorded order ${record.taskHash}`
+              : `chain next_expected_sequence advanced past order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)}, while task ${record.taskId} is not yet observable via taskReader (possible indexer lag or on-chain cancel)`,
         {
           category: 'conflict',
           details: {
@@ -2292,13 +2299,16 @@ export class TrueOpenClient {
             ...(chainInputHash !== undefined ? { acceptedInputHash: chainInputHash } : {}),
             recordedInputHash: record.inputHash,
             sameInputHash,
+            compactedTerminalView,
             provenHashConflict,
           },
           userAction: sameInputHash
             ? `inspect on-chain task ${record.taskId} (task_hash ${chainTaskHash}) before placing any new order: it carries the same accepted_input_hash and is likely an earlier signed version of this request; do not submit under a new idempotency key unless that task belongs to a separate request`
-            : hasConflictHash
-              ? 'place the order again under a new idempotency key (it takes the next free sequence)'
-              : 'retry with the same idempotency key first in case taskReader lagged behind querySession; only use a new idempotency key after confirming the sequence was cancelled on chain',
+            : compactedTerminalView
+              ? `inspect compacted on-chain task ${record.taskId} (task_hash ${chainTaskHash}) before placing any new order: terminal tasks omit accepted_input_hash, so if a custom OpenTaskStore dropped previousTaskHashes this task may already be an earlier signed version of this request`
+              : hasConflictHash
+                ? 'place the order again under a new idempotency key (it takes the next free sequence)'
+                : 'retry with the same idempotency key first in case taskReader lagged behind querySession; only use a new idempotency key after confirming the sequence was cancelled on chain',
         },
       );
     }
@@ -2310,8 +2320,8 @@ export class TrueOpenClient {
       status: OpenTaskStatusV1.RECORDED,
       ...(stream.boundBuilder ? { boundBuilder: stream.boundBuilder } : {}),
       ...fields,
-      taskHash: chainTaskHash,
-      retryParams: { ...fields.retryParams, [REJECTED_TASK_HASH]: chainTaskHash },
+      taskHash: match.taskHash,
+      retryParams: { ...fields.retryParams, [REJECTED_TASK_HASH]: match.taskHash },
       endpointsTried: 0,
       builders: [],
       unresolvedBuilders: [],
@@ -2984,13 +2994,36 @@ export class TrueOpenClient {
       if (r === 'abort') throw aborted();
       return r as T;
     };
+    const sourceKey = sourceIdempotencyKeyOf(res.retryParams);
+    const resInputHash = hash32Text(sha256(res.retryParams.order.payload));
     // A task without a valid accepted task_hash decides nothing yet (keep polling).
-    const decided = (task: ChainTaskSnapshot): AdmissionOutcome | undefined =>
-      !isHash32Text(task.acceptedTaskHash)
-        ? undefined
-        : task.acceptedTaskHash === res.taskHash
+    const decided = async (task: ChainTaskSnapshot): Promise<AdmissionOutcome | undefined> => {
+      if (!isHash32Text(task.acceptedTaskHash)) return undefined;
+      if (task.acceptedTaskHash === res.taskHash) return { kind: 'accepted', taskId };
+      // [R6-SDK-01] Apply the exact same `classifyRecordedTaskMatch` rule as `recordedOrderResult`:
+      // if `res` came from a re-sign (`openTaskWithRecovery` or stale-`BuilderSet` retry) and a
+      // dishonest Builder acked `A2` (`res.taskHash`) while broadcasting the earlier version `A1`,
+      // report `accepted` (carrying the on-chain `taskHash`) instead of `superseded`.
+      const rawRecord = sourceKey !== undefined ? await race(this.readOpenTaskRecord(sourceKey)) : undefined;
+      const record =
+        rawRecord !== undefined &&
+        rawRecord.sessionId === sessionId &&
+        rawRecord.orderSequence === res.orderSequence.toString()
+          ? rawRecord
+          : undefined;
+      const match = classifyRecordedTaskMatch(
+        task,
+        res.taskHash,
+        record?.previousTaskHashes,
+        record?.inputHash ?? resInputHash,
+      );
+      if (match.kind === 'exact-version' || match.kind === 'same-input-hash') {
+        return match.taskHash === res.taskHash
           ? { kind: 'accepted', taskId }
-          : { kind: 'superseded', taskId, chainTaskHash: task.acceptedTaskHash };
+          : { kind: 'accepted', taskId, taskHash: match.taskHash };
+      }
+      return { kind: 'superseded', taskId, chainTaskHash: match.taskHash };
+    };
     // No task for task_id, and either every acked Builder reported or the order's deadline has
     // passed: read the session and diagnose. Undefined when a re-read finds a task with no
     // valid hash yet (keep polling).
@@ -3000,7 +3033,7 @@ export class TrueOpenClient {
       if (!sequenceFree) {
         // The sequence moved on: perhaps this very order was admitted after the read above.
         const again = await race(this.readAdmittedTask(taskReader, taskId));
-        if (again !== undefined) return decided(again);
+        if (again !== undefined) return await decided(again);
       }
       const reason = await race(this.rejectionReason(res, session));
       const diagnosis: RejectionDiagnosis = { sequenceFree, reason, events: [...reports.values()], session };
@@ -3031,7 +3064,7 @@ export class TrueOpenClient {
       for (;;) {
         const task = await race(read);
         if (task !== undefined) {
-          const out = decided(task);
+          const out = await decided(task);
           if (out !== undefined) return out;
         } else if (deadlineAtRead || (acked.length > 0 && reports.size === acked.length && genAtRead === reportGen)) {
           const out = await rejected();
@@ -6038,6 +6071,53 @@ export function nextRetryIdempotencyKey(key: string): string {
   return m === null ? `${key}#retry1` : `${m[1]}#retry${BigInt(m[2]!) + 1n}`;
 }
 
+type RecordedTaskMatch =
+  | { readonly kind: 'exact-version'; readonly taskHash: string }
+  | { readonly kind: 'same-input-hash'; readonly taskHash: string; readonly acceptedInputHash: string }
+  | { readonly kind: 'unproven-terminal-mismatch'; readonly taskHash: string }
+  | { readonly kind: 'different-order'; readonly taskHash: string; readonly acceptedInputHash?: string };
+
+/**
+ * Shared recorded-order vs on-chain task classification used by both `recordedOrderResult` and
+ * `waitForAdmission` (`R5-SDK-02`, `R6-SDK-01`, `R6-SDK-02`).
+ */
+function classifyRecordedTaskMatch(
+  task: ChainTaskSnapshot,
+  currentTaskHash: string,
+  previousTaskHashes: readonly string[] | undefined,
+  expectedInputHash: string,
+): RecordedTaskMatch {
+  const chainTaskHash = task.acceptedTaskHash;
+  if (chainTaskHash === currentTaskHash || previousTaskHashes?.includes(chainTaskHash) === true) {
+    return { kind: 'exact-version', taskHash: chainTaskHash };
+  }
+  const chainInputHash = task.acceptedInputHash;
+  if (
+    typeof chainInputHash === 'string' &&
+    chainInputHash !== '' &&
+    chainInputHash.toLowerCase() === expectedInputHash.toLowerCase()
+  ) {
+    return { kind: 'same-input-hash', taskHash: chainTaskHash, acceptedInputHash: chainInputHash };
+  }
+  if (task.view === 'terminal' && chainInputHash === undefined) {
+    return { kind: 'unproven-terminal-mismatch', taskHash: chainTaskHash };
+  }
+  return {
+    kind: 'different-order',
+    taskHash: chainTaskHash,
+    ...(chainInputHash !== undefined ? { acceptedInputHash: chainInputHash } : {}),
+  };
+}
+
+function sourceIdempotencyKeyOf(retryParams: OpenTaskParams): string | undefined {
+  const sym = retryParams[SOURCE_IDEMPOTENCY_KEY];
+  if (typeof sym === 'string' && sym !== '') return sym;
+  const m = RETRY_SUFFIX.exec(retryParams.idempotencyKey);
+  if (m === null) return undefined;
+  const n = BigInt(m[2]!);
+  return n <= 1n ? m[1]! : `${m[1]!}#retry${n - 1n}`;
+}
+
 /** An order's params for a re-signed retry under the same sequence (OpenTaskResult.retryParams). */
 function retryParamsOf(
   params: OpenTaskParams,
@@ -6058,6 +6138,7 @@ function retryParamsOf(
       orderExpireBlocks: order.orderExpireHeight - latestHeight,
     },
     [REJECTED_TASK_HASH]: taskHash,
+    [SOURCE_IDEMPOTENCY_KEY]: params.idempotencyKey,
   };
 }
 

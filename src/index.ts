@@ -442,9 +442,10 @@ export type {
   VerifyDispatchDrawParams,
 } from './output/dispatch-draw';
 export { ECVRF_PUBLIC_KEY_BYTES, ECVRF_PROOF_BYTES, ECVRF_OUTPUT_BYTES, ecvrfVerify, ecvrfEncodeToCurve } from './codec/ecvrf';
-export { confirmOutputWithReceipt } from './output/output-confirmation';
+export { confirmOutputWithReceipt, verifyStreamCheckpointOutput } from './output/output-confirmation';
 export type {
   ConfirmOutputWithReceiptInput,
+  VerifyStreamCheckpointInput,
   ConfirmedOutputEvent,
 } from './output/output-confirmation';
 export {
@@ -667,6 +668,8 @@ export type {
   FastBuilderStreamClient,
   FastTaskTelemetry,
   FastWarmupResult,
+  FastOpenOrderParams,
+  FastOpenOrderOutcome,
   FastStreamTaskParams,
   FastTaskStream,
   FastTaskResult,

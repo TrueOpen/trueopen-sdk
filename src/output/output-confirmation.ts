@@ -160,6 +160,86 @@ export function confirmOutputWithReceipt(input: ConfirmOutputWithReceiptInput): 
   };
 }
 
+export interface VerifyStreamCheckpointInput {
+  readonly chainId: string;
+  readonly taskId: string;
+  readonly taskHash: string;
+  readonly winnerWorker?: string;
+  readonly checkpoint: OutputStreamVerifierCheckpoint;
+}
+
+/**
+ * Verifies a completed stream checkpoint's MMR self-consistency and Worker-signed `OutputFinV1`
+ * locally at stream end (before `InferReceipt` lands on chain), never guessing or fabricating
+ * `finishReason` when no signed `Fin` is present.
+ */
+export function verifyStreamCheckpointOutput(input: VerifyStreamCheckpointInput): ConfirmedOutputEvent {
+  const { checkpoint } = input;
+  if ((checkpoint.schemaVersion !== 1 && checkpoint.schemaVersion !== 2) || checkpoint.workerServicePubKey.length !== 33) {
+    throw confirmationError(
+      'DATA_OUTPUT_CONFIRMATION_CHECKPOINT_MALFORMED',
+      'output checkpoint schema or Worker service key is malformed',
+    );
+  }
+  if (input.chainId === '' || checkpoint.chainId !== input.chainId) {
+    throw confirmationError(
+      'DATA_OUTPUT_CONFIRMATION_CHAIN_MISMATCH',
+      `checkpoint chain_id ${checkpoint.chainId} does not match ${input.chainId}`,
+    );
+  }
+  const checkpointTaskHash = checkpoint.taskHash.length === 32 ? hash32Text(checkpoint.taskHash) : '';
+  if (!isHash32Text(input.taskHash) || checkpointTaskHash !== input.taskHash) {
+    throw confirmationError(
+      'DATA_OUTPUT_CONFIRMATION_TASK_HASH_MISMATCH',
+      `checkpoint task_hash ${checkpointTaskHash} does not match ${input.taskHash}`,
+    );
+  }
+  if (input.taskId === '') {
+    throw confirmationError('DATA_OUTPUT_CONFIRMATION_TASK_ID_MISMATCH', 'task_id must be non-empty');
+  }
+  if (checkpoint.chunks.length === 0) {
+    throw confirmationError(
+      'DATA_OUTPUT_CONFIRMATION_EMPTY_CHECKPOINT',
+      'cannot confirm output before at least one chunk has been verified',
+    );
+  }
+  let checkpointMmr: MmrAccumulator;
+  try {
+    checkpointMmr = new MmrAccumulator(OUTPUT_MMR_DOMAIN, checkpoint.mmr);
+  } catch (cause) {
+    throw new TrueOpenError('DATA', 'DATA_OUTPUT_CONFIRMATION_CHECKPOINT_MALFORMED', 'output checkpoint MMR state is malformed', {
+      cause,
+    });
+  }
+  const leafCount = BigInt(checkpoint.chunks.length);
+  if (checkpointMmr.leafCount !== leafCount) {
+    throw confirmationError(
+      'DATA_OUTPUT_CONFIRMATION_CHECKPOINT_LEAF_COUNT_MISMATCH',
+      `checkpoint MMR has ${checkpointMmr.leafCount} leaves but retains ${leafCount} chunks`,
+    );
+  }
+  const outputMmrRoot = outputHash(checkpoint.chunks);
+  if (!bytesEqual(checkpointMmr.root(), outputMmrRoot)) {
+    throw confirmationError(
+      'DATA_OUTPUT_CONFIRMATION_CHECKPOINT_ROOT_MISMATCH',
+      'checkpoint MMR peaks do not match the retained verified chunks',
+    );
+  }
+  const sizeBytes = checkpoint.chunks.reduce((total, chunk) => total + BigInt(chunk.length), 0n);
+  return {
+    type: 'confirmed',
+    taskId: input.taskId,
+    taskHash: input.taskHash,
+    winnerWorker: input.winnerWorker ?? '',
+    inferReceiptHash: '',
+    outputHash: hash32Text(outputMmrRoot),
+    outputMmrRoot: Uint8Array.from(outputMmrRoot),
+    outputLeafCount: leafCount,
+    outputSizeBytes: sizeBytes,
+    ...(checkpoint.fin !== undefined ? { finishReason: confirmedFinishReason(checkpoint, outputMmrRoot, leafCount) } : {}),
+  };
+}
+
 /**
  * The kept Fin's reason, after checking it ends this exact output: final_seq is the last leaf, its
  * root is the receipt-matched root, and the Worker's signature covers them. A kept Fin that fails

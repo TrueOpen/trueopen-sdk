@@ -1289,6 +1289,7 @@ interface SharedClientInternals {
   readonly prewarmedServiceKeys: Map<string, { readonly read: Promise<ServiceKeyBinding>; readonly at: number }>;
 }
 
+/** Upper bound on reusing a prewarmed Builder service key; a shorter chainReadCache TTL bounds it further. */
 const PREWARMED_SERVICE_KEY_TTL_MS = 30_000;
 
 export class TrueOpenClient {
@@ -1501,7 +1502,7 @@ export class TrueOpenClient {
       for (const b of params.builders) {
         const k = `${PARTICIPANT_TYPE.BUILDER}/${b}`;
         const hit = this.prewarmedServiceKeys.get(k);
-        if (hit === undefined || now - hit.at > PREWARMED_SERVICE_KEY_TTL_MS) {
+        if (hit === undefined || now - hit.at > this.prewarmedServiceKeyTtlMs()) {
           const read = hub.getCurrentServiceKey.call(hub, PARTICIPANT_TYPE.BUILDER, b);
           this.prewarmedServiceKeys.set(k, { read, at: now });
           read.catch(() => {
@@ -1561,6 +1562,14 @@ export class TrueOpenClient {
     const seen = this.observedHeight;
     if (seen !== undefined && Date.now() - seen.at <= RECENT_HEIGHT_MAX_AGE_MS) return seen.height;
     return this.latestHeight(what);
+  }
+
+  /**
+   * How long a prewarmed Builder service key is reused: never longer than the chain read cache
+   * keeps the other static reads (config.chainReadCache.ttlMs), so one TTL bounds every reused read.
+   */
+  private prewarmedServiceKeyTtlMs(): number {
+    return Math.min(PREWARMED_SERVICE_KEY_TTL_MS, this.readCache?.ttlMs ?? PREWARMED_SERVICE_KEY_TTL_MS);
   }
 
   /** Drops every result config.chainReadCache holds, and the dispatch draw reads streamOutput's beforeRecord keeps. */
@@ -4239,7 +4248,7 @@ export class TrueOpenClient {
       const cache = new Map<string, Promise<ServiceKeyBinding>>();
       const nowPrewarm = Date.now();
       for (const [k, entry] of this.prewarmedServiceKeys.entries()) {
-        if (nowPrewarm - entry.at <= PREWARMED_SERVICE_KEY_TTL_MS) {
+        if (nowPrewarm - entry.at <= this.prewarmedServiceKeyTtlMs()) {
           cache.set(k, entry.read);
         }
       }
@@ -4872,7 +4881,10 @@ export class TrueOpenClient {
           if (sawFin && !life.signal.aborted) {
             // Drain the trailing server-stream EOF before aborting so HTTP/1.1 keep-alive sockets
             // return cleanly to the idle pool; fall back to abort after 25ms (unref'd so short-lived
-            // CLI processes never hang) if the peer keeps the stream open after Fin.
+            // CLI processes never hang) if the peer keeps the stream open after Fin. Only a clean
+            // EOF may skip the abort: iterator.return() alone does not close the underlying
+            // request, so a peer that sends one more frame (a replayed record status, say) and
+            // keeps the stream open would otherwise hold it until the peer ends it.
             const fallbackTimer = setTimeout(() => {
               void iterator.return?.().catch(() => undefined);
               abort.abort();
@@ -4880,9 +4892,10 @@ export class TrueOpenClient {
             fallbackTimer.unref?.();
             void iterator
               .next()
-              .then(() => {
+              .then((trailing) => {
                 clearTimeout(fallbackTimer);
                 void iterator.return?.().catch(() => undefined);
+                if (trailing.done !== true) abort.abort();
               })
               .catch(() => {
                 clearTimeout(fallbackTimer);

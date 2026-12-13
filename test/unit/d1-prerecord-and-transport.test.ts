@@ -53,143 +53,165 @@ const WALLET_PRIV = priv(0x55);
 const BUILDER = ethSecp256k1Address(pub(BUILDER_PRIV), 'trueopen');
 const WORKER = ethSecp256k1Address(pub(WORKER_PRIV), 'trueopen');
 const sign = (digest: Uint8Array, key: Uint8Array): Uint8Array => secp256k1.sign(digest, key).toCompactRawBytes();
+const H2_POLICY = { shareConnections: true, preferHttp2: true } as const;
+
+/** A pre-record (not yet on chain) dispatch: signed header, three signed chunks, a signed Fin, and a client whose chain reads are counted. */
+function prerecordFixture() {
+  const h32 = (b: number): Uint8Array => new Uint8Array(32).fill(b);
+  const target = { candidatePoolSnapshotId: SNAPSHOT, slot: 1, slotVersion: 1n, operatorAddress: WORKER };
+  const ticket = create(DispatchTicketV1Schema, {
+    schemaVersion: 1,
+    chainId: CHAIN_ID,
+    taskId: rawTask,
+    taskHash: rawTaskHash,
+    sessionId: rawSession,
+    orderSequence: 1n,
+    builderAddress: BUILDER,
+    candidatePoolSnapshotId: SNAPSHOT,
+    ...drawTicketFields(ORDER, EPOCH_SEED, DRAW_VRF_SEED),
+    rosterHash: h32(7),
+    handraiseRootDigest: h32(6),
+    dispatchRound: 1,
+    rank: 1,
+    target,
+    acceptDeadlineMs: 500n,
+    inputHash: h32(5),
+    boundChangeHeight: 10n,
+    serviceAuthorizationNonce: 1n,
+  });
+  ticket.builderServiceSignature = sign(dispatchTicketDigest(ticket), BUILDER_PRIV);
+  const ticketHash = dispatchTicketDigest(ticket);
+  const accept = create(DispatchAcceptV1Schema, {
+    schemaVersion: 1,
+    chainId: CHAIN_ID,
+    taskId: rawTask,
+    taskHash: rawTaskHash,
+    dispatchTicketHash: ticketHash,
+    member: target,
+    serviceAuthorizationNonce: 1n,
+  });
+  accept.serviceSignature = sign(dispatchAcceptDigest(accept), WORKER_PRIV);
+  const header = create(DispatchResultHeaderV1Schema, {
+    taskId: rawTask,
+    winnerTicket: ticket,
+    accept,
+    recordStatus: DispatchRecordStatusV1.PENDING,
+    serviceAuthorizationNonce: 1n,
+  });
+  header.builderServiceSignature = sign(dispatchResultHeaderDigest(header), BUILDER_PRIV);
+
+  const words = ['<think>reason</think>', 'Hello ', 'world!'];
+  const texts = words.map((w) => new TextEncoder().encode(w));
+  const chunks = texts.map((text, i): SubscribeOutputResponse => {
+    const seq = BigInt(i);
+    const mmrRoot = mmrPrefixRoot(OUTPUT_MMR_DOMAIN, texts, i + 1);
+    const workerSignature = sign(
+      outputChunkSigningDigest({ chainId: CHAIN_ID, taskHash: rawTaskHash, dispatchTicketHash: ticketHash, seq, mmrRoot }),
+      WORKER_PRIV,
+    );
+    return {
+      frame: {
+        case: 'chunk',
+        value: {
+          seq,
+          text,
+          mmrRoot,
+          dispatchTicketHash: ticketHash,
+          workerSignature,
+          attachment: new Uint8Array(),
+          attachmentSignature: new Uint8Array(),
+          cumulativeGeneratedTokens: BigInt((i + 1) * 3),
+        },
+      },
+    } as unknown as SubscribeOutputResponse;
+  });
+  const finalSeq = BigInt(texts.length - 1);
+  const outputMmrRoot = mmrPrefixRoot(OUTPUT_MMR_DOMAIN, texts, texts.length);
+  const finSig = sign(
+    outputFinSigningDigest({
+      chainId: CHAIN_ID,
+      taskHash: rawTaskHash,
+      dispatchTicketHash: ticketHash,
+      finalSeq,
+      outputMmrRoot,
+      finishReason: 1,
+    }),
+    WORKER_PRIV,
+  );
+  const fin = {
+    frame: {
+      case: 'fin',
+      value: { finalSeq, outputMmrRoot, dispatchTicketHash: ticketHash, finishReason: 1, workerSignature: finSig },
+    },
+  } as unknown as SubscribeOutputResponse;
+
+  const reads = { task: 0, receipt: 0 };
+  const reader: OutputTaskReader = {
+    async queryTask() {
+      reads.task++;
+      throw new TrueOpenError('CHAIN_REJECT', 'CHAIN_QUERY_NOT_FOUND', 'not on chain yet');
+    },
+    async queryInferReceipt() {
+      reads.receipt++;
+      return undefined;
+    },
+  };
+
+  const draw = drawChain();
+  seedDrawChain(draw, ORDER, EPOCH_SEED, { builder: BUILDER, snapshotId: SNAPSHOT, operator: WORKER, slot: 1, slotVersion: 1n });
+  const keys: Record<string, Uint8Array> = { [BUILDER]: pub(BUILDER_PRIV), [WORKER]: pub(WORKER_PRIV) };
+  const hub = {
+    getEpochLengthBlocks: () => draw.reader.getEpochLengthBlocks(),
+    getBeacon: (height: bigint) => draw.reader.getBeacon(height),
+    getBuilderVrfKey: (builder: string) => draw.reader.getBuilderVrfKey(builder),
+    getCandidatePoolSnapshot: (id: string) => draw.reader.getCandidatePoolSnapshot(id),
+    getCandidatePoolSnapshotMember: (id: string, op: string, mid: string, ver: bigint) =>
+      draw.reader.getCandidatePoolSnapshotMember(id, op, mid, ver),
+    getLatestHeight: async () => 500n,
+    async getCurrentServiceKey(pt: string, addr: string) {
+      return {
+        participantType: pt,
+        operatorAddress: addr,
+        serviceAddress: addr,
+        servicePubKey: keys[addr]!,
+        status: 'ACTIVE' as const,
+        serviceAuthorizationNonce: 1n,
+      };
+    },
+    async getProfile() {
+      return {
+        modelId: DRAW_MODEL_ID,
+        profileVersion: BigInt(DRAW_PROFILE_VERSION),
+        runtimeClass: 'LLM_DECODE_V1',
+        toolCallParser: { name: 'hermes', version: 1 },
+        reasoningParser: { name: 'qwen3', version: 1 },
+        pricing: { minOrderValue: 0n, verifyRatioBps: 0n },
+      };
+    },
+  };
+
+  const client = new TrueOpenClient({
+    chainId: CHAIN_ID,
+    userAddress: ethSecp256k1Address(pub(WALLET_PRIV), 'trueopen'),
+    wallet: privateKeyTypedDataSigner(WALLET_PRIV),
+    signatureChainId: 424242n,
+    chain: {
+      querySession: async () => { throw new Error('unused'); },
+      querySessionNonce: async () => ({ nextSessionNonce: 0n }),
+      createSession: async () => { throw new Error('unused'); },
+      cancelOrder: async () => { throw new Error('unused'); },
+      updateSessionKey: async () => { throw new Error('unused'); },
+    },
+    ingressTransport: createRouterTransport(() => {}),
+    taskReader: reader,
+    hub: hub as never,
+  });
+  return { header, chunks, fin, reads, client };
+}
 
 describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assistantTurn, concurrent openOrder, and adaptive H2/H1 Nexus transport', () => {
   it('1) streamOutput({ beforeRecord: { allowUnrecordedFin: true } }) & assistantTurn({ deferReceiptConfirmation: true }) complete immediately with Worker-signed Fin and cumulativeGeneratedTokens (0 chain queries)', async () => {
-    const h32 = (b: number): Uint8Array => new Uint8Array(32).fill(b);
-    const target = { candidatePoolSnapshotId: SNAPSHOT, slot: 1, slotVersion: 1n, operatorAddress: WORKER };
-    const ticket = create(DispatchTicketV1Schema, {
-      schemaVersion: 1,
-      chainId: CHAIN_ID,
-      taskId: rawTask,
-      taskHash: rawTaskHash,
-      sessionId: rawSession,
-      orderSequence: 1n,
-      builderAddress: BUILDER,
-      candidatePoolSnapshotId: SNAPSHOT,
-      ...drawTicketFields(ORDER, EPOCH_SEED, DRAW_VRF_SEED),
-      rosterHash: h32(7),
-      handraiseRootDigest: h32(6),
-      dispatchRound: 1,
-      rank: 1,
-      target,
-      acceptDeadlineMs: 500n,
-      inputHash: h32(5),
-      boundChangeHeight: 10n,
-      serviceAuthorizationNonce: 1n,
-    });
-    ticket.builderServiceSignature = sign(dispatchTicketDigest(ticket), BUILDER_PRIV);
-    const ticketHash = dispatchTicketDigest(ticket);
-    const accept = create(DispatchAcceptV1Schema, {
-      schemaVersion: 1,
-      chainId: CHAIN_ID,
-      taskId: rawTask,
-      taskHash: rawTaskHash,
-      dispatchTicketHash: ticketHash,
-      member: target,
-      serviceAuthorizationNonce: 1n,
-    });
-    accept.serviceSignature = sign(dispatchAcceptDigest(accept), WORKER_PRIV);
-    const header = create(DispatchResultHeaderV1Schema, {
-      taskId: rawTask,
-      winnerTicket: ticket,
-      accept,
-      recordStatus: DispatchRecordStatusV1.PENDING,
-      serviceAuthorizationNonce: 1n,
-    });
-    header.builderServiceSignature = sign(dispatchResultHeaderDigest(header), BUILDER_PRIV);
-
-    const words = ['<think>reason</think>', 'Hello ', 'world!'];
-    const texts = words.map((w) => new TextEncoder().encode(w));
-    const chunks = texts.map((text, i): SubscribeOutputResponse => {
-      const seq = BigInt(i);
-      const mmrRoot = mmrPrefixRoot(OUTPUT_MMR_DOMAIN, texts, i + 1);
-      const workerSignature = sign(
-        outputChunkSigningDigest({ chainId: CHAIN_ID, taskHash: rawTaskHash, dispatchTicketHash: ticketHash, seq, mmrRoot }),
-        WORKER_PRIV,
-      );
-      return {
-        frame: {
-          case: 'chunk',
-          value: {
-            seq,
-            text,
-            mmrRoot,
-            dispatchTicketHash: ticketHash,
-            workerSignature,
-            attachment: new Uint8Array(),
-            attachmentSignature: new Uint8Array(),
-            cumulativeGeneratedTokens: BigInt((i + 1) * 3),
-          },
-        },
-      } as unknown as SubscribeOutputResponse;
-    });
-    const finalSeq = BigInt(texts.length - 1);
-    const outputMmrRoot = mmrPrefixRoot(OUTPUT_MMR_DOMAIN, texts, texts.length);
-    const finSig = sign(
-      outputFinSigningDigest({
-        chainId: CHAIN_ID,
-        taskHash: rawTaskHash,
-        dispatchTicketHash: ticketHash,
-        finalSeq,
-        outputMmrRoot,
-        finishReason: 1,
-      }),
-      WORKER_PRIV,
-    );
-    const fin = {
-      frame: {
-        case: 'fin',
-        value: { finalSeq, outputMmrRoot, dispatchTicketHash: ticketHash, finishReason: 1, workerSignature: finSig },
-      },
-    } as unknown as SubscribeOutputResponse;
-
-    let chainTaskReads = 0;
-    let chainReceiptReads = 0;
-    const reader: OutputTaskReader = {
-      async queryTask() {
-        chainTaskReads++;
-        throw new TrueOpenError('CHAIN_REJECT', 'CHAIN_QUERY_NOT_FOUND', 'not on chain yet');
-      },
-      async queryInferReceipt() {
-        chainReceiptReads++;
-        return undefined;
-      },
-    };
-
-    const draw = drawChain();
-    seedDrawChain(draw, ORDER, EPOCH_SEED, { builder: BUILDER, snapshotId: SNAPSHOT, operator: WORKER, slot: 1, slotVersion: 1n });
-    const keys: Record<string, Uint8Array> = { [BUILDER]: pub(BUILDER_PRIV), [WORKER]: pub(WORKER_PRIV) };
-    const hub = {
-      getEpochLengthBlocks: () => draw.reader.getEpochLengthBlocks(),
-      getBeacon: (height: bigint) => draw.reader.getBeacon(height),
-      getBuilderVrfKey: (builder: string) => draw.reader.getBuilderVrfKey(builder),
-      getCandidatePoolSnapshot: (id: string) => draw.reader.getCandidatePoolSnapshot(id),
-      getCandidatePoolSnapshotMember: (id: string, op: string, mid: string, ver: bigint) =>
-        draw.reader.getCandidatePoolSnapshotMember(id, op, mid, ver),
-      getLatestHeight: async () => 500n,
-      async getCurrentServiceKey(pt: string, addr: string) {
-        return {
-          participantType: pt,
-          operatorAddress: addr,
-          serviceAddress: addr,
-          servicePubKey: keys[addr]!,
-          status: 'ACTIVE' as const,
-          serviceAuthorizationNonce: 1n,
-        };
-      },
-      async getProfile() {
-        return {
-          modelId: DRAW_MODEL_ID,
-          profileVersion: BigInt(DRAW_PROFILE_VERSION),
-          runtimeClass: 'LLM_DECODE_V1',
-          toolCallParser: { name: 'hermes', version: 1 },
-          reasoningParser: { name: 'qwen3', version: 1 },
-          pricing: { minOrderValue: 0n, verifyRatioBps: 0n },
-        };
-      },
-    };
-
+    const { header, chunks, fin, reads, client } = prerecordFixture();
     const source: OutputStreamSource = {
       id: BUILDER,
       ingress: {
@@ -204,22 +226,6 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
       } as unknown as OutputStreamSource['ingress'],
     };
 
-    const client = new TrueOpenClient({
-      chainId: CHAIN_ID,
-      userAddress: ethSecp256k1Address(pub(WALLET_PRIV), 'trueopen'),
-      wallet: privateKeyTypedDataSigner(WALLET_PRIV),
-      signatureChainId: 424242n,
-      chain: {
-        querySession: async () => { throw new Error('unused'); },
-        querySessionNonce: async () => ({ nextSessionNonce: 0n }),
-        createSession: async () => { throw new Error('unused'); },
-        cancelOrder: async () => { throw new Error('unused'); },
-        updateSessionKey: async () => { throw new Error('unused'); },
-      },
-      ingressTransport: createRouterTransport(() => {}),
-      taskReader: reader,
-      hub: hub as never,
-    });
 
     const turnEvents: AssistantTurnEvent[] = [];
     for await (const ev of client.assistantTurn({
@@ -240,8 +246,8 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
     }
 
     // Completed with 0 taskReader queries (neither QueryTask nor QueryInferReceipt blocked TTFT or [DONE])!
-    expect(chainTaskReads).toBe(0);
-    expect(chainReceiptReads).toBe(0);
+    expect(reads.task).toBe(0);
+    expect(reads.receipt).toBe(0);
     const confirmed = turnEvents.find((e): e is Extract<AssistantTurnEvent, { kind: 'confirmed' }> => e.kind === 'confirmed');
     expect(confirmed).toBeDefined();
     expect(confirmed?.pendingOnChain).toBe(true);
@@ -500,20 +506,29 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
 
     try {
       // Prewarm HTTP/2 peer -> probe + 1 persistent HTTP/2 session; 6 concurrent RPCs multiplex on that 1 session!
-      const warmedH2 = await prewarmNexusConnections(h2Uri, EXPECTED_HASH, { connections: 2 });
+      const warmedH2 = await prewarmNexusConnections(h2Uri, EXPECTED_HASH, { connections: 2, ...H2_POLICY });
       expect(warmedH2).toBe(2);
       const connsAfterH2Prewarm = h2TlsConnections;
       await Promise.all(
         Array.from({ length: 6 }, (_, i) =>
-          new IngressClient(nexusIngressTransport(h2Uri, EXPECTED_HASH)).getTaskStatus(SESSION, deriveTaskId(SESSION, BigInt(i))),
+          new IngressClient(nexusIngressTransport(h2Uri, EXPECTED_HASH, H2_POLICY)).getTaskStatus(SESSION, deriveTaskId(SESSION, BigInt(i))),
         ),
       );
       expect(seenH2Versions.has('2.0')).toBe(true);
       expect(h2TlsConnections).toBe(connsAfterH2Prewarm);
 
+      // D1-10: without an explicit preferHttp2 the transport is the baseline HTTP/1.1 one, even
+      // against a peer that offers h2.
+      seenH2Versions.clear();
+      const viaDefault = await new IngressClient(nexusIngressTransport(h2Uri, EXPECTED_HASH)).getTaskStatus(SESSION, deriveTaskId(SESSION, 99n));
+      expect(viaDefault.state).toBe('PENDING');
+      expect([...seenH2Versions]).toEqual(['1.1']);
+      expect(await prewarmNexusConnections(h2Uri, EXPECTED_HASH, { connections: 1 })).toBe(1);
+      expect([...seenH2Versions]).toEqual(['1.1']);
+
       // HTTP/1.1-only peer -> ALPN detects HTTP/1.1, reuses preconnected TLS socket across sequential RPCs with 0 disconnects!
       for (let i = 0; i < 4; i++) {
-        const res = await new IngressClient(nexusIngressTransport(h1Uri, EXPECTED_HASH)).getTaskStatus(
+        const res = await new IngressClient(nexusIngressTransport(h1Uri, EXPECTED_HASH, H2_POLICY)).getTaskStatus(
           SESSION,
           deriveTaskId(SESSION, BigInt(i)),
         );
@@ -525,6 +540,172 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
       h1Server.closeAllConnections?.();
       await new Promise<void>((r) => h2Server.close(() => r()));
       await new Promise<void>((r) => h1Server.close(() => r()));
+    }
+  });
+  it('4) D1-08: after Fin, a trailing non-EOF frame on a stream the peer keeps open still aborts the subscription; a clean EOF does not need to', async () => {
+    const run = async (tail: 'frame-then-hang' | 'eof'): Promise<AbortSignal> => {
+      const { header, chunks, fin, client } = prerecordFixture();
+      let seen: AbortSignal | undefined;
+      const source: OutputStreamSource = {
+        id: BUILDER,
+        ingress: {
+          async *subscribeOutput(req: { signal?: AbortSignal }) {
+            seen = req.signal;
+            yield create(SubscribeOutputResponseSchema, { dispatchResult: header });
+            for (const c of chunks) yield c;
+            yield fin;
+            if (tail === 'eof') return;
+            // The Builder replays its record status header and then leaves the stream open.
+            yield create(SubscribeOutputResponseSchema, { dispatchResult: header });
+            await new Promise<void>((resolve) => req.signal?.addEventListener('abort', () => resolve(), { once: true }));
+          },
+          async ackOutput() {
+            return { acked: true } as never;
+          },
+        } as unknown as OutputStreamSource['ingress'],
+      };
+      const events: OutputStreamEvent[] = [];
+      for await (const ev of client.streamOutput({
+        sessionId: SESSION,
+        taskId: TASK,
+        sources: [source],
+        beforeRecord: {
+          taskHash: TASK_HASH,
+          builders: [{ address: BUILDER }],
+          earliestSubmitHeight: ORDER.earliestSubmitHeight,
+          orderSequence: ORDER.orderSequence,
+          modelId: DRAW_MODEL_ID,
+          profileVersion: DRAW_PROFILE_VERSION,
+          allowUnrecordedFin: true,
+        },
+      })) {
+        events.push(ev);
+      }
+      expect(events.at(-1)).toMatchObject({ kind: 'fin', attested: true });
+      // Past the 25 ms fallback, so a pass cannot be the timer's doing for the EOF case.
+      await new Promise((r) => setTimeout(r, 80));
+      return seen!;
+    };
+    expect((await run('frame-then-hang')).aborted).toBe(true);
+    expect((await run('eof')).aborted).toBe(false);
+  });
+
+  it('5) D1-09: an HTTP/1.1 fallback of an HTTP/2-preferring endpoint expires and is probed again; a failed HTTP/2 prewarm is not permanent', async () => {
+    const seen: string[] = [];
+    let failHealthzOnH2 = false;
+    let tlsConnections = 0;
+    const adapter = connectNodeAdapter({
+      routes(router) {
+        router.service(IngressAPI, {
+          async getTaskStatus(req: { taskId: string }) {
+            return { taskId: req.taskId, state: 'PENDING' } as never;
+          },
+        } as never);
+      },
+    });
+    const sessions = new Set<ServerHttp2Session>();
+    const server = createHttp2SecureServer({ key: KEY, cert: CERT, allowHTTP1: true }, (req, res) => {
+      if (req.url === '/healthz') {
+        if (failHealthzOnH2 && req.httpVersion === '2.0') return; // never answers: the prewarm times out
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"status":"ok"}');
+        return;
+      }
+      seen.push(req.httpVersion);
+      adapter(req, res);
+    });
+    server.on('session', (s) => {
+      sessions.add(s);
+      s.on('close', () => sessions.delete(s));
+    });
+    server.on('secureConnection', () => {
+      tlsConnections++;
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const uri = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const policy = { shareConnections: true, preferHttp2: true, http2ReprobeMs: 300 } as const;
+    const call = async (i: number): Promise<void> => {
+      const res = await new IngressClient(nexusIngressTransport(uri, EXPECTED_HASH, policy)).getTaskStatus(SESSION, deriveTaskId(SESSION, BigInt(i)));
+      expect(res.state).toBe('PENDING');
+    };
+    try {
+      // One timed-out HTTP/2 prewarm puts the endpoint on HTTP/1.1 ...
+      failHealthzOnH2 = true;
+      await prewarmNexusConnections(uri, EXPECTED_HASH, { ...policy, connections: 1, timeoutMs: 150 });
+      failHealthzOnH2 = false;
+      await call(1);
+      expect(seen).toEqual(['1.1']);
+      // ... but only until the fallback expires: the next call probes ALPN again and is back on HTTP/2.
+      await new Promise((r) => setTimeout(r, 350));
+      const before = tlsConnections;
+      await call(2);
+      expect(seen).toEqual(['1.1', '2.0']);
+      expect(tlsConnections).toBeGreaterThan(before);
+      await call(3);
+      expect(seen).toEqual(['1.1', '2.0', '2.0']);
+    } finally {
+      for (const s of sessions) s.destroy();
+      (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it('6) D1-09: more concurrent streams than the HTTP/2 peer allows on the one shared session all complete, never exceeding the peer limit', async () => {
+    const LIMIT = 2;
+    const CALLS = 8;
+    let active = 0;
+    let peak = 0;
+    let tlsConnections = 0;
+    const versions = new Set<string>();
+    const adapter = connectNodeAdapter({
+      routes(router) {
+        router.service(IngressAPI, {
+          async getTaskStatus(req: { taskId: string }) {
+            active++;
+            peak = Math.max(peak, active);
+            await new Promise((r) => setTimeout(r, 40));
+            active--;
+            return { taskId: req.taskId, state: 'PENDING' } as never;
+          },
+        } as never);
+      },
+    });
+    const sessions = new Set<ServerHttp2Session>();
+    const server = createHttp2SecureServer({ key: KEY, cert: CERT, allowHTTP1: true, settings: { maxConcurrentStreams: LIMIT } }, (req, res) => {
+      if (req.url === '/healthz') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"status":"ok"}');
+        return;
+      }
+      versions.add(req.httpVersion);
+      adapter(req, res);
+    });
+    server.on('session', (s) => {
+      sessions.add(s);
+      s.on('close', () => sessions.delete(s));
+    });
+    server.on('secureConnection', () => {
+      tlsConnections++;
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const uri = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      expect(await prewarmNexusConnections(uri, EXPECTED_HASH, { ...H2_POLICY, connections: 1 })).toBe(1);
+      const connsAfterPrewarm = tlsConnections;
+      const results = await Promise.all(
+        Array.from({ length: CALLS }, (_, i) =>
+          new IngressClient(nexusIngressTransport(uri, EXPECTED_HASH, H2_POLICY)).getTaskStatus(SESSION, deriveTaskId(SESSION, BigInt(i))),
+        ),
+      );
+      expect(results.map((r) => r.state)).toEqual(Array.from({ length: CALLS }, () => 'PENDING'));
+      expect([...versions]).toEqual(['2.0']);
+      expect(peak).toBeLessThanOrEqual(LIMIT);
+      // Still the one session: streams past the limit waited, they did not open more connections.
+      expect(tlsConnections).toBe(connsAfterPrewarm);
+    } finally {
+      for (const s of sessions) s.destroy();
+      (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+      await new Promise<void>((r) => server.close(() => r()));
     }
   });
 });

@@ -145,7 +145,7 @@ export class PinnedHttpsAgent extends HttpsAgent {
   private readonly preconnected = new PreconnectedSocketQueue();
 
   constructor(expectedHash: string, options?: AgentOptions) {
-    super({ ...DEFAULT_KEEPALIVE_AGENT_OPTIONS, ...options });
+    super({ keepAlive: true, ...options });
     this.expectedHash = requireHash(expectedHash);
   }
 
@@ -275,12 +275,22 @@ export interface NexusTransportPolicy {
    */
   readonly shareConnections?: boolean;
   /**
-   * Prefer HTTP/2 multiplexing when the HTTPS peer negotiates `h2` via TLS ALPN, falling back
-   * cleanly to pooled HTTP/1.1 keep-alive connections when the peer only offers HTTP/1.1
-   * (default `true`). Pass `false` to force HTTP/1.1 even against HTTP/2-capable peers.
+   * Opt in to HTTP/2: when `true`, an https endpoint is probed once (TLS ALPN) and, if the peer
+   * negotiates `h2`, every RPC and stream to it is multiplexed on one shared HTTP/2 session;
+   * a peer that only offers HTTP/1.1 keeps the pooled keep-alive connections. Default `false`:
+   * HTTP/1.1 exactly as before this option existed.
    */
   readonly preferHttp2?: boolean;
+  /**
+   * With `preferHttp2`: how long an endpoint stays on HTTP/1.1 after ALPN did not give `h2` or an
+   * HTTP/2 prewarm failed, before the next call probes it again (default
+   * DEFAULT_HTTP2_REPROBE_MS). Must be >= 0; the first transport built for an endpoint decides.
+   */
+  readonly http2ReprobeMs?: number;
 }
+
+/** Default lifetime of an HTTP/1.1 fallback on an endpoint that prefers HTTP/2. */
+export const DEFAULT_HTTP2_REPROBE_MS = 60_000;
 
 /**
  * Upper bound on the shared pinned agents kept. Past it the oldest is evicted and destroyed,
@@ -454,6 +464,9 @@ interface SharedTransportEntry {
   readonly h1Agent: HttpAgent;
   readonly https: boolean;
   protocol: 'unknown' | 'h2' | 'h1';
+  /** When `protocol` is an 'h1' fallback of an HTTP/2-preferring https endpoint: probe again from this time on. */
+  reprobeAt: number;
+  readonly reprobeMs: number;
   probeInFlight?: Promise<'h2' | 'h1'> | undefined;
   h2SessionManager?: Http2SessionManager | undefined;
   h2Transport?: Transport | undefined;
@@ -578,10 +591,26 @@ function wrapProbeConnectError(err: unknown): ConnectError {
   return new ConnectError(message, code, undefined, undefined, err);
 }
 
+/** Puts an HTTP/2-preferring endpoint on HTTP/1.1 until `reprobeAt`; the HTTP/2 session, if any, is dropped. */
+function fallBackToH1(entry: SharedTransportEntry): void {
+  entry.h2SessionManager?.abort();
+  entry.h2SessionManager = undefined;
+  entry.h2Transport = undefined;
+  entry.protocol = 'h1';
+  entry.reprobeAt = Date.now() + entry.reprobeMs;
+}
+
+/** An expired HTTP/1.1 fallback goes back to 'unknown', so the next call probes ALPN again. */
+function expireH1Fallback(entry: SharedTransportEntry): void {
+  if (entry.protocol === 'h1' && entry.https && entry.preferHttp2 && Date.now() >= entry.reprobeAt) {
+    entry.protocol = 'unknown';
+  }
+}
+
 function buildAdaptiveTransportEntry(
   baseUrl: string,
   pin: string,
-  opts: { readonly shareConnections: boolean; readonly preferHttp2: boolean },
+  opts: { readonly shareConnections: boolean; readonly preferHttp2: boolean; readonly reprobeMs?: number },
 ): SharedTransportEntry {
   const https = baseUrl.startsWith('https://');
   const h1HttpsAgent: PinnedHttpsAgent | PooledCaHttpsAgent | undefined = https
@@ -627,6 +656,7 @@ function buildAdaptiveTransportEntry(
   };
 
   const resolveProtocol = async (entry: SharedTransportEntry): Promise<Transport> => {
+    expireH1Fallback(entry);
     if (entry.protocol === 'h1') return entry.h1Transport;
     if (entry.protocol === 'h2') return ensureH2Transport(entry).transport;
     if (entry.probeInFlight === undefined) {
@@ -641,8 +671,12 @@ function buildAdaptiveTransportEntry(
     } catch (err) {
       throw wrapProbeConnectError(err);
     }
-    entry.protocol = negotiated;
-    return negotiated === 'h2' ? ensureH2Transport(entry).transport : entry.h1Transport;
+    if (negotiated === 'h2') {
+      entry.protocol = 'h2';
+      return ensureH2Transport(entry).transport;
+    }
+    fallBackToH1(entry);
+    return entry.h1Transport;
   };
 
   const entry: SharedTransportEntry = {
@@ -652,6 +686,8 @@ function buildAdaptiveTransportEntry(
     h1Agent,
     https,
     protocol: https && opts.preferHttp2 ? 'unknown' : 'h1',
+    reprobeAt: 0,
+    reprobeMs: Math.max(0, opts.reprobeMs ?? DEFAULT_HTTP2_REPROBE_MS),
     h1Transport,
     transport: {
       async unary(method, signal, timeoutMs, header, message, contextValues) {
@@ -677,6 +713,7 @@ function getOrCreateSharedTransportEntry(
   baseUrl: string,
   pin: string,
   preferHttp2: boolean,
+  reprobeMs?: number,
 ): SharedTransportEntry {
   const key = `${baseUrl}|${pin}|${preferHttp2 ? 'h2' : 'h1'}`;
   let existing = sharedTransports.get(key);
@@ -686,7 +723,11 @@ function getOrCreateSharedTransportEntry(
     sharedTransports.set(key, existing);
     return existing;
   }
-  existing = buildAdaptiveTransportEntry(baseUrl, pin, { shareConnections: true, preferHttp2 });
+  existing = buildAdaptiveTransportEntry(baseUrl, pin, {
+    shareConnections: true,
+    preferHttp2,
+    ...(reprobeMs !== undefined ? { reprobeMs } : {}),
+  });
   sharedTransports.set(key, existing);
   while (sharedTransports.size > SHARED_AGENT_LIMIT) {
     const oldestKey = sharedTransports.keys().next().value as string;
@@ -699,19 +740,22 @@ function getOrCreateSharedTransportEntry(
 /**
  * Connect transport for the nexus IngressAPI; usable directly as TrueOpenClient.ingressTransportFactory.
  *
- * When `shareConnections !== false` (the default), transports for the same `(baseUrl, tlsPubkeyHash)`
- * share a single pooled instance: HTTPS peers supporting `h2` ALPN multiplex concurrent RPCs and
- * streams over a shared HTTP/2 TLS session, while HTTP/1.1-only peers seamlessly use a shared
- * keep-alive connection pool with zero extra handshakes or protocol disconnects.
+ * Default: HTTP/1.1 over the keep-alive agent of nexusTransportOptions. With
+ * `policy.preferHttp2: true`, transports for the same `(baseUrl, tlsPubkeyHash)` share one
+ * adaptive instance: an https peer that negotiates `h2` (ALPN) multiplexes concurrent RPCs and
+ * streams on one HTTP/2 session; any other peer uses the shared HTTP/1.1 keep-alive pool, and is
+ * probed again after `http2ReprobeMs`.
  */
 export function nexusIngressTransport(uri: string, tlsPubkeyHash = '', policy: NexusTransportPolicy = {}): Transport {
-  const { baseUrl, pin } = resolveNexusEndpoint(uri, tlsPubkeyHash, policy);
-  const shareConnections = policy.shareConnections !== false;
-  const preferHttp2 = policy.preferHttp2 !== false;
-  if (!shareConnections) {
-    return buildAdaptiveTransportEntry(baseUrl, pin, { shareConnections: false, preferHttp2 }).transport;
+  if (policy.preferHttp2 !== true) {
+    return createConnectTransport(nexusTransportOptions(uri, tlsPubkeyHash, policy));
   }
-  return getOrCreateSharedTransportEntry(baseUrl, pin, preferHttp2).transport;
+  const { baseUrl, pin } = resolveNexusEndpoint(uri, tlsPubkeyHash, policy);
+  const reprobe = policy.http2ReprobeMs !== undefined ? { reprobeMs: policy.http2ReprobeMs } : {};
+  if (policy.shareConnections === false) {
+    return buildAdaptiveTransportEntry(baseUrl, pin, { shareConnections: false, preferHttp2: true, ...reprobe }).transport;
+  }
+  return getOrCreateSharedTransportEntry(baseUrl, pin, true, policy.http2ReprobeMs).transport;
 }
 
 /** Options for prewarmNexusConnections. */
@@ -784,17 +828,25 @@ export async function prewarmNexusConnections(uri: string, tlsPubkeyHash = '', o
   const n = Math.min(MAX_PREWARM_CONNECTIONS, Math.max(1, Math.floor(opts.connections ?? DEFAULT_PREWARM_CONNECTIONS)));
   const timeoutMs = opts.timeoutMs ?? 5000;
   const shareConnections = opts.shareConnections !== false;
-  const preferHttp2 = opts.preferHttp2 !== false;
+  const preferHttp2 = opts.preferHttp2 === true;
 
   const url = new URL('/healthz', options.baseUrl);
   const https = url.protocol === 'https:';
+  // The entry nexusIngressTransport uses for this endpoint under the same policy (same key).
+  const sharedEntry =
+    shareConnections && preferHttp2
+      ? getOrCreateSharedTransportEntry(options.baseUrl, resolveNexusEndpoint(uri, tlsPubkeyHash, opts).pin, true, opts.http2ReprobeMs)
+      : undefined;
 
-  if (https && shareConnections && preferHttp2) {
-    const entry = getOrCreateSharedTransportEntry(options.baseUrl, tlsPubkeyHash.trim(), true);
+  if (https && sharedEntry !== undefined) {
+    const entry = sharedEntry;
+    expireH1Fallback(entry);
     if (entry.protocol === 'unknown') {
       try {
         const h1HttpsAgent = entry.h1Agent as PinnedHttpsAgent | PooledCaHttpsAgent;
-        entry.protocol = await probeHttpsEndpointAlpn(options.baseUrl, entry.pin, h1HttpsAgent, timeoutMs);
+        const negotiated = await probeHttpsEndpointAlpn(options.baseUrl, entry.pin, h1HttpsAgent, timeoutMs);
+        if (negotiated === 'h2') entry.protocol = 'h2';
+        else fallBackToH1(entry);
       } catch {
         return 0;
       }
@@ -814,17 +866,15 @@ export async function prewarmNexusConnections(uri: string, tlsPubkeyHash = '', o
         }
         const ok = await warmHttp2Healthz(entry.h2SessionManager, timeoutMs);
         if (ok) return n;
-        // Fallback to HTTP/1.1 keep-alive pool if peer rejected HTTP/2 request framing.
-        entry.h2SessionManager.abort();
-        entry.protocol = 'h1';
+        // The HTTP/2 warm-up failed (a timeout, a peer that rejects the framing): use the
+        // HTTP/1.1 pool for now, and probe again once the fallback expires.
+        fallBackToH1(entry);
       } catch {
-        entry.h2SessionManager?.abort();
-        entry.protocol = 'h1';
+        fallBackToH1(entry);
       }
     }
   }
 
-  const sharedEntry = shareConnections ? getOrCreateSharedTransportEntry(options.baseUrl, tlsPubkeyHash.trim(), preferHttp2) : undefined;
   const agent: HttpAgent =
     options.nodeOptions?.agent ??
     sharedEntry?.h1Agent ??

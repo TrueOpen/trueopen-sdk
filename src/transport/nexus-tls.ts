@@ -591,9 +591,14 @@ function wrapProbeConnectError(err: unknown): ConnectError {
   return new ConnectError(message, code, undefined, undefined, err);
 }
 
-/** Puts an HTTP/2-preferring endpoint on HTTP/1.1 until `reprobeAt`; the HTTP/2 session, if any, is dropped. */
+/**
+ * Puts an HTTP/2-preferring endpoint on HTTP/1.1 until `reprobeAt`: new RPCs and streams go to the
+ * HTTP/1.1 pool. An existing HTTP/2 session is only detached, never aborted here: streams already
+ * running on it (other callers' output subscriptions on this Builder) finish undisturbed, and the
+ * session then closes itself on its idle timeout (idleConnectionTimeoutMs, 120 s). Aborting it would cut every
+ * in-flight stream to that Builder because one health probe failed.
+ */
 function fallBackToH1(entry: SharedTransportEntry): void {
-  entry.h2SessionManager?.abort();
   entry.h2SessionManager = undefined;
   entry.h2Transport = undefined;
   entry.protocol = 'h1';
@@ -851,6 +856,10 @@ export async function prewarmNexusConnections(uri: string, tlsPubkeyHash = '', o
         return 0;
       }
     }
+    // A session that already exists is in use (or will reconnect and ping by itself): it is warm,
+    // and a probe request on it would queue behind the live streams when it is at the peer's
+    // concurrent-stream limit and time out for a reason that says nothing about its health.
+    if (entry.protocol === 'h2' && entry.h2SessionManager !== undefined) return n;
     if (entry.protocol === 'h2') {
       try {
         if (entry.h2SessionManager === undefined) {

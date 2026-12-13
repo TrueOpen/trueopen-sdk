@@ -708,4 +708,136 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
+  it('7) N2: a prewarm while the shared HTTP/2 session is at the peer stream limit neither probes it nor disturbs the streams in flight; the endpoint stays on HTTP/2', async () => {
+    const LIMIT = 2;
+    let active = 0;
+    let healthzOnH2 = 0;
+    let tlsConnections = 0;
+    const versions: string[] = [];
+    let openGate!: () => void;
+    const gate = new Promise<void>((r) => (openGate = r));
+    const adapter = connectNodeAdapter({
+      routes(router) {
+        router.service(IngressAPI, {
+          async getTaskStatus(req: { taskId: string }) {
+            active++;
+            await gate; // a long-lived stream: stays open until the test lets it finish
+            active--;
+            return { taskId: req.taskId, state: 'PENDING' } as never;
+          },
+        } as never);
+      },
+    });
+    const sessions = new Set<ServerHttp2Session>();
+    const server = createHttp2SecureServer({ key: KEY, cert: CERT, allowHTTP1: true, settings: { maxConcurrentStreams: LIMIT } }, (req, res) => {
+      if (req.url === '/healthz') {
+        if (req.httpVersion === '2.0') healthzOnH2++;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"status":"ok"}');
+        return;
+      }
+      versions.push(req.httpVersion);
+      adapter(req, res);
+    });
+    server.on('session', (s) => {
+      sessions.add(s);
+      s.on('close', () => sessions.delete(s));
+    });
+    server.on('secureConnection', () => {
+      tlsConnections++;
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const uri = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const policy = { shareConnections: true, preferHttp2: true, http2ReprobeMs: 60_000 } as const;
+    const call = (i: number) => new IngressClient(nexusIngressTransport(uri, EXPECTED_HASH, policy)).getTaskStatus(SESSION, deriveTaskId(SESSION, BigInt(i)));
+    try {
+      expect(await prewarmNexusConnections(uri, EXPECTED_HASH, { ...policy, connections: 1 })).toBe(1);
+      expect(healthzOnH2).toBe(1);
+      const connsAfterPrewarm = tlsConnections;
+      // fill the session: LIMIT streams in flight, held open by the server
+      const inFlight = Array.from({ length: LIMIT }, (_, i) => call(i));
+      const until = Date.now() + 5000;
+      while (active < LIMIT && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
+      expect(active).toBe(LIMIT);
+
+      // the periodic prewarm fires now, with a short timeout: a probe on this session would queue behind the two streams
+      const t0 = Date.now();
+      expect(await prewarmNexusConnections(uri, EXPECTED_HASH, { ...policy, connections: 1, timeoutMs: 150 })).toBe(1);
+      expect(Date.now() - t0).toBeLessThan(100); // it did not wait for a probe
+      expect(healthzOnH2).toBe(1); // and sent none on the loaded session
+      await new Promise((r) => setTimeout(r, 250)); // past the probe timeout
+      expect(active).toBe(LIMIT); // both streams still open
+
+      openGate();
+      expect((await Promise.all(inFlight)).map((r) => r.state)).toEqual(['PENDING', 'PENDING']);
+      // still HTTP/2 on the same connection afterwards (no fallback to HTTP/1.1, no reconnect)
+      expect((await call(9)).state).toBe('PENDING');
+      expect(versions).toEqual(['2.0', '2.0', '2.0']);
+      expect(tlsConnections).toBe(connsAfterPrewarm);
+    } finally {
+      openGate();
+      for (const s of sessions) s.destroy();
+      (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it('8) N2: falling back to HTTP/1.1 after a failed first HTTP/2 warm-up does not abort the HTTP/2 session (a stream already on it completes)', async () => {
+    let failHealthzOnH2 = true;
+    let openGate!: () => void;
+    const gate = new Promise<void>((r) => (openGate = r));
+    const versions: string[] = [];
+    let started = 0;
+    const adapter = connectNodeAdapter({
+      routes(router) {
+        router.service(IngressAPI, {
+          async getTaskStatus(req: { taskId: string }) {
+            started++;
+            if (req.taskId === deriveTaskId(SESSION, 1n)) await gate;
+            return { taskId: req.taskId, state: 'PENDING' } as never;
+          },
+        } as never);
+      },
+    });
+    const sessions = new Set<ServerHttp2Session>();
+    const server = createHttp2SecureServer({ key: KEY, cert: CERT, allowHTTP1: true }, (req, res) => {
+      if (req.url === '/healthz') {
+        if (failHealthzOnH2 && req.httpVersion === '2.0') return; // never answered
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"status":"ok"}');
+        return;
+      }
+      versions.push(req.httpVersion);
+      adapter(req, res);
+    });
+    server.on('session', (s) => {
+      sessions.add(s);
+      s.on('close', () => sessions.delete(s));
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const uri = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const policy = { shareConnections: true, preferHttp2: true, http2ReprobeMs: 60_000 } as const;
+    const call = (i: number) => new IngressClient(nexusIngressTransport(uri, EXPECTED_HASH, policy)).getTaskStatus(SESSION, deriveTaskId(SESSION, BigInt(i)));
+    try {
+      // the first warm-up opens the session and its probe hangs; while it hangs, a stream starts on that same session
+      const warm = prewarmNexusConnections(uri, EXPECTED_HASH, { ...policy, connections: 1, timeoutMs: 400 });
+      await new Promise((r) => setTimeout(r, 150));
+      const held = call(1);
+      const until = Date.now() + 2000;
+      while (started < 1 && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
+      expect(versions).toEqual(['2.0']);
+      await warm; // probe timed out -> endpoint falls back to HTTP/1.1 for new calls
+      failHealthzOnH2 = false;
+      expect((await call(2)).state).toBe('PENDING');
+      expect(versions).toEqual(['2.0', '1.1']);
+      // the stream that was on the HTTP/2 session is still alive and completes
+      openGate();
+      expect((await held).state).toBe('PENDING');
+    } finally {
+      openGate();
+      for (const s of sessions) s.destroy();
+      (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });

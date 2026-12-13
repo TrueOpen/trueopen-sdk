@@ -83,7 +83,7 @@ export interface FastWarmupResult {
   readonly warmupMs: number;
 }
 
-export interface FastStreamTaskParams {
+export interface FastOpenOrderParams {
   readonly order: TaskOrderIntent;
   /**
    * Optional explicit idempotency key; auto-generated via CSPRNG if omitted.
@@ -95,15 +95,28 @@ export interface FastStreamTaskParams {
   readonly orderSequence?: bigint;
   readonly context?: TaskOrderChainContext;
   readonly pricing?: ProfilePricing;
+  readonly inputMediaType?: string;
+  readonly orderWindow?: OpenTaskParams['orderWindow'];
   readonly ackTimeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface FastOpenOrderOutcome {
+  readonly openResult: OpenTaskResult;
+  readonly prepMs: number;
+  readonly seqCached: boolean;
+  readonly resyncedSequence: boolean;
+}
+
+export interface FastStreamTaskParams extends FastOpenOrderParams {
   readonly idleTimeoutMs?: number;
   readonly admissionWait?: StreamOutputParams['admissionWait'];
   readonly finSignaturePolicy?: StreamOutputParams['finSignaturePolicy'];
   readonly ack?: boolean;
+  readonly allowUnrecordedFin?: boolean;
   readonly onCheckpoint?: (checkpoint: OutputStreamVerifierCheckpoint) => void | Promise<void>;
   readonly onOpenTask?: (openResult: OpenTaskResult) => void;
   readonly onTelemetry?: (telemetry: FastTaskTelemetry) => void;
-  readonly signal?: AbortSignal;
 }
 
 export interface FastTaskStream extends AsyncIterable<OutputStreamEvent> {
@@ -494,6 +507,7 @@ export class FastInferenceSession {
     this.builderClients.clear();
     this.resolvedBuilderEndpoints = [];
     this.cachedHeight = undefined;
+    this.cachedBeacon = undefined;
     this.cachedContext = undefined;
     this.cachedBuilderSet = undefined;
     this.cachedFeeDenom = undefined;
@@ -501,6 +515,15 @@ export class FastInferenceSession {
     maybeBase.invalidateChainReadCache?.();
     const maybeFast = this.fastOrderClient as unknown as { invalidateChainReadCache?: () => void } | undefined;
     maybeFast?.invalidateChainReadCache?.();
+  }
+
+  /**
+   * Resets the optimistic local `nextSequence` cursor alongside cached metadata so the next order
+   * performs a cold `querySession` read to heal after an unrecorded/expired off-chain order.
+   */
+  resetOrderSequence(): void {
+    this.nextSequence = undefined;
+    this.invalidateCache();
   }
 
   /** Disposes cached per-Builder clients, session metadata caches, and rejects queued sequence-lock waiters. */
@@ -723,11 +746,40 @@ export class FastInferenceSession {
     }
   }
 
+  private effectiveHub(forceFresh = false): FacadeHubReader | undefined {
+    const rawHub = this.client.config?.hub;
+    if (rawHub === undefined || forceFresh) return rawHub;
+    const orderHub = (this.client as unknown as { orderHub?: Partial<FacadeHubReader> }).orderHub;
+    const self = this;
+    return new Proxy(rawHub, {
+      get(target, prop, receiver) {
+        if (prop === 'getBeacon' && typeof target.getBeacon === 'function') {
+          return async (height: bigint) => {
+            if (self.cachedBeacon !== undefined && self.cachedBeacon.height === height) {
+              return self.cachedBeacon.view;
+            }
+            const view = await target.getBeacon!(height);
+            self.cachedBeacon = { height, view };
+            return view;
+          };
+        }
+        if (orderHub !== undefined && prop in orderHub) {
+          const cachedFn = Reflect.get(orderHub, prop, orderHub);
+          if (typeof cachedFn === 'function') return cachedFn.bind(orderHub);
+        }
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  private cachedBeacon: { height: bigint; view: Awaited<ReturnType<NonNullable<FacadeHubReader['getBeacon']>>> } | undefined;
+
   private async executeWarmup(): Promise<FastWarmupResult> {
     const t0 = performance.now();
     warmCryptoJitOnce();
     const cfg = this.client.config;
-    const hub = cfg?.hub;
+    const hub = this.effectiveHub(false);
     const chain = cfg?.chain;
 
     const warmSession = this.getFreshSession();
@@ -787,6 +839,7 @@ export class FastInferenceSession {
     const latestHeight = resolved?.context.latestHeight ?? rawHeight ?? 0n;
     if (latestHeight > 0n) {
       this.cachedHeight = { height: latestHeight, atMs: nowMs };
+      (this.client as unknown as { registeredKeys?: { observeHeight?: (h: bigint) => void } }).registeredKeys?.observeHeight?.(latestHeight);
     }
     if (resolved !== undefined) {
       this.cachedContext = resolved.context;
@@ -895,8 +948,7 @@ export class FastInferenceSession {
     const rawChain = baseCfg.chain;
     const rawHub = baseCfg.hub;
 
-    const fastChain: ChainClient = {
-      ...rawChain,
+    const fastChainOverrides: Partial<ChainClient> = {
       querySession: async (sid: string): Promise<StreamStateView> => {
         if (sid === this.sessionId) {
           const freshCached = this.getFreshSession();
@@ -909,22 +961,32 @@ export class FastInferenceSession {
         return fresh;
       },
     };
+    const fastChain: ChainClient = new Proxy(rawChain, {
+      get(target, prop, receiver) {
+        if (Object.prototype.hasOwnProperty.call(fastChainOverrides, prop)) {
+          return Reflect.get(fastChainOverrides, prop, receiver);
+        }
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
 
-    const fastHub: FacadeHubReader | undefined =
+    const fastHubOverrides: Partial<FacadeHubReader> | undefined =
       rawHub === undefined
         ? undefined
         : {
-            ...rawHub,
             getLatestHeight: async (): Promise<bigint> => {
               const nowMs = Date.now();
               if (this.cachedHeight !== undefined && nowMs - this.cachedHeight.atMs <= this.maxStaleHeightMs) {
                 if (nowMs - this.cachedHeight.atMs > this.heightTtlMs) {
                   this.triggerBackgroundRefresh();
                 }
+                (this.client as unknown as { registeredKeys?: { observeHeight?: (h: bigint) => void } }).registeredKeys?.observeHeight?.(this.cachedHeight.height);
                 return this.cachedHeight.height;
               }
               const h = await rawHub.getLatestHeight();
               this.cachedHeight = { height: h, atMs: Date.now() };
+              (this.client as unknown as { registeredKeys?: { observeHeight?: (h: bigint) => void } }).registeredKeys?.observeHeight?.(h);
               return h;
             },
             getBuilderSetAtHeight: async (height: bigint): Promise<BuilderSetSnapshot> => {
@@ -939,7 +1001,7 @@ export class FastInferenceSession {
               this.cachedBuilderSet = bs;
               return bs;
             },
-            ...(rawHub.getBusinessDenom !== undefined
+            ...(typeof rawHub.getBusinessDenom === 'function'
               ? {
                   getBusinessDenom: async (): Promise<string> => {
                     const cachedDenom = this.getFreshFeeDenom();
@@ -962,16 +1024,36 @@ export class FastInferenceSession {
               return freshDesc;
             },
           };
+    const fastHub: FacadeHubReader | undefined =
+      rawHub === undefined || fastHubOverrides === undefined
+        ? undefined
+        : new Proxy(rawHub, {
+            get(target, prop, receiver) {
+              if (Object.prototype.hasOwnProperty.call(fastHubOverrides, prop)) {
+                return Reflect.get(fastHubOverrides, prop, receiver);
+              }
+              const val = Reflect.get(target, prop, target);
+              return typeof val === 'function' ? val.bind(target) : val;
+            },
+          });
 
-    // Clone via forBuilder first to inherit shared drawCache/registeredKeys/sessionGrants, then rebind config.
-    const sibling = this.client.forBuilder('', '');
+    // Share base client's drawCache/registeredKeys/sessionGrants/readCache directly without calling
+    // ingressTransportFactory('', ''), which rejects empty URIs under real nexusIngressTransport.
+    const src = this.client as unknown as {
+      readCache: unknown;
+      drawCache: unknown;
+      registeredKeys: unknown;
+      sessionGrants: unknown;
+      openTaskStore: unknown;
+      prewarmedServiceKeys: unknown;
+    };
     const internals = {
-      readCache: (sibling as unknown as { readCache: unknown }).readCache,
-      drawCache: (sibling as unknown as { drawCache: unknown }).drawCache,
-      registeredKeys: (sibling as unknown as { registeredKeys: unknown }).registeredKeys,
-      sessionGrants: sibling.sessionGrants,
-      openTaskStore: (sibling as unknown as { openTaskStore: unknown }).openTaskStore,
-      prewarmedServiceKeys: (sibling as unknown as { prewarmedServiceKeys: unknown }).prewarmedServiceKeys,
+      readCache: src.readCache,
+      drawCache: src.drawCache,
+      registeredKeys: src.registeredKeys,
+      sessionGrants: src.sessionGrants,
+      openTaskStore: src.openTaskStore,
+      prewarmedServiceKeys: src.prewarmedServiceKeys,
     };
     this.fastOrderClient = new TrueOpenClient(
       {
@@ -979,7 +1061,6 @@ export class FastInferenceSession {
         chain: fastChain,
         ...(fastHub !== undefined ? { hub: fastHub } : {}),
         chainReadCache: baseCfg.chainReadCache ?? true,
-        // Keep base client's transport when endpoint is empty.
         ingressTransport: baseCfg.ingressTransport,
       },
       internals as never,
@@ -990,7 +1071,7 @@ export class FastInferenceSession {
   private triggerBackgroundRefresh(): void {
     if (this.backgroundRefreshP !== undefined) return;
     const cfg = this.client.config;
-    const hub = cfg?.hub;
+    const hub = this.effectiveHub(false);
     const chain = cfg?.chain;
     if (hub === undefined && chain === undefined) return;
 
@@ -1021,6 +1102,7 @@ export class FastInferenceSession {
           .then((resolved) => {
             const refreshedAt = Date.now();
             this.cachedHeight = { height: resolved.context.latestHeight, atMs: refreshedAt };
+            (this.client as unknown as { registeredKeys?: { observeHeight?: (h: bigint) => void } }).registeredKeys?.observeHeight?.(resolved.context.latestHeight);
             this.cachedContext = resolved.context;
             this.cachedBuilderSet = resolved.builderSet;
           })
@@ -1154,7 +1236,7 @@ export class FastInferenceSession {
   }> {
     const nowMs = Date.now();
     const cfg = this.client.config;
-    const hub = cfg?.hub;
+    const hub = this.effectiveHub(forceResync);
     const chain = cfg?.chain;
     const profileKey = `${params.order.modelId}:${params.order.profileVersion}`;
     const explicitOrRecordedSeq = forceResync ? params.orderSequence : (params.orderSequence ?? recordedIdempotencySeq);
@@ -1311,103 +1393,103 @@ export class FastInferenceSession {
     };
   }
 
-  private async *executeStreamTask(
-    params: FastStreamTaskParams,
-    resolveTelemetry: (t: FastTaskTelemetry) => void,
-    rejectTelemetry: (e: unknown) => void,
-  ): AsyncGenerator<OutputStreamEvent, void, undefined> {
+  /**
+   * Allocates the next `orderSequence` and submits `openTask` under this session's FIFO async
+   * sequence mutex, with zero-RTT cached chain context/height/pricing in steady state and automatic
+   * 1-RTT sequence-mismatch / bound-Builder recovery. Concurrent calls on the same session are
+   * serialized only through `openTask` acknowledgement (never blocking on on-chain admission).
+   */
+  async openOrder(params: FastOpenOrderParams): Promise<FastOpenOrderOutcome> {
     const aborted = (): TrueOpenError =>
       new TrueOpenError('SDK_LOCAL', 'OUTPUT_STREAM_ABORTED', `FastInferenceSession task stream aborted`);
     if (params.signal?.aborted === true) {
-      const err = aborted();
-      rejectTelemetry(err);
-      throw err;
+      throw aborted();
     }
 
-    const tStart = performance.now();
     let prepMs = 0;
     let seqCached = false;
     let resyncedSequence = false;
 
-    try {
-      // 1. Serialize `nextSequence` allocation, resync, cache invalidation, and `openTask` broadcast
-      // under a FIFO async mutex so concurrent calls on the same `FastInferenceSession` never collide
-      // on account/order sequence or clobber in-flight sequences during resync.
-      const openRes = await this.withOrderSequenceLock(
-        async () => {
-          if (params.signal?.aborted === true) throw aborted();
+    // Serialize `nextSequence` allocation, resync, cache invalidation, and `openTask` broadcast
+    // under a FIFO async mutex so concurrent calls on the same `FastInferenceSession` never collide
+    // on account/order sequence or clobber in-flight sequences during resync.
+    const openResult = await this.withOrderSequenceLock(
+      async () => {
+        if (params.signal?.aborted === true) throw aborted();
 
-          const submitClient = this.getOrderSubmitClient();
-          const readStoreRecordSeq = async (idemKey: string): Promise<bigint | undefined> => {
-            const store =
-              (submitClient as unknown as { openTaskStore?: OpenTaskStore }).openTaskStore ??
-              this.client.config?.openTaskStore;
-            if (store === undefined) return undefined;
-            let rec: Awaited<ReturnType<OpenTaskStore['get']>>;
-            try {
-              rec = await store.get(idemKey);
-            } catch (cause) {
-              // [R5-SDK-03] Never swallow store read errors as "no record" (which could trigger an
-              // unverified resend); reset local sequence to cold and propagate `SDK_LOCAL_OPEN_TASK_STORE_FAILED`.
-              this.invalidateCache();
-              this.nextSequence = undefined;
-              throw makeOpenTaskStoreReadError(idemKey, cause);
-            }
-            if (
-              rec !== undefined &&
-              typeof rec === 'object' &&
-              rec !== null &&
-              rec.sessionId === this.sessionId &&
-              typeof rec.orderSequence === 'string' &&
-              /^[0-9]+$/.test(rec.orderSequence)
-            ) {
-              return BigInt(rec.orderSequence);
-            }
-            return undefined;
-          };
-
-          let recordedIdempotencySeq: bigint | undefined;
-          if (params.idempotencyKey !== undefined && params.orderSequence === undefined) {
-            const maybeSeq = this.lookupRecordedIdempotencySequence(submitClient, params.idempotencyKey);
-            recordedIdempotencySeq =
-              maybeSeq !== undefined && typeof (maybeSeq as PromiseLike<bigint | undefined>).then === 'function'
-                ? await maybeSeq
-                : (maybeSeq as bigint | undefined);
+        const submitClient = this.getOrderSubmitClient();
+        const readStoreRecordSeq = async (idemKey: string): Promise<bigint | undefined> => {
+          const store =
+            (submitClient as unknown as { openTaskStore?: OpenTaskStore }).openTaskStore ??
+            this.client.config?.openTaskStore;
+          if (store === undefined) return undefined;
+          let rec: Awaited<ReturnType<OpenTaskStore['get']>>;
+          try {
+            rec = await store.get(idemKey);
+          } catch (cause) {
+            // [R5-SDK-03] Never swallow store read errors as "no record" (which could trigger an
+            // unverified resend); reset local sequence to cold and propagate `SDK_LOCAL_OPEN_TASK_STORE_FAILED`.
+            this.invalidateCache();
+            this.nextSequence = undefined;
+            throw makeOpenTaskStoreReadError(idemKey, cause);
           }
-
-          const syncPrep = this.tryPrepareOrderSync(params, recordedIdempotencySeq);
-          let prep: {
-            readonly orderSequence: bigint;
-            readonly context?: TaskOrderChainContext;
-            readonly pricing?: ProfilePricing;
-            readonly seqCached: boolean;
-            readonly allocatedNewSequence: boolean;
-          };
-          if (syncPrep !== undefined) {
-            prep = syncPrep;
-            prepMs = 0;
-            seqCached = true;
-          } else {
-            const tPrep0 = performance.now();
-            prep = await this.prepareOrderColdOrResync(params, false, recordedIdempotencySeq);
-            prepMs = Math.max(0, Math.round(performance.now() - tPrep0));
-            seqCached = prep.seqCached;
+          if (
+            rec !== undefined &&
+            typeof rec === 'object' &&
+            rec !== null &&
+            rec.sessionId === this.sessionId &&
+            typeof rec.orderSequence === 'string' &&
+            /^[0-9]+$/.test(rec.orderSequence)
+          ) {
+            return BigInt(rec.orderSequence);
           }
+          return undefined;
+        };
 
-          const baseIdempotencyKey = params.idempotencyKey ?? generateIdempotencyKey();
-          const buildOpenParams = (
-            pState: { orderSequence: bigint; context?: TaskOrderChainContext; pricing?: ProfilePricing },
-            idemKey: string,
-          ): OpenTaskParams => ({
-            sessionId: this.sessionId,
-            orderSequence: pState.orderSequence,
-            order: params.order,
-            idempotencyKey: idemKey,
-            ...(pState.context !== undefined ? { context: pState.context } : {}),
-            ...(pState.pricing !== undefined ? { pricing: pState.pricing } : {}),
-            ...(params.ackTimeoutMs !== undefined ? { ackTimeoutMs: params.ackTimeoutMs } : {}),
-            ...(params.signal !== undefined ? { signal: params.signal } : {}),
-          });
+        let recordedIdempotencySeq: bigint | undefined;
+        if (params.idempotencyKey !== undefined && params.orderSequence === undefined) {
+          const maybeSeq = this.lookupRecordedIdempotencySequence(submitClient, params.idempotencyKey);
+          recordedIdempotencySeq =
+            maybeSeq !== undefined && typeof (maybeSeq as PromiseLike<bigint | undefined>).then === 'function'
+              ? await maybeSeq
+              : (maybeSeq as bigint | undefined);
+        }
+
+        const syncPrep = this.tryPrepareOrderSync(params, recordedIdempotencySeq);
+        let prep: {
+          readonly orderSequence: bigint;
+          readonly context?: TaskOrderChainContext;
+          readonly pricing?: ProfilePricing;
+          readonly seqCached: boolean;
+          readonly allocatedNewSequence: boolean;
+        };
+        if (syncPrep !== undefined) {
+          prep = syncPrep;
+          prepMs = 0;
+          seqCached = true;
+        } else {
+          const tPrep0 = performance.now();
+          prep = await this.prepareOrderColdOrResync(params, false, recordedIdempotencySeq);
+          prepMs = Math.max(0, Math.round(performance.now() - tPrep0));
+          seqCached = prep.seqCached;
+        }
+
+        const baseIdempotencyKey = params.idempotencyKey ?? generateIdempotencyKey();
+        const buildOpenParams = (
+          pState: { orderSequence: bigint; context?: TaskOrderChainContext; pricing?: ProfilePricing },
+          idemKey: string,
+        ): OpenTaskParams => ({
+          sessionId: this.sessionId,
+          orderSequence: pState.orderSequence,
+          order: params.order,
+          idempotencyKey: idemKey,
+          ...(params.inputMediaType !== undefined ? { inputMediaType: params.inputMediaType } : {}),
+          ...(params.orderWindow !== undefined ? { orderWindow: params.orderWindow } : {}),
+          ...(pState.context !== undefined ? { context: pState.context } : {}),
+          ...(pState.pricing !== undefined ? { pricing: pState.pricing } : {}),
+          ...(params.ackTimeoutMs !== undefined ? { ackTimeoutMs: params.ackTimeoutMs } : {}),
+          ...(params.signal !== undefined ? { signal: params.signal } : {}),
+        });
 
           const rollbackIfTip = (seq: bigint, allocated: boolean): void => {
             if (allocated && this.nextSequence === seq + 1n) {
@@ -1709,6 +1791,27 @@ export class FastInferenceSession {
         },
       );
 
+    return { openResult, prepMs, seqCached, resyncedSequence };
+  }
+
+  private async *executeStreamTask(
+    params: FastStreamTaskParams,
+    resolveTelemetry: (t: FastTaskTelemetry) => void,
+    rejectTelemetry: (e: unknown) => void,
+  ): AsyncGenerator<OutputStreamEvent, void, undefined> {
+    const aborted = (): TrueOpenError =>
+      new TrueOpenError('SDK_LOCAL', 'OUTPUT_STREAM_ABORTED', `FastInferenceSession task stream aborted`);
+    if (params.signal?.aborted === true) {
+      const err = aborted();
+      rejectTelemetry(err);
+      throw err;
+    }
+
+    const tStart = performance.now();
+
+    try {
+      const { openResult: openRes, prepMs, seqCached, resyncedSequence } = await this.openOrder(params);
+
       const ackMs = Math.max(0, Math.round(performance.now() - tStart));
       params.onOpenTask?.(openRes);
 
@@ -1736,13 +1839,16 @@ export class FastInferenceSession {
         }
       };
 
+      const beforeRecordOpt =
+        params.allowUnrecordedFin === true ? { ...openRes, allowUnrecordedFin: true } : openRes;
+
       // Fallback when openRes has 0 builders (e.g. idempotent RECORDED replay).
       if (acceptedBuilders.length === 0) {
         const streamOpts: StreamOutputParams = {
           sessionId: this.sessionId,
           taskId: openRes.taskId,
           ...(openRes.status !== OpenTaskStatusV1.RECORDED && openRes.builders.length > 0
-            ? { beforeRecord: openRes }
+            ? { beforeRecord: beforeRecordOpt }
             : {}),
           ...(params.admissionWait !== undefined ? { admissionWait: params.admissionWait } : {}),
           ...(params.idleTimeoutMs !== undefined ? { idleTimeoutMs: params.idleTimeoutMs } : {}),
@@ -1813,7 +1919,7 @@ export class FastInferenceSession {
             sessionId: this.sessionId,
             taskId: openRes.taskId,
             builderAddress: builder.address,
-            beforeRecord: openRes,
+            beforeRecord: beforeRecordOpt,
             ...(params.admissionWait !== undefined ? { admissionWait: params.admissionWait } : {}),
             ...(params.idleTimeoutMs !== undefined ? { idleTimeoutMs: params.idleTimeoutMs } : {}),
             ...(params.finSignaturePolicy !== undefined ? { finSignaturePolicy: params.finSignaturePolicy } : {}),

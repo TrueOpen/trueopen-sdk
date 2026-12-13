@@ -101,6 +101,7 @@ import {
   confirmAssistantMessageWithReceipt,
   deriveAssistantMessage,
   deriveAssistantStream,
+  deriveFinVerifiedAssistantMessage,
   type DerivedViewOptions,
 } from './toolcall/assistant-view';
 import { BUILTIN_TOOL_CALL_PARSERS, resolveToolCalling, type ToolCallRegistry } from './toolcall/registry';
@@ -1025,6 +1026,12 @@ export interface StreamBeforeRecordOptions {
    */
   readonly modelId?: string;
   readonly profileVersion?: number | bigint;
+  /**
+   * When `true`, emit a Worker-signature-verified `fin` (`recorded: false`) immediately instead
+   * of holding it until `MsgRecordDispatch` lands on chain. The caller is then responsible for
+   * tracking on-chain admission and `InferReceipt` reconciliation in the background.
+   */
+  readonly allowUnrecordedFin?: boolean;
 }
 
 /**
@@ -1054,6 +1061,8 @@ export type OutputStreamEvent =
        * chunk also confirms every earlier chunk of the same attempt.
        */
       readonly recorded?: boolean;
+      /** Cumulative generated token count carried on `OutputChunkV1` (> 0 when reported by Cortex/Nexus). */
+      readonly cumulativeGeneratedTokens?: bigint;
     }
   | {
       readonly kind: 'fin';
@@ -1070,6 +1079,8 @@ export type OutputStreamEvent =
       readonly finishReason: FinishReasonV1;
       /** Set to `true` when recovered directly from terminal on-chain task output (`NEXUS_OUTPUT_EXPIRED`). */
       readonly recorded?: boolean;
+      /** Cumulative generated token count carried on `OutputChunkV1` (> 0 when reported by Cortex/Nexus). */
+      readonly cumulativeGeneratedTokens?: bigint;
     }
   | {
       readonly kind: 'fin';
@@ -1083,6 +1094,8 @@ export type OutputStreamEvent =
       readonly finishReason: undefined;
       /** Set to `true` when recovered directly from terminal on-chain task output (`NEXUS_OUTPUT_EXPIRED`). */
       readonly recorded?: boolean;
+      /** Cumulative generated token count carried on `OutputChunkV1` (> 0 when reported by Cortex/Nexus). */
+      readonly cumulativeGeneratedTokens?: bigint;
     };
 
 export interface ConfirmOutputParams {
@@ -1169,6 +1182,11 @@ export interface AssistantTurnParams extends Omit<StreamOutputParams, 'taskHash'
   readonly receiptPollIntervalMs?: number;
   /** Aborts the wait for the receipt. */
   readonly signal?: AbortSignal;
+  /**
+   * When `true`, emit `confirmed` immediately once the Worker-signed `OutputFinV1` and MMR
+   * checkpoint verify at stream end without blocking on `waitForReceipt` or `waitForOutputTrustAnchors`.
+   */
+  readonly deferReceiptConfirmation?: boolean;
 }
 
 /**
@@ -1180,7 +1198,12 @@ export type AssistantTurnEvent =
   | { readonly kind: 'content'; readonly text: string }
   /** The dispatch attempt was voided (Phase 1): discard the reasoning and content shown so far. */
   | { readonly kind: 'reset' }
-  | { readonly kind: 'confirmed'; readonly message: ConfirmedAssistantMessage };
+  | {
+      readonly kind: 'confirmed';
+      readonly message: ConfirmedAssistantMessage;
+      readonly pendingOnChain?: boolean;
+      readonly generatedTokens?: number;
+    };
 
 /**
  * The tool parser used when the profile has none, or this build cannot vouch for it: the output
@@ -1266,6 +1289,7 @@ interface SharedClientInternals {
   readonly prewarmedServiceKeys: Map<string, { readonly read: Promise<ServiceKeyBinding>; readonly at: number }>;
 }
 
+/** Upper bound on reusing a prewarmed Builder service key; a shorter chainReadCache TTL bounds it further. */
 const PREWARMED_SERVICE_KEY_TTL_MS = 30_000;
 
 export class TrueOpenClient {
@@ -1478,7 +1502,7 @@ export class TrueOpenClient {
       for (const b of params.builders) {
         const k = `${PARTICIPANT_TYPE.BUILDER}/${b}`;
         const hit = this.prewarmedServiceKeys.get(k);
-        if (hit === undefined || now - hit.at > PREWARMED_SERVICE_KEY_TTL_MS) {
+        if (hit === undefined || now - hit.at > this.prewarmedServiceKeyTtlMs()) {
           const read = hub.getCurrentServiceKey.call(hub, PARTICIPANT_TYPE.BUILDER, b);
           this.prewarmedServiceKeys.set(k, { read, at: now });
           read.catch(() => {
@@ -1538,6 +1562,14 @@ export class TrueOpenClient {
     const seen = this.observedHeight;
     if (seen !== undefined && Date.now() - seen.at <= RECENT_HEIGHT_MAX_AGE_MS) return seen.height;
     return this.latestHeight(what);
+  }
+
+  /**
+   * How long a prewarmed Builder service key is reused: never longer than the chain read cache
+   * keeps the other static reads (config.chainReadCache.ttlMs), so one TTL bounds every reused read.
+   */
+  private prewarmedServiceKeyTtlMs(): number {
+    return Math.min(PREWARMED_SERVICE_KEY_TTL_MS, this.readCache?.ttlMs ?? PREWARMED_SERVICE_KEY_TTL_MS);
   }
 
   /** Drops every result config.chainReadCache holds, and the dispatch draw reads streamOutput's beforeRecord keeps. */
@@ -4216,7 +4248,7 @@ export class TrueOpenClient {
       const cache = new Map<string, Promise<ServiceKeyBinding>>();
       const nowPrewarm = Date.now();
       for (const [k, entry] of this.prewarmedServiceKeys.entries()) {
-        if (nowPrewarm - entry.at <= PREWARMED_SERVICE_KEY_TTL_MS) {
+        if (nowPrewarm - entry.at <= this.prewarmedServiceKeyTtlMs()) {
           cache.set(k, entry.read);
         }
       }
@@ -4227,7 +4259,13 @@ export class TrueOpenClient {
           if (read === undefined) {
             read = hub.getCurrentServiceKey!.call(hub, pt, addr);
             cache.set(k, read);
-            read.catch(() => { if (cache.get(k) === read) cache.delete(k); });
+            if (this.readCache !== undefined) {
+              this.prewarmedServiceKeys.set(k, { read, at: Date.now() });
+            }
+            read.catch(() => {
+              if (cache.get(k) === read) cache.delete(k);
+              if (this.prewarmedServiceKeys.get(k)?.read === read) this.prewarmedServiceKeys.delete(k);
+            });
           }
           return read;
         },
@@ -4729,6 +4767,7 @@ export class TrueOpenClient {
                   : (frameText = new FrameTextDecoder(v))).next(c.text),
                 mmrRoot: Uint8Array.from(c.mmrRoot),
                 ...(recorded !== undefined ? { recorded } : {}),
+                ...(c.cumulativeGeneratedTokens > 0n ? { cumulativeGeneratedTokens: c.cumulativeGeneratedTokens } : {}),
               };
               continue;
             }
@@ -4787,7 +4826,7 @@ export class TrueOpenClient {
                   }
                 }
               }
-              if (recorded === false) {
+              if (recorded === false && before?.allowUnrecordedFin !== true) {
                 // beforeRecord: the output is complete, but `fin` waits until the chain records
                 // this attempt. Keep reading: the Builder still sends the record status.
                 heldFin = true;
@@ -4838,13 +4877,34 @@ export class TrueOpenClient {
           }
           failures.push(`${source.id}: ${msg}`);
         } finally {
-          // Order matters: call return() first to let the generator wind down, then abort() to cut
-          // the underlying connection. Even the one that received fin must be aborted -- keep-alive
-          // would otherwise leave it sitting in the idle pool; that doesn't block process exit, but
-          // a short-lived process never gets to reuse it, so it's just occupying the peer's connection.
           life.signal.removeEventListener('abort', onLifeEnd);
-          void iterator.return?.().catch(() => undefined);
-          abort.abort();
+          if (sawFin && !life.signal.aborted) {
+            // Drain the trailing server-stream EOF before aborting so HTTP/1.1 keep-alive sockets
+            // return cleanly to the idle pool; fall back to abort after 25ms (unref'd so short-lived
+            // CLI processes never hang) if the peer keeps the stream open after Fin. Only a clean
+            // EOF may skip the abort: iterator.return() alone does not close the underlying
+            // request, so a peer that sends one more frame (a replayed record status, say) and
+            // keeps the stream open would otherwise hold it until the peer ends it.
+            const fallbackTimer = setTimeout(() => {
+              void iterator.return?.().catch(() => undefined);
+              abort.abort();
+            }, 25);
+            fallbackTimer.unref?.();
+            void iterator
+              .next()
+              .then((trailing) => {
+                clearTimeout(fallbackTimer);
+                void iterator.return?.().catch(() => undefined);
+                if (trailing.done !== true) abort.abort();
+              })
+              .catch(() => {
+                clearTimeout(fallbackTimer);
+                abort.abort();
+              });
+          } else {
+            void iterator.return?.().catch(() => undefined);
+            abort.abort();
+          }
         }
         if (sawOutputExpired && this.cfg.taskReader !== undefined) {
           try {
@@ -4900,12 +4960,16 @@ export class TrueOpenClient {
         return;
       }
       if (p.ack !== false && verifier !== undefined && verifier.leafCount > 0n) {
-        await finSource.ingress.ackOutput({ sessionId: p.sessionId, taskId: p.taskId, lastSeq: verifier.resumeAfterSeq });
+        if (recorded === false) {
+          void Promise.resolve(finSource.ingress.ackOutput({ sessionId: p.sessionId, taskId: p.taskId, lastSeq: verifier.resumeAfterSeq })).catch(() => undefined);
+        } else {
+          await finSource.ingress.ackOutput({ sessionId: p.sessionId, taskId: p.taskId, lastSeq: verifier.resumeAfterSeq });
+        }
       }
       // After the ack, not before: `break`ing on the fin event runs the generator's cleanup
       // path, so anything left after the yield never executes. Acking first makes the caller's
       // loop shape irrelevant to whether delivery progress is reported.
-      yield { kind: 'fin', attested: true, finishReason };
+      yield { kind: 'fin', attested: true, finishReason, ...(recorded === false ? { recorded: false } : {}) };
     } finally {
       p.signal?.removeEventListener('abort', onAbort);
       for (const cleanup of cleanups) cleanup();
@@ -5267,7 +5331,8 @@ export class TrueOpenClient {
   }
 
   private async profileParsersOf(modelId: string, profileVersion: bigint): Promise<ProfileParsers> {
-    const getProfile = this.cfg.hub?.getProfile?.bind(this.cfg.hub);
+    const hub = this.orderHub ?? this.cfg.hub;
+    const getProfile = hub?.getProfile?.bind(hub);
     if (getProfile === undefined) {
       throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_PROFILE_UNREADABLE', 'resolving the profile parsers needs config.hub with getProfile');
     }
@@ -5305,9 +5370,14 @@ export class TrueOpenClient {
     // the caller's waitForAnchors / pendingAnchors / admissionWait / beforeRecord apply, and
     // without any of them the stream waits for the chain (waitForAnchors with this session).
     const waits = p.waitForAnchors !== undefined || p.pendingAnchors !== undefined || p.admissionWait !== undefined || p.beforeRecord !== undefined;
+    const deferReceipt = p.deferReceiptConfirmation === true;
     let checkpoint: OutputStreamVerifierCheckpoint | undefined;
+    let maxGeneratedTokens = 0n;
     const source = this.streamOutput({
       ...p,
+      ...(deferReceipt && p.beforeRecord !== undefined
+        ? { beforeRecord: { ...p.beforeRecord, allowUnrecordedFin: true } }
+        : {}),
       ...(waits ? {} : { waitForAnchors: { sessionId: p.sessionId, ...(p.signal !== undefined ? { signal: p.signal } : {}) } }),
       onCheckpoint: async (c) => {
         checkpoint = c;
@@ -5330,13 +5400,48 @@ export class TrueOpenClient {
       throw e;
     }
     async function* events(): AsyncIterable<OutputStreamEvent> {
-      for (let step = await first; step.done !== true; step = await source.next()) yield step.value;
+      for (let step = await first; step.done !== true; step = await source.next()) {
+        if (step.value.kind === 'reset') {
+          maxGeneratedTokens = 0n;
+        } else if (
+          step.value.kind === 'chunk' &&
+          step.value.cumulativeGeneratedTokens !== undefined &&
+          step.value.cumulativeGeneratedTokens > maxGeneratedTokens
+        ) {
+          maxGeneratedTokens = step.value.cumulativeGeneratedTokens;
+        }
+        yield step.value;
+      }
     }
     for await (const e of deriveAssistantStream(events(), opts)) {
       // A provisional call is not executable and is not handed out; the confirmed list follows.
       if (e.kind === 'reasoning' || e.kind === 'content' || e.kind === 'reset') yield e;
     }
     if (checkpoint === undefined) throw dataError('DATA_OUTPUT_STREAM_EMPTY', `output stream for task ${p.taskId} verified no frame`);
+
+    if (deferReceipt) {
+      const signedTaskHash =
+        checkpoint.taskHash.length === 32
+          ? hash32Text(checkpoint.taskHash)
+          : p.beforeRecord !== undefined
+            ? hash32Text(strictHash32('beforeRecord.taskHash', p.beforeRecord.taskHash))
+            : '';
+      yield {
+        kind: 'confirmed',
+        message: deriveFinVerifiedAssistantMessage(
+          {
+            chainId: this.cfg.chainId,
+            taskId: p.taskId,
+            taskHash: signedTaskHash,
+            checkpoint,
+          },
+          opts,
+        ),
+        pendingOnChain: true,
+        ...(maxGeneratedTokens > 0n ? { generatedTokens: Number(maxGeneratedTokens) } : {}),
+      };
+      return;
+    }
 
     const receipt = await this.waitForReceipt(reader, p);
     // The receipt names the attempt that counts; read the chain's task_hash and ticket now, not
@@ -5363,10 +5468,14 @@ export class TrueOpenClient {
     if (p.toolCallParser !== undefined) {
       return { toolCallParser: p.toolCallParser, ...(p.reasoningParser !== undefined ? { reasoningParser: p.reasoningParser } : {}) };
     }
+    const fromBefore =
+      p.beforeRecord?.modelId !== undefined && p.beforeRecord?.profileVersion !== undefined
+        ? { modelId: p.beforeRecord.modelId, profileVersion: p.beforeRecord.profileVersion }
+        : undefined;
     const fromOrder = p.beforeRecord !== undefined && 'retryParams' in p.beforeRecord
       ? (p.beforeRecord as unknown as OpenTaskResult).retryParams.order
       : undefined;
-    const model = p.model ?? (fromOrder !== undefined ? { modelId: fromOrder.modelId, profileVersion: fromOrder.profileVersion } : undefined);
+    const model = p.model ?? fromBefore ?? (fromOrder !== undefined ? { modelId: fromOrder.modelId, profileVersion: fromOrder.profileVersion } : undefined);
     if (model !== undefined) return this.profileParsersOf(model.modelId, BigInt(model.profileVersion));
     const task = await this.waitForChainTask(reader, p);
     return this.profileParsersOf(task.modelId, task.profileVersion);

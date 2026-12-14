@@ -3060,6 +3060,12 @@ export class TrueOpenClient {
     // passed: read the session and diagnose. Undefined when a re-read finds a task with no
     // valid hash yet (keep polling).
     const rejected = async (): Promise<AdmissionOutcome | undefined> => {
+      // The reports this decision rests on. A replayed journal can arrive in more than one burst:
+      // an ORDER_RECEIVED of a later version landing while the reads below run means the reports
+      // were the previous attempt's, so nothing is decided on them (keep polling).
+      const genAtDecision = reportGen;
+      const events = [...reports.values()];
+      const reportsChanged = (): boolean => !deadlineAtRead && reportGen !== genAtDecision;
       const session = await race(this.cfg.chain.querySession(sessionId));
       const sequenceFree = session.nextExpectedSequence === res.orderSequence;
       if (!sequenceFree) {
@@ -3068,7 +3074,8 @@ export class TrueOpenClient {
         if (again !== undefined) return await decided(again);
       }
       const reason = await race(this.rejectionReason(res, session));
-      const diagnosis: RejectionDiagnosis = { sequenceFree, reason, events: [...reports.values()], session };
+      if (reportsChanged()) return undefined;
+      const diagnosis: RejectionDiagnosis = { sequenceFree, reason, events, session };
       let retry: OpenTaskParams = res.retryParams;
       if (!sequenceFree) {
         const { orderSequence: _, ...rest } = retry;

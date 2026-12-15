@@ -4,6 +4,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import { createSecureServer as createHttp2SecureServer } from 'node:http2';
 import type { ServerHttp2Session } from 'node:http2';
 import type { AddressInfo } from 'node:net';
+import type { TLSSocket } from 'node:tls';
 import { create } from '@bufbuild/protobuf';
 import { createRouterTransport } from '@connectrpc/connect';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
@@ -209,6 +210,20 @@ function prerecordFixture() {
   return { header, chunks, fin, reads, client };
 }
 
+
+// Node 18's server.close() keeps waiting on idle HTTP/1.1 keep-alive sockets (Node 19 started
+// closing them), and an Http2SecureServer with allowHTTP1 has no closeAllConnections(). Destroy
+// every TLS socket a server accepted so its close() completes on every Node the SDK supports.
+function trackTlsSockets(server: { on(event: 'secureConnection', listener: (socket: TLSSocket) => void): unknown }): () => void {
+  const sockets = new Set<TLSSocket>();
+  server.on('secureConnection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+  return () => {
+    for (const socket of sockets) socket.destroy();
+  };
+}
 describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assistantTurn, concurrent openOrder, and adaptive H2/H1 Nexus transport', () => {
   it('1) streamOutput({ beforeRecord: { allowUnrecordedFin: true } }) & assistantTurn({ deferReceiptConfirmation: true }) complete immediately with Worker-signed Fin and cumulativeGeneratedTokens (0 chain queries)', async () => {
     const { header, chunks, fin, reads, client } = prerecordFixture();
@@ -474,6 +489,7 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
     h2Server.on('secureConnection', () => {
       h2TlsConnections++;
     });
+    const destroyH2Sockets = trackTlsSockets(h2Server);
     await new Promise<void>((r) => h2Server.listen(0, '127.0.0.1', r));
     const h2Port = (h2Server.address() as AddressInfo).port;
     const h2Uri = `https://127.0.0.1:${h2Port}`;
@@ -538,6 +554,7 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
     } finally {
       for (const s of h2Sessions) s.destroy();
       h1Server.closeAllConnections?.();
+      destroyH2Sockets();
       await new Promise<void>((r) => h2Server.close(() => r()));
       await new Promise<void>((r) => h1Server.close(() => r()));
     }
@@ -621,6 +638,7 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
     server.on('secureConnection', () => {
       tlsConnections++;
     });
+    const destroySockets = trackTlsSockets(server);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const uri = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const policy = { shareConnections: true, preferHttp2: true, http2ReprobeMs: 300 } as const;
@@ -646,6 +664,7 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
     } finally {
       for (const s of sessions) s.destroy();
       (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+      destroySockets();
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
@@ -687,6 +706,7 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
     server.on('secureConnection', () => {
       tlsConnections++;
     });
+    const destroySockets = trackTlsSockets(server);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const uri = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
     try {
@@ -705,6 +725,7 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
     } finally {
       for (const s of sessions) s.destroy();
       (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+      destroySockets();
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
@@ -746,6 +767,7 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
     server.on('secureConnection', () => {
       tlsConnections++;
     });
+    const destroySockets = trackTlsSockets(server);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const uri = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const policy = { shareConnections: true, preferHttp2: true, http2ReprobeMs: 60_000 } as const;
@@ -778,6 +800,7 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
       openGate();
       for (const s of sessions) s.destroy();
       (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+      destroySockets();
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
@@ -814,6 +837,7 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
       sessions.add(s);
       s.on('close', () => sessions.delete(s));
     });
+    const destroySockets = trackTlsSockets(server);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const uri = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const policy = { shareConnections: true, preferHttp2: true, http2ReprobeMs: 60_000 } as const;
@@ -837,6 +861,7 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
       openGate();
       for (const s of sessions) s.destroy();
       (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+      destroySockets();
       await new Promise<void>((r) => server.close(() => r()));
     }
   });

@@ -1,14 +1,27 @@
 export {
+  DEFAULT_IVC4_B_LAT,
+  DEFAULT_IVC4_W_WARMUP,
+  IMGVID_TREE_TAG,
   IMGVID_LEAF,
+  IVC4_LEAF,
+  ASR1_LEAF,
   imgvidLeafHash,
+  ivc4LeafHash,
+  ivc4FileLeafHash,
+  asr1LeafHash,
+  asr1FileLeafHash,
   imgvidNodeHash,
   imgvidRoot,
   imgvidAuditPath,
   imgvidRootFromPath,
   imgvidLeafCount,
   imgvidLeafPosition,
+  ivc4ChunkCount,
+  ivc4LeafCount,
+  ivc4LeafPosition,
+  asr1LeafCount,
 } from './merkle';
-export type { ImgvidLeafType } from './merkle';
+export type { ImgvidTreeTag, ImgvidLeafType, Ivc4LeafType, Asr1LeafType } from './merkle';
 export {
   imgvidRegistryFromJson,
   findImgvidSpec,
@@ -19,7 +32,13 @@ export {
   isWellFormedUtf16,
 } from './request';
 export type { ImgvidRegistry, ImgvidModel, ImgvidRegistryModel, ImgvidSpec, ImgvidRequest } from './request';
-export { imgvidFileProofFromJson, checkImgvidDeliveredFile, verifyImgvidDeliveredFile } from './delivered-file';
+export {
+  imgvidFileProofFromJson,
+  checkImgvidDeliveredFile,
+  verifyImgvidDeliveredFile,
+  checkAsrDeliveredFile,
+  verifyAsrDeliveredFile,
+} from './delivered-file';
 export type { ImgvidFileProof, ImgvidFileReceipt } from './delivered-file';
 export { imgvidSampleSteps } from './sample';
 export {

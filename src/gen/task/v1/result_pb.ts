@@ -15,7 +15,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file task/v1/result.proto.
  */
 export const file_task_v1_result: GenFile = /*@__PURE__*/
-  fileDesc("ChR0YXNrL3YxL3Jlc3VsdC5wcm90bxIHdGFzay52MSKXAwoPTWV0cmljU3VtbWFyeVYxEhQKDGZpbml0ZV9jb3VudBgBIAEoDRIeChZtaXNzaW5nX2NvbXBhcmVkX2NvdW50GAIgASgNEiQKHG1lYW5fYWJzX2xvZ3Byb2JfZGlmZl9mcF8xZTYYAyABKA0SIwobYWJzX2xvZ3Byb2JfZGlmZl9wOTVfZnBfMWU2GAQgASgNEiMKG2Fic19sb2dwcm9iX2RpZmZfcDk5X2ZwXzFlNhgFIAEoDRImCh5yYW5rX2RlbHRhX25vbnplcm9fcmF0ZV9mcF8xZTYYBiABKA0SJQoYdG9wa19qYWNjYXJkX21lYW5fZnBfMWU2GAcgASgNSACIAQESIAoTdW5pb25fanNfcDk5X2ZwXzFlNhgIIAEoDUgBiAEBEhsKE2NvbXBhcmVkX3RvcGtfY291bnQYCSABKA0SGwoTY29tcGFyZWRfcmFua19jb3VudBgKIAEoDUIbChlfdG9wa19qYWNjYXJkX21lYW5fZnBfMWU2QhYKFF91bmlvbl9qc19wOTlfZnBfMWU2IrsFCg9SZXN1bHRSZWNlaXB0VjMSFgoOc2NoZW1hX3ZlcnNpb24YASABKA0SEAoIY2hhaW5faWQYAiABKAkSFQoHdGFza19pZBgDIAEoDEIEyPMYAhIUCgx2ZXJpZnlfcm91bmQYBCABKA0SOwoZdmVyaWZpZXJfb3BlcmF0b3JfYWRkcmVzcxgFIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEiMKG3NlcnZpY2VfYXV0aG9yaXphdGlvbl9ub25jZRgGIAEoBBImChhnZW5lcmF0aW9uX3BhcmFtc19kaWdlc3QYByABKAxCBMjzGAISGQoLbWV0cmljX3Jvb3QYCCABKAxCBMjzGAISNgoObWV0cmljX3N1bW1hcnkYCSABKAsyGC50YXNrLnYxLk1ldHJpY1N1bW1hcnlWMUIEyN4fABIiChRhZ2dyZWdhdGVfcHJvb2ZfaGFzaBgKIAEoDEIEyPMYAhIrCh12ZXJpZmllcl9ldmlkZW5jZV9idW5kbGVfaGFzaBgLIAEoDEIEyPMYAhItCiV2ZXJpZmllcl9ldmlkZW5jZV9tYW5pZmVzdF9zaXplX2J5dGVzGAwgASgEEhIKBHNhbHQYDSABKAxCBMjzGAISFQoNZXhwaXJ5X2hlaWdodBgOIAEoBBIfChFzZXJ2aWNlX3NpZ25hdHVyZRgPIAEoDEIEyPMYARIhChN2ZXJpZmllcl92YWx1ZV9yb290GBAgASgMQgTI8xgCEhkKEW1ldHJpY19sZWFmX2NvdW50GBEgASgNEi4KIHZlcmlmaWVyX2V2aWRlbmNlX2tleV9jb21taXRtZW50GBIgASgMQgTI8xgCEjQKDXByb29mX3ZlcmRpY3QYFCABKAsyHS50YXNrLnYxLlByb29mVmVyZGljdFJlc3VsdFYxSgQIExAUIukBChRQcm9vZlZlcmRpY3RSZXN1bHRWMRIaCgxvcGVuaW5nX2hhc2gYASABKAxCBMjzGAISGAoKcHJvb2ZfaGFzaBgCIAEoDEIEyPMYAhIpCgd2ZXJkaWN0GAMgASgOMhgudGFzay52MS5BbmNob3JWZXJkaWN0VjESOAoIdmVyZGljdHMYBCADKAsyIC50YXNrLnYxLkFuY2hvclBvc2l0aW9uVmVyZGljdFYxQgTI3h8AEjYKDmFic3RhaW5fcmVhc29uGAUgASgOMh4udGFzay52MS5BbmNob3JBYnN0YWluUmVhc29uVjEi8AUKElJlc3VsdFJlY2VpcHRTdGF0ZRIYCgpjb21taXRfa2V5GAEgASgMQgTI8xgCEhUKB3Rhc2tfaWQYAiABKAxCBMjzGAISFAoMdmVyaWZ5X3JvdW5kGAMgASgNEjsKGXZlcmlmaWVyX29wZXJhdG9yX2FkZHJlc3MYBCABKAlCGNK0LRRjb3Ntb3MuQWRkcmVzc1N0cmluZxIfChdzZWxlY3RlZF92ZXJpZmllcl9pbmRleBgFIAEoDRIZCgttZXRyaWNfcm9vdBgGIAEoDEIEyPMYAhI2Cg5tZXRyaWNfc3VtbWFyeRgHIAEoCzIYLnRhc2sudjEuTWV0cmljU3VtbWFyeVYxQgTI3h8AEiEKE21ldHJpY19zdW1tYXJ5X2hhc2gYCCABKAxCBMjzGAISIgoUYWdncmVnYXRlX3Byb29mX2hhc2gYCSABKAxCBMjzGAISKwoddmVyaWZpZXJfZXZpZGVuY2VfYnVuZGxlX2hhc2gYCiABKAxCBMjzGAISLQoldmVyaWZpZXJfZXZpZGVuY2VfbWFuaWZlc3Rfc2l6ZV9ieXRlcxgLIAEoBBISCgRzYWx0GAwgASgMQgTI8xgCEiEKE3Jlc3VsdF9wYXlsb2FkX2hhc2gYDSABKAxCBMjzGAISKwodcmVzdWx0X3JlY2VpcHRfc2lnbmluZ19kaWdlc3QYDiABKAxCBMjzGAISHgoQc2lnbmF0dXJlX2RpZ2VzdBgPIAEoDEIEyPMYAhIXCg9hY2NlcHRlZF9oZWlnaHQYECABKAQSGQoRbWV0cmljX2xlYWZfY291bnQYESABKA0SLgogdmVyaWZpZXJfZXZpZGVuY2Vfa2V5X2NvbW1pdG1lbnQYEiABKAxCBMjzGAISIQoTdmVyaWZpZXJfdmFsdWVfcm9vdBgTIAEoDEIEyPMYAhI0Cg1wcm9vZl92ZXJkaWN0GBQgASgLMh0udGFzay52MS5Qcm9vZlZlcmRpY3RSZXN1bHRWMSq0AQoVTWV0cmljU2FtcGxlVmVyZGljdFYxEigKJE1FVFJJQ19TQU1QTEVfVkVSRElDVF9WMV9VTlNQRUNJRklFRBAAEiEKHU1FVFJJQ19TQU1QTEVfVkVSRElDVF9WMV9QQVNTEAESIwofTUVUUklDX1NBTVBMRV9WRVJESUNUX1YxX1JFSkVDVBACEikKJU1FVFJJQ19TQU1QTEVfVkVSRElDVF9WMV9JTkNPTkNMVVNJVkUQA0InWiVnaXRodWIuY29tL1RydWVPcGVuL25vZGUveC90YXNrL3R5cGVzYgZwcm90bzM", [file_cosmos_proto_cosmos, file_gogoproto_gogo, file_shared_v1_rest_encoding, file_task_v1_anchor]);
+  fileDesc("ChR0YXNrL3YxL3Jlc3VsdC5wcm90bxIHdGFzay52MSKXAwoPTWV0cmljU3VtbWFyeVYxEhQKDGZpbml0ZV9jb3VudBgBIAEoDRIeChZtaXNzaW5nX2NvbXBhcmVkX2NvdW50GAIgASgNEiQKHG1lYW5fYWJzX2xvZ3Byb2JfZGlmZl9mcF8xZTYYAyABKA0SIwobYWJzX2xvZ3Byb2JfZGlmZl9wOTVfZnBfMWU2GAQgASgNEiMKG2Fic19sb2dwcm9iX2RpZmZfcDk5X2ZwXzFlNhgFIAEoDRImCh5yYW5rX2RlbHRhX25vbnplcm9fcmF0ZV9mcF8xZTYYBiABKA0SJQoYdG9wa19qYWNjYXJkX21lYW5fZnBfMWU2GAcgASgNSACIAQESIAoTdW5pb25fanNfcDk5X2ZwXzFlNhgIIAEoDUgBiAEBEhsKE2NvbXBhcmVkX3RvcGtfY291bnQYCSABKA0SGwoTY29tcGFyZWRfcmFua19jb3VudBgKIAEoDUIbChlfdG9wa19qYWNjYXJkX21lYW5fZnBfMWU2QhYKFF91bmlvbl9qc19wOTlfZnBfMWU2IpoGCg9SZXN1bHRSZWNlaXB0VjMSFgoOc2NoZW1hX3ZlcnNpb24YASABKA0SEAoIY2hhaW5faWQYAiABKAkSFQoHdGFza19pZBgDIAEoDEIEyPMYAhIUCgx2ZXJpZnlfcm91bmQYBCABKA0SOwoZdmVyaWZpZXJfb3BlcmF0b3JfYWRkcmVzcxgFIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEiMKG3NlcnZpY2VfYXV0aG9yaXphdGlvbl9ub25jZRgGIAEoBBImChhnZW5lcmF0aW9uX3BhcmFtc19kaWdlc3QYByABKAxCBMjzGAISGQoLbWV0cmljX3Jvb3QYCCABKAxCBMjzGAISNgoObWV0cmljX3N1bW1hcnkYCSABKAsyGC50YXNrLnYxLk1ldHJpY1N1bW1hcnlWMUIEyN4fABIiChRhZ2dyZWdhdGVfcHJvb2ZfaGFzaBgKIAEoDEIEyPMYAhIrCh12ZXJpZmllcl9ldmlkZW5jZV9idW5kbGVfaGFzaBgLIAEoDEIEyPMYAhItCiV2ZXJpZmllcl9ldmlkZW5jZV9tYW5pZmVzdF9zaXplX2J5dGVzGAwgASgEEhIKBHNhbHQYDSABKAxCBMjzGAISFQoNZXhwaXJ5X2hlaWdodBgOIAEoBBIfChFzZXJ2aWNlX3NpZ25hdHVyZRgPIAEoDEIEyPMYARIhChN2ZXJpZmllcl92YWx1ZV9yb290GBAgASgMQgTI8xgCEhkKEW1ldHJpY19sZWFmX2NvdW50GBEgASgNEi4KIHZlcmlmaWVyX2V2aWRlbmNlX2tleV9jb21taXRtZW50GBIgASgMQgTI8xgCEjQKDXByb29mX3ZlcmRpY3QYFCABKAsyHS50YXNrLnYxLlByb29mVmVyZGljdFJlc3VsdFYxEj0KFWJpbGxpbmdfY2hlY2tfdmVyZGljdBgVIAEoDjIeLnRhc2sudjEuQmlsbGluZ0NoZWNrVmVyZGljdFYxEh4KFnZlcmlmaWVkX2JpbGxpbmdfdW5pdHMYFiABKARKBAgTEBQiqwIKFFByb29mVmVyZGljdFJlc3VsdFYxEhoKDG9wZW5pbmdfaGFzaBgBIAEoDEIEyPMYAhIYCgpwcm9vZl9oYXNoGAIgASgMQgTI8xgCEikKB3ZlcmRpY3QYAyABKA4yGC50YXNrLnYxLkFuY2hvclZlcmRpY3RWMRI4Cgh2ZXJkaWN0cxgEIAMoCzIgLnRhc2sudjEuQW5jaG9yUG9zaXRpb25WZXJkaWN0VjFCBMjeHwASNgoOYWJzdGFpbl9yZWFzb24YBSABKA4yHi50YXNrLnYxLkFuY2hvckFic3RhaW5SZWFzb25WMRIeChZwcmltYXJ5X21ldHJpY3NfZnBfMWU2GAYgAygNEiAKGGlzb2xhdGVkX3Bvc2l0aW9uX2JyZWFjaBgHIAEoCCLwBQoSUmVzdWx0UmVjZWlwdFN0YXRlEhgKCmNvbW1pdF9rZXkYASABKAxCBMjzGAISFQoHdGFza19pZBgCIAEoDEIEyPMYAhIUCgx2ZXJpZnlfcm91bmQYAyABKA0SOwoZdmVyaWZpZXJfb3BlcmF0b3JfYWRkcmVzcxgEIAEoCUIY0rQtFGNvc21vcy5BZGRyZXNzU3RyaW5nEh8KF3NlbGVjdGVkX3ZlcmlmaWVyX2luZGV4GAUgASgNEhkKC21ldHJpY19yb290GAYgASgMQgTI8xgCEjYKDm1ldHJpY19zdW1tYXJ5GAcgASgLMhgudGFzay52MS5NZXRyaWNTdW1tYXJ5VjFCBMjeHwASIQoTbWV0cmljX3N1bW1hcnlfaGFzaBgIIAEoDEIEyPMYAhIiChRhZ2dyZWdhdGVfcHJvb2ZfaGFzaBgJIAEoDEIEyPMYAhIrCh12ZXJpZmllcl9ldmlkZW5jZV9idW5kbGVfaGFzaBgKIAEoDEIEyPMYAhItCiV2ZXJpZmllcl9ldmlkZW5jZV9tYW5pZmVzdF9zaXplX2J5dGVzGAsgASgEEhIKBHNhbHQYDCABKAxCBMjzGAISIQoTcmVzdWx0X3BheWxvYWRfaGFzaBgNIAEoDEIEyPMYAhIrCh1yZXN1bHRfcmVjZWlwdF9zaWduaW5nX2RpZ2VzdBgOIAEoDEIEyPMYAhIeChBzaWduYXR1cmVfZGlnZXN0GA8gASgMQgTI8xgCEhcKD2FjY2VwdGVkX2hlaWdodBgQIAEoBBIZChFtZXRyaWNfbGVhZl9jb3VudBgRIAEoDRIuCiB2ZXJpZmllcl9ldmlkZW5jZV9rZXlfY29tbWl0bWVudBgSIAEoDEIEyPMYAhIhChN2ZXJpZmllcl92YWx1ZV9yb290GBMgASgMQgTI8xgCEjQKDXByb29mX3ZlcmRpY3QYFCABKAsyHS50YXNrLnYxLlByb29mVmVyZGljdFJlc3VsdFYxKrQBChVNZXRyaWNTYW1wbGVWZXJkaWN0VjESKAokTUVUUklDX1NBTVBMRV9WRVJESUNUX1YxX1VOU1BFQ0lGSUVEEAASIQodTUVUUklDX1NBTVBMRV9WRVJESUNUX1YxX1BBU1MQARIjCh9NRVRSSUNfU0FNUExFX1ZFUkRJQ1RfVjFfUkVKRUNUEAISKQolTUVUUklDX1NBTVBMRV9WRVJESUNUX1YxX0lOQ09OQ0xVU0lWRRADKsEBChVCaWxsaW5nQ2hlY2tWZXJkaWN0VjESKAokQklMTElOR19DSEVDS19WRVJESUNUX1YxX1VOU1BFQ0lGSUVEEAASIwofQklMTElOR19DSEVDS19WRVJESUNUX1YxX1BBU1NFRBABEiUKIUJJTExJTkdfQ0hFQ0tfVkVSRElDVF9WMV9NSVNNQVRDSBACEjIKLkJJTExJTkdfQ0hFQ0tfVkVSRElDVF9WMV9ESUdFU1RfQ0xVRV9SRUZFUl9BUkIQA0InWiVnaXRodWIuY29tL1RydWVPcGVuL25vZGUveC90YXNrL3R5cGVzYgZwcm90bzM", [file_cosmos_proto_cosmos, file_gogoproto_gogo, file_shared_v1_rest_encoding, file_task_v1_anchor]);
 
 /**
  * MetricSummaryV1 is the typed canonical verification summary. Field numbers and
@@ -220,6 +220,25 @@ export type ResultReceiptV3 = Message<"task.v1.ResultReceiptV3"> & {
    * @generated from field: task.v1.ProofVerdictResultV1 proof_verdict = 20;
    */
   proofVerdict?: ProofVerdictResultV1 | undefined;
+
+  /**
+   * V1 protocol, C3. Set only on a V1 panel reveal, whose schema_version is 4;
+   * absent (zero) on every schema_version 3 receipt. Both are framed at the
+   * end of the TRUEOPEN_RESULT_V3 signing digest of a schema_version 4
+   * receipt and are bound into the commitment through verifier_value_root
+   * (TRUEOPEN_V1_PANEL_RESULT_V1).
+   *
+   * @generated from field: task.v1.BillingCheckVerdictV1 billing_check_verdict = 21;
+   */
+  billingCheckVerdict: BillingCheckVerdictV1;
+
+  /**
+   * Billed units the Verifier measured in the material (output tokens, audio
+   * duration units or image/video specification units).
+   *
+   * @generated from field: uint64 verified_billing_units = 22;
+   */
+  verifiedBillingUnits: bigint;
 };
 
 /**
@@ -299,6 +318,25 @@ export type ProofVerdictResultV1 = Message<"task.v1.ProofVerdictResultV1"> & {
    * @generated from field: task.v1.AnchorAbstainReasonV1 abstain_reason = 5;
    */
   abstainReason: AnchorAbstainReasonV1;
+
+  /**
+   * V1 protocol, C3. Used only on a V1 panel reveal of a step-sampled
+   * (image, video, continuous audio) profile, where fields 1-5 stay empty:
+   * the measured primary metrics, at most four, in the slot order of the
+   * model's step_slot_thresholds, fixed point 1e-6.
+   *
+   * @generated from field: repeated uint32 primary_metrics_fp_1e6 = 6;
+   */
+  primaryMetricsFp1e6: number[];
+
+  /**
+   * Every primary slot passes but an isolated position (single pixel L-inf,
+   * phoneme, frame or edge box) is out of bounds: the sample is capped at
+   * GRAY.
+   *
+   * @generated from field: bool isolated_position_breach = 7;
+   */
+  isolatedPositionBreach: boolean;
 };
 
 /**
@@ -482,4 +520,59 @@ export enum MetricSampleVerdictV1 {
  */
 export const MetricSampleVerdictV1Schema: GenEnum<MetricSampleVerdictV1> = /*@__PURE__*/
   enumDesc(file_task_v1_result, 0);
+
+/**
+ * BillingCheckVerdictV1 is the Verifier's billing quantity check outcome under
+ * the V1 protocol (C3, C6). Value 3 (DIGEST_CLUE_REFER_ARB) is registered to C6
+ * per ruling N-11: when the audit material bundle is internally consistent but
+ * its recomputed canonical content digest (TRUEOPEN_BILLING_ATTEST_V2, with
+ * billing_rule_version > 0; 0 is disallowed) differs from
+ * TaskAuditMetaState.attested_billing_digest, the mismatch is never a direct
+ * single-sample hard reject; it escalates the panel to reference arbitration.
+ * For audio tasks (TTS and ASR, unit_kind == 2), both receipt
+ * generated_token_count and attested_billing_units are measured in milliseconds
+ * (ms).
+ *
+ * @generated from enum task.v1.BillingCheckVerdictV1
+ */
+export enum BillingCheckVerdictV1 {
+  /**
+   * Never written on a valid V1 audit reveal.
+   *
+   * @generated from enum value: BILLING_CHECK_VERDICT_V1_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * Billed work quantity in the audit material bundle matches the receipt (and
+   * no canonical content digest clue mismatch was observed).
+   *
+   * @generated from enum value: BILLING_CHECK_VERDICT_V1_PASSED = 1;
+   */
+  PASSED = 1,
+
+  /**
+   * The audit material bundle itself directly proves inflated or invalid billed
+   * quantity (single-sample HARD_REJECT).
+   *
+   * @generated from enum value: BILLING_CHECK_VERDICT_V1_MISMATCH = 2;
+   */
+  MISMATCH = 2,
+
+  /**
+   * The audit material bundle is internally self-consistent, but its recomputed
+   * canonical content digest disagrees with attested_billing_digest: forces
+   * escalation to the reference verifier group without penalizing an honest
+   * Worker or marking the Verifier as a wrong voter (N-11).
+   *
+   * @generated from enum value: BILLING_CHECK_VERDICT_V1_DIGEST_CLUE_REFER_ARB = 3;
+   */
+  DIGEST_CLUE_REFER_ARB = 3,
+}
+
+/**
+ * Describes the enum task.v1.BillingCheckVerdictV1.
+ */
+export const BillingCheckVerdictV1Schema: GenEnum<BillingCheckVerdictV1> = /*@__PURE__*/
+  enumDesc(file_task_v1_result, 1);
 

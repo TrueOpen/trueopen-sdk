@@ -1,8 +1,19 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   IMGVID_LEAF,
+  IVC4_LEAF,
+  ASR1_LEAF,
   imgvidLeafHash,
+  ivc4LeafHash,
+  ivc4FileLeafHash,
+  ivc4ChunkCount,
+  ivc4LeafCount,
+  ivc4LeafPosition,
+  asr1LeafHash,
+  asr1FileLeafHash,
+  asr1LeafCount,
   imgvidRoot,
   imgvidAuditPath,
   imgvidRootFromPath,
@@ -14,6 +25,8 @@ import {
   imgvidFileProofFromJson,
   checkImgvidDeliveredFile,
   verifyImgvidDeliveredFile,
+  checkAsrDeliveredFile,
+  verifyAsrDeliveredFile,
   imgvidSampleSteps,
   imgvidWorkUnits,
   imgvidModelId,
@@ -341,5 +354,325 @@ describe('wire diffusion vectors', () => {
       const root = imgvidRootFromPath(leaf, c.file_leaf_index, c.leaf_count, (c.output_file_path_hex as string[]).map(fromHex));
       expect(root && toHex(root), c.name).toBe(c.anchor_root_hex);
     }
+  });
+});
+
+describe('[AS-11] IVC4 and ASR1 delivered-file Merkle commitments', () => {
+  it('verifies IVC4 chunked 3D-VAE video trees (IVC4 prefix, steps*cps + 1 + chunks + 1 leaves) and rejects IVC1 or tampered files', () => {
+    expect(ivc4ChunkCount(121, 2)).toBe(15); // T_lat = 31, firstLat = 3, rem = 28 -> 1 + 14 = 15 chunks
+    expect(ivc4LeafCount(4, 1, 121, 2)).toBe(21); // 4 DEN + 1 ZLAT + 15 CHUNK_FRAMES + 1 FILE = 21
+    expect(ivc4LeafPosition(IVC4_LEAF.FILE, 0, 4, 1, 121, 2)).toBe(20);
+    expect(() => ivc4ChunkCount(120, 2)).toThrow(RangeError);
+
+    const requestId = 'ab'.repeat(32);
+    const mp4Bytes = new TextEncoder().encode('fake-ivc4-mp4-stream-payload');
+    const mp4Sha = sha256(mp4Bytes);
+
+    const leaves: Uint8Array[] = [];
+    for (let i = 0; i < 4; i++) {
+      leaves.push(ivc4LeafHash(IVC4_LEAF.DEN, requestId, i, sha256(new Uint8Array([0x10, i]))));
+    }
+    leaves.push(ivc4LeafHash(IVC4_LEAF.ZLAT, requestId, 0, sha256(new Uint8Array([0x20]))));
+    for (let c = 0; c < 15; c++) {
+      leaves.push(ivc4LeafHash(IVC4_LEAF.CHUNK_FRAMES, requestId, c, sha256(new Uint8Array([0x30, c]))));
+    }
+    const fileLeaf = ivc4FileLeafHash(requestId, mp4Sha);
+    leaves.push(fileLeaf);
+    expect(leaves).toHaveLength(21);
+
+    const root = imgvidRoot(leaves);
+    const path = imgvidAuditPath(leaves, 20).map(toHex);
+
+    const ivc4Reg = imgvidRegistryFromJson({
+      format: 'ivc-registry-1',
+      env_class_id: '11'.repeat(32),
+      model_ids: { 'wan2.2-ivc4': '22'.repeat(32) },
+      models: {
+        'wan2.2-ivc4': {
+          kind: 'video',
+          profile: 'ivc4',
+          cfg_rule: 'none',
+          b_lat: 2,
+          calls_per_step: 1,
+          specs: [{ width: 832, height: 480, frames: 121, steps: 4, batch_cap: 1, work_units: 850 }],
+        },
+      },
+    });
+    expect(ivc4Reg.models['wan2.2-ivc4']?.bLat).toBe(2);
+
+    const proof = { requestId, nLeaves: 21, index: 20, path };
+
+    // Verifies both with explicit frames and with frames resolved from the registered spec:
+    const receipt = verifyImgvidDeliveredFile({
+      registry: ivc4Reg,
+      request: { requestId, model: 'wan2.2-ivc4', steps: 4, frames: 121 },
+      root,
+      file: mp4Bytes,
+      proof,
+    });
+    expect(receipt).toEqual({
+      requestId,
+      root: toHex(root),
+      fileSha256: toHex(mp4Sha),
+      size: mp4Bytes.length,
+    });
+    expect(
+      checkImgvidDeliveredFile({
+        registry: ivc4Reg,
+        request: { requestId, model: 'wan2.2-ivc4', steps: 4 },
+        root: '0x' + toHex(root),
+        file: mp4Bytes,
+        proof,
+      }).ok,
+    ).toBe(true);
+
+    // Rejects tampered MP4 or a tree built with IVC1 FILE leaf prefix:
+    expect(() =>
+      verifyImgvidDeliveredFile({
+        registry: ivc4Reg,
+        request: { requestId, model: 'wan2.2-ivc4', steps: 4, frames: 121 },
+        root,
+        file: new Uint8Array([0xff]),
+        proof,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'DATA_IMGVID_FILE_MISMATCH' }));
+
+    const wrongTagLeaves = [...leaves.slice(0, 20), imgvidLeafHash(IMGVID_LEAF.FILE, requestId, 0, mp4Sha)];
+    const wrongTagRoot = imgvidRoot(wrongTagLeaves);
+    expect(
+      checkImgvidDeliveredFile({
+        registry: ivc4Reg,
+        request: { requestId, model: 'wan2.2-ivc4', steps: 4, frames: 121 },
+        root: wrongTagRoot,
+        file: mp4Bytes,
+        proof: { requestId, nLeaves: 21, index: 20, path: imgvidAuditPath(wrongTagLeaves, 20).map(toHex) },
+      }).ok,
+    ).toBe(false);
+  });
+
+  it('verifies SPEECH_TRANSCRIBE_V1 ASR1 delivered .transcript.json trees (ASR1 prefix, K + 2 leaves) and enforces segments count', () => {
+    expect(asr1LeafCount(3)).toBe(5);
+    expect(() => asr1LeafCount(0)).toThrow(RangeError);
+
+    const requestId = 'cd'.repeat(32);
+    const transcriptJson = JSON.stringify({
+      audio_sha256: 'ef'.repeat(32),
+      language: 'en',
+      model: 'whisper-large-v3-turbo',
+      segments: [
+        { id: 0, start_milli: 0, end_milli: 30000, text: 'chunk zero' },
+        { id: 1, start_milli: 30000, end_milli: 60000, text: 'chunk one' },
+        { id: 2, start_milli: 60000, end_milli: 75000, text: 'chunk two' },
+      ],
+      task: 'transcribe',
+      text: 'chunk zero chunk one chunk two',
+    });
+    const transcriptBytes = new TextEncoder().encode(transcriptJson);
+    const transcriptSha = sha256(transcriptBytes);
+
+    const leaves: Uint8Array[] = [
+      asr1LeafHash(ASR1_LEAF.HEAD, requestId, 0, sha256(new Uint8Array([0x01]))),
+      asr1LeafHash(ASR1_LEAF.CHUNK, requestId, 0, sha256(new Uint8Array([0x02, 0]))),
+      asr1LeafHash(ASR1_LEAF.CHUNK, requestId, 1, sha256(new Uint8Array([0x02, 1]))),
+      asr1LeafHash(ASR1_LEAF.CHUNK, requestId, 2, sha256(new Uint8Array([0x02, 2]))),
+      asr1FileLeafHash(requestId, transcriptSha),
+    ];
+    const root = imgvidRoot(leaves);
+    const path = imgvidAuditPath(leaves, 4).map(toHex);
+
+    const verified = verifyAsrDeliveredFile({
+      requestId,
+      root,
+      file: transcriptBytes,
+      proof: { requestId, nLeaves: 5, index: 4, path },
+      maxChunks: 4,
+    });
+    expect(verified.chunks).toBe(3);
+    expect(verified.receipt).toEqual({
+      requestId,
+      root: toHex(root),
+      fileSha256: toHex(transcriptSha),
+      size: transcriptBytes.length,
+    });
+
+    // Also accepts raw sibling path array directly:
+    expect(
+      checkAsrDeliveredFile({
+        requestId,
+        root: '0x' + toHex(root),
+        file: transcriptBytes,
+        path,
+      }),
+    ).toMatchObject({ ok: true, chunks: 3 });
+
+    // Rejects maxChunks violation, segment-count mismatch, or tampered transcript bytes:
+    expect(
+      checkAsrDeliveredFile({
+        requestId,
+        root,
+        file: transcriptBytes,
+        path,
+        maxChunks: 2,
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      checkAsrDeliveredFile({
+        requestId,
+        root,
+        file: transcriptBytes,
+        path,
+        chunks: 2,
+      }).ok,
+    ).toBe(false);
+
+    expect(() =>
+      verifyAsrDeliveredFile({
+        requestId,
+        root,
+        file: new TextEncoder().encode(transcriptJson + ' '),
+        path,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'DATA_ASR_FILE_MISMATCH' }));
+  });
+
+  it('[CX-F3] reproduces wire cross-language golden vectors (multimodal_adr0047_vectors_v1.json) for IVC4 and ASR1 Merkle roots & file proofs', () => {
+    const localFixturePath = resolve(__dirname, '../fixtures/multimodal_adr0047_vectors_v1.json');
+    expect(existsSync(localFixturePath)).toBe(true);
+    const localBytes = new Uint8Array(readFileSync(localFixturePath));
+
+    const siblingWireVectorPath = resolve(
+      __dirname,
+      '../../../wire/dispatch/testdata/multimodal_adr0047_vectors_v1.json',
+    );
+    if (existsSync(siblingWireVectorPath)) {
+      const wireBytes = new Uint8Array(readFileSync(siblingWireVectorPath));
+      expect(toHex(sha256(wireBytes))).toBe(toHex(sha256(localBytes)));
+    }
+
+    const vectors = JSON.parse(new TextDecoder().decode(localBytes)) as {
+      readonly ivc4_merkle: {
+        readonly request_id: string;
+        readonly steps: number;
+        readonly calls_per_step: number;
+        readonly frames: number;
+        readonly b_lat: number;
+        readonly num_chunks: number;
+        readonly leaf_count: number;
+        readonly file_leaf_index: number;
+        readonly file_utf8: string;
+        readonly file_sha256_hex: string;
+        readonly leaves_hex: readonly string[];
+        readonly file_leaf_hash_hex: string;
+        readonly output_file_path_hex: readonly string[];
+        readonly anchor_root_hex: string;
+      };
+      readonly asr1_merkle: {
+        readonly request_id: string;
+        readonly chunks: number;
+        readonly leaf_count: number;
+        readonly file_leaf_index: number;
+        readonly transcript_json_utf8: string;
+        readonly file_sha256_hex: string;
+        readonly leaves_hex: readonly string[];
+        readonly file_leaf_hash_hex: string;
+        readonly output_file_path_hex: readonly string[];
+        readonly anchor_root_hex: string;
+      };
+    };
+
+    // 1. IVC4 golden vector parity
+    const ivc4 = vectors.ivc4_merkle;
+    expect(ivc4ChunkCount(ivc4.frames, ivc4.b_lat)).toBe(ivc4.num_chunks);
+    expect(ivc4LeafCount(ivc4.steps, ivc4.calls_per_step, ivc4.frames, ivc4.b_lat)).toBe(ivc4.leaf_count);
+    expect(
+      ivc4LeafPosition(IVC4_LEAF.FILE, 0, ivc4.steps, ivc4.calls_per_step, ivc4.frames, ivc4.b_lat),
+    ).toBe(ivc4.file_leaf_index);
+
+    const ivc4FileBytes = new TextEncoder().encode(ivc4.file_utf8);
+    const ivc4FileSha = sha256(ivc4FileBytes);
+    expect(toHex(ivc4FileSha)).toBe(ivc4.file_sha256_hex);
+    const ivc4FileLeaf = ivc4FileLeafHash(ivc4.request_id, ivc4FileSha);
+    expect(toHex(ivc4FileLeaf)).toBe(ivc4.file_leaf_hash_hex);
+
+    const ivc4Leaves = ivc4.leaves_hex.map(fromHex);
+    expect(toHex(imgvidRoot(ivc4Leaves))).toBe(ivc4.anchor_root_hex);
+    expect(imgvidAuditPath(ivc4Leaves, ivc4.file_leaf_index).map(toHex)).toEqual(
+      ivc4.output_file_path_hex,
+    );
+
+    const ivc4GoldenReg = imgvidRegistryFromJson({
+      format: 'ivc-registry-1',
+      env_class_id: '11'.repeat(32),
+      model_ids: { 'wan-ivc4-golden': '22'.repeat(32) },
+      models: {
+        'wan-ivc4-golden': {
+          kind: 'video',
+          profile: 'ivc4',
+          cfg_rule: 'none',
+          b_lat: ivc4.b_lat,
+          calls_per_step: ivc4.calls_per_step,
+          specs: [
+            {
+              width: 832,
+              height: 480,
+              frames: ivc4.frames,
+              steps: ivc4.steps,
+              batch_cap: 1,
+              work_units: 100,
+            },
+          ],
+        },
+      },
+    });
+    const ivc4Receipt = verifyImgvidDeliveredFile({
+      registry: ivc4GoldenReg,
+      request: {
+        requestId: ivc4.request_id,
+        model: 'wan-ivc4-golden',
+        steps: ivc4.steps,
+        frames: ivc4.frames,
+      },
+      root: ivc4.anchor_root_hex,
+      file: ivc4FileBytes,
+      proof: {
+        requestId: ivc4.request_id,
+        nLeaves: ivc4.leaf_count,
+        index: ivc4.file_leaf_index,
+        path: [...ivc4.output_file_path_hex],
+      },
+    });
+    expect(ivc4Receipt.root).toBe(ivc4.anchor_root_hex);
+    expect(ivc4Receipt.fileSha256).toBe(ivc4.file_sha256_hex);
+
+    // 2. ASR1 golden vector parity
+    const asr1 = vectors.asr1_merkle;
+    expect(asr1LeafCount(asr1.chunks)).toBe(asr1.leaf_count);
+    const asr1FileBytes = new TextEncoder().encode(asr1.transcript_json_utf8);
+    const asr1FileSha = sha256(asr1FileBytes);
+    expect(toHex(asr1FileSha)).toBe(asr1.file_sha256_hex);
+    const asr1FileLeaf = asr1FileLeafHash(asr1.request_id, asr1FileSha);
+    expect(toHex(asr1FileLeaf)).toBe(asr1.file_leaf_hash_hex);
+
+    const asr1Leaves = asr1.leaves_hex.map(fromHex);
+    expect(toHex(imgvidRoot(asr1Leaves))).toBe(asr1.anchor_root_hex);
+    expect(imgvidAuditPath(asr1Leaves, asr1.file_leaf_index).map(toHex)).toEqual(
+      asr1.output_file_path_hex,
+    );
+
+    const asr1Verified = verifyAsrDeliveredFile({
+      requestId: asr1.request_id,
+      root: asr1.anchor_root_hex,
+      file: asr1FileBytes,
+      proof: {
+        requestId: asr1.request_id,
+        nLeaves: asr1.leaf_count,
+        index: asr1.file_leaf_index,
+        path: [...asr1.output_file_path_hex],
+      },
+    });
+    expect(asr1Verified.chunks).toBe(asr1.chunks);
+    expect(asr1Verified.receipt.root).toBe(asr1.anchor_root_hex);
+    expect(asr1Verified.receipt.fileSha256).toBe(asr1.file_sha256_hex);
   });
 });

@@ -271,6 +271,23 @@ describe('ADR-0047 v4.0 SubLeaseCert, MST2D & Multimodal CAS (Go wire/dispatch p
 
     assertVoucherMSTConservation(250_000n, 1_250_000n, root5.feeMicro);
     expect(() => assertVoucherMSTConservation(250_000n, 1_250_001n, root5.feeMicro)).toThrow(/does not match/);
+
+    // [W-2] Positive fee with zero audit work MUST be rejected across build/prove/select/verify
+    expect(() =>
+      buildMST2D([
+        { payloadHash: makePayload(1), feeMicro: 100n, auditWorkTokens: 256n },
+        { payloadHash: makePayload(2), feeMicro: 500_000n, auditWorkTokens: 0n },
+      ]),
+    ).toThrow(/zero audit work/);
+    expect(
+      verifyMST2DProof({
+        root: root5,
+        leaf: { payloadHash: makePayload(2), feeMicro: 500_000n, auditWorkTokens: 0n },
+        index: 0,
+        count: 5,
+        proof: [],
+      }).valid,
+    ).toBe(false);
   });
 
   it('[P0-SDK-01] & [P0-SDK-02] enforces exact 4-key qwen-clone and SPEECH_TRANSCRIBE_V1 order inputs without voice_prompt_cas / audio_cas / track / auto', () => {

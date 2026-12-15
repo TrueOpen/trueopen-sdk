@@ -509,6 +509,231 @@ export async function syncShieldMerkleTree(
   return { inserted, leafCount: tree.leafCount, root: tree.root };
 }
 
+export const SHIELD_REFUND_NOTE_INSERTED_EVENT_TYPE =
+  'shield.v1.EventShieldRefundNoteInserted' as const;
+
+export interface ShieldRefundNoteInsertedEventView {
+  readonly leafIndex: bigint;
+  readonly amount: bigint;
+  readonly sessionId?: string;
+  readonly payoutSeq?: bigint;
+  readonly noteCommitment?: string;
+}
+
+/**
+ * Block-level event reader returning all `shield.v1.EventShieldRefundNoteInserted` events emitted
+ * at `height` (typically via CometBFT `/block_results?height=<height>`).
+ *
+ * Privacy note (`R3-SDK-06`): because session refund insertions are sparse across blocks, querying
+ * `/block_results` selectively only for heights containing an owned refund memo can reveal those
+ * candidate refund heights (and any lone `session_id` in that block) to the RPC operator. CLI
+ * `shield sync` therefore keeps RPC refund-event discovery disabled by default unless
+ * `--discover-refund-events` is explicitly passed (or a trusted local RPC node is used).
+ */
+export type ShieldRefundEventSource = (
+  height: bigint,
+  signal?: AbortSignal,
+) => Promise<readonly ShieldRefundNoteInsertedEventView[]>;
+
+const KNOWN_REFUND_EVENT_ATTR_KEYS = new Set([
+  'session_id',
+  'payout_seq',
+  'amount',
+  'leaf_index',
+  'note_commitment',
+  'new_root',
+  'mode',
+  'msg_index',
+]);
+
+function decodeAbciAttrText(rawText: string, isKey: boolean): string {
+  if (isKey && KNOWN_REFUND_EVENT_ATTR_KEYS.has(rawText)) {
+    return rawText;
+  }
+  // Plain JSON / numeric / hex attribute values start with quotes, braces, digits, or 0x.
+  if (
+    !isKey &&
+    (rawText.startsWith('"') ||
+      rawText.startsWith('{') ||
+      rawText.startsWith('0x') ||
+      DECIMAL.test(rawText))
+  ) {
+    return rawText;
+  }
+  if (/^[A-Za-z0-9+/]+={0,2}$/.test(rawText) && rawText.length % 4 === 0) {
+    try {
+      const decoded = new TextDecoder('utf-8', { fatal: true }).decode(base64ToBytes(rawText));
+      if (!isKey || KNOWN_REFUND_EVENT_ATTR_KEYS.has(decoded)) {
+        return decoded;
+      }
+    } catch {
+      // Fall through to raw string.
+    }
+  }
+  return rawText;
+}
+
+function stripTypedEventJsonString(val: string): string {
+  const trimmed = val.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === 'string') return parsed;
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
+function parseTypedEventAmount(rawVal: string): bigint | undefined {
+  const trimmed = rawVal.trim();
+  if (DECIMAL.test(trimmed)) {
+    return BigInt(trimmed);
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (typeof parsed === 'string' && DECIMAL.test(parsed)) {
+      return BigInt(parsed);
+    }
+    if (typeof parsed === 'object' && parsed !== null) {
+      const rec = parsed as Record<string, unknown>;
+      const atomic = rec['atomic_units'] ?? rec['atomicUnits'];
+      if (typeof atomic === 'string' && DECIMAL.test(atomic)) {
+        return BigInt(atomic);
+      }
+    }
+  } catch {
+    // Ignore malformed attribute value.
+  }
+  return undefined;
+}
+
+function parseSingleRefundEvent(ev: Record<string, unknown>): ShieldRefundNoteInsertedEventView | null {
+  if (ev['type'] !== SHIELD_REFUND_NOTE_INSERTED_EVENT_TYPE) return null;
+  const attrs = ev['attributes'];
+  if (!Array.isArray(attrs)) return null;
+
+  let leafIndex: bigint | undefined;
+  let amount: bigint | undefined;
+  let sessionId: string | undefined;
+  let payoutSeq: bigint | undefined;
+  let noteCommitment: string | undefined;
+
+  for (const attr of attrs) {
+    if (typeof attr !== 'object' || attr === null) continue;
+    const rec = attr as Record<string, unknown>;
+    if (typeof rec['key'] !== 'string' || typeof rec['value'] !== 'string') continue;
+    const key = decodeAbciAttrText(rec['key'], true);
+    const val = decodeAbciAttrText(rec['value'], false);
+    if (key === 'leaf_index') {
+      const s = stripTypedEventJsonString(val);
+      if (DECIMAL.test(s)) leafIndex = BigInt(s);
+    } else if (key === 'payout_seq') {
+      const s = stripTypedEventJsonString(val);
+      if (DECIMAL.test(s)) payoutSeq = BigInt(s);
+    } else if (key === 'amount') {
+      amount = parseTypedEventAmount(val);
+    } else if (key === 'session_id') {
+      const s = stripTypedEventJsonString(val);
+      if (s !== '') {
+        try {
+          sessionId = restHash32(s);
+        } catch {
+          // Ignore non-Hash32 encoding.
+        }
+      }
+    } else if (key === 'note_commitment') {
+      const s = stripTypedEventJsonString(val);
+      if (s !== '') {
+        try {
+          noteCommitment = restHash32(s);
+        } catch {
+          // Ignore non-Hash32 encoding.
+        }
+      }
+    }
+  }
+
+  if (leafIndex === undefined || amount === undefined || amount <= 0n) {
+    return null;
+  }
+  return {
+    leafIndex,
+    amount,
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(payoutSeq !== undefined ? { payoutSeq } : {}),
+    ...(noteCommitment !== undefined ? { noteCommitment } : {}),
+  };
+}
+
+/**
+ * Extracts `shield.v1.EventShieldRefundNoteInserted` records from a CometBFT `/block_results`
+ * JSON-RPC response (or Cosmos REST block tx response).
+ */
+export function parseShieldRefundEventsFromBlockResults(
+  body: unknown,
+): ShieldRefundNoteInsertedEventView[] {
+  if (typeof body !== 'object' || body === null) return [];
+  const rootObj = body as Record<string, unknown>;
+  const resObj =
+    typeof rootObj['result'] === 'object' && rootObj['result'] !== null
+      ? (rootObj['result'] as Record<string, unknown>)
+      : rootObj;
+
+  const eventLists: unknown[] = [];
+  for (const key of ['finalize_block_events', 'end_block_events', 'begin_block_events', 'events']) {
+    if (Array.isArray(resObj[key])) {
+      eventLists.push(...(resObj[key] as unknown[]));
+    }
+  }
+  for (const listKey of ['txs_results', 'tx_responses']) {
+    const txs = resObj[listKey];
+    if (Array.isArray(txs)) {
+      for (const tx of txs) {
+        if (typeof tx === 'object' && tx !== null && Array.isArray((tx as Record<string, unknown>)['events'])) {
+          eventLists.push(...((tx as Record<string, unknown>)['events'] as unknown[]));
+        }
+      }
+    }
+  }
+
+  const parsed: ShieldRefundNoteInsertedEventView[] = [];
+  for (const item of eventLists) {
+    if (typeof item !== 'object' || item === null) continue;
+    const ev = parseSingleRefundEvent(item as Record<string, unknown>);
+    if (ev !== null) parsed.push(ev);
+  }
+  return parsed;
+}
+
+export interface RpcShieldRefundEventSourceOptions {
+  /** CometBFT RPC root URL, e.g. `http://localhost:26657`. */
+  readonly rpcUrl: string;
+  readonly fetch?: ShieldFetchLike;
+  readonly retry?: Partial<QueryRetryPolicy>;
+}
+
+/**
+ * Creates a `ShieldRefundEventSource` backed by CometBFT `GET <rpcUrl>/block_results?height=<H>`.
+ */
+export function createRpcShieldRefundEventSource(
+  options: RpcShieldRefundEventSourceOptions,
+): ShieldRefundEventSource {
+  const rpcUrl = options.rpcUrl.replace(/\/+$/, '');
+  const fetchFn = options.fetch ?? ((url, init) => globalThis.fetch(url, init));
+  const retry = { ...DEFAULT_QUERY_RETRY, ...options.retry };
+  return async (height: bigint, signal?: AbortSignal) => {
+    if (typeof height !== 'bigint' || height < 1n) {
+      throw invalidArg(`block height must be a positive bigint, got ${String(height)}`);
+    }
+    const body = await withQueryRetry(retry, () =>
+      fetchChainJson(fetchFn, `${rpcUrl}/block_results?height=${height.toString(10)}`, signal),
+    );
+    return parseShieldRefundEventsFromBlockResults(body);
+  };
+}
+
 function invalidArg(why: string): TrueOpenError {
   return new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_SHIELD_INVALID', `shielded pool: ${why}`);
 }

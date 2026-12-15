@@ -1,6 +1,8 @@
 import {
   confirmOutputWithReceipt,
+  verifyStreamCheckpointOutput,
   type ConfirmOutputWithReceiptInput,
+  type VerifyStreamCheckpointInput,
 } from '../output/output-confirmation';
 import { concatBytes } from '../util/bytes';
 import { FinishReasonV1 } from '../gen/task/v1/evidence_pb.js';
@@ -172,6 +174,22 @@ export function confirmAssistantMessageWithReceipt(
  *
  * Safe usage: source `text` only from `fetchTaskOutput`.
  */
+export function deriveFinVerifiedAssistantMessage(
+  input: VerifyStreamCheckpointInput,
+  opts: DerivedViewOptions,
+): ConfirmedAssistantMessage {
+  const confirmation = verifyStreamCheckpointOutput(input);
+  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(
+    concatBytes(...input.checkpoint.chunks.map((chunk) => Uint8Array.from(chunk))),
+  );
+  const message = parseWithReasoning(text, opts, confirmation.finishReason);
+  return {
+    ...message,
+    confirmation,
+    ...(confirmation.finishReason !== undefined ? { finishReason: confirmation.finishReason } : {}),
+  };
+}
+
 export function deriveAssistantMessage(
   text: string,
   opts: DerivedViewOptions,

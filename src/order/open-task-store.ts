@@ -63,13 +63,21 @@ export interface SentOrderRecord {
   readonly orderSignerAddress?: string;
   /** The chain context the order was built on. */
   readonly context: SentOrderContextRecord;
+  /**
+   * Earlier `task_hash` values (`0x` + 64 lowercase hex) signed by this client under the same
+   * `(idempotencyKey, sessionId, orderSequence)` before an `openTaskWithRecovery` or
+   * stale-`BuilderSet` re-sign replaced the record (`R5-SDK-02`).
+   */
+  readonly previousTaskHashes?: readonly string[];
 }
 
 /**
  * Where openTask keeps SentOrderRecords (TrueOpenClientConfig.openTaskStore). Either method may
  * be synchronous or return a promise. A `set` that fails (throws or rejects) aborts the send:
  * nothing is sent without a record. The default keeps them in memory for the client's lifetime;
- * persist them (a file, a database) to make retries idempotent across processes.
+ * persist them (a file, a database) to make retries idempotent across processes. Custom stores
+ * must preserve the full `SentOrderRecord` object verbatim (including optional
+ * `previousTaskHashes`) so earlier re-signed versions remain recognizable after chain compaction.
  */
 export interface OpenTaskStore {
   get(key: string): SentOrderRecord | undefined | Promise<SentOrderRecord | undefined>;
@@ -184,6 +192,11 @@ export function checkSentOrderRecord(key: string, value: unknown): SentOrderReco
   for (const k of ['maxOutputTokens', 'topKMax', 'stopSequenceMaxItems', 'stopSequenceMaxBytesEach', 'stopSequenceMaxTotalBytes', 'stopTokenMaxItems']) {
     const v = (g as Record<string, unknown>)[k];
     if (typeof v !== 'string' || !DECIMAL.test(v)) throw bad(`field context.generationLimits.${k} is not a decimal string`);
+  }
+  if (r['previousTaskHashes'] !== undefined) {
+    if (!Array.isArray(r['previousTaskHashes']) || r['previousTaskHashes'].some((h) => !isHash32Text(h))) {
+      throw bad('field previousTaskHashes is not an array of 0x + 64 lowercase hex strings');
+    }
   }
   return value as SentOrderRecord;
 }

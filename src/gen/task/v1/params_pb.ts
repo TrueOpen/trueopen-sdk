@@ -5,6 +5,7 @@
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import { file_amino_amino } from "../../amino/amino_pb.js";
+import { file_cosmos_proto_cosmos } from "../../cosmos_proto/cosmos_pb.js";
 import { file_gogoproto_gogo } from "../../gogoproto/gogo_pb.js";
 import type { Amount } from "../../shared/v1/amount_pb.js";
 import { file_shared_v1_amount } from "../../shared/v1/amount_pb.js";
@@ -20,7 +21,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file task/v1/params.proto.
  */
 export const file_task_v1_params: GenFile = /*@__PURE__*/
-  fileDesc("ChR0YXNrL3YxL3BhcmFtcy5wcm90bxIHdGFzay52MSKPBgoMVGFza1BhcmFtc1YxEhYKDnNjaGVtYV92ZXJzaW9uGAEgASgNEi8KB3Nlc3Npb24YAiABKAsyGC50YXNrLnYxLlNlc3Npb25QYXJhbXNWMUIEyN4fABI2CglkZWFkbGluZXMYAyABKAsyHS50YXNrLnYxLlRhc2tEZWFkbGluZVBhcmFtc1YxQgTI3h8AEjYKCXByb3Bvc2FscxgEIAEoCzIdLnRhc2sudjEuVGFza1Byb3Bvc2FsUGFyYW1zVjFCBMjeHwASNwoHd2VpZ2h0cxgFIAEoCzIgLnRhc2sudjEuQ2FuZGlkYXRlV2VpZ2h0UGFyYW1zVjFCBMjeHwASOQoMdmVyaWZpY2F0aW9uGAYgASgLMh0udGFzay52MS5WZXJpZmljYXRpb25QYXJhbXNWMUIEyN4fABI2CghldmlkZW5jZRgHIAEoCzIeLnRhc2sudjEuRXZpZGVuY2VMaW1pdFBhcmFtc1YxQgTI3h8AEjMKB2NsZWFudXAYCCABKAsyHC50YXNrLnYxLlRhc2tDbGVhbnVwUGFyYW1zVjFCBMjeHwASKwoFYmF0Y2gYCSABKAsyFi50YXNrLnYxLkJhdGNoUGFyYW1zVjFCBMjeHwASOgoKZ2VuZXJhdGlvbhgKIAEoCzIgLnRhc2sudjEuR2VuZXJhdGlvbkxpbWl0UGFyYW1zVjFCBMjeHwASKwoDZmVlGAsgASgLMhgudGFzay52MS5UYXNrRmVlUGFyYW1zVjFCBMjeHwASMwoJY2hhbGxlbmdlGAwgASgLMhoudGFzay52MS5DaGFsbGVuZ2VQYXJhbXNWMUIEyN4fABIxCghkaXNwYXRjaBgNIAEoCzIZLnRhc2sudjEuRGlzcGF0Y2hQYXJhbXNWMUIEyN4fABJAChBpc29sYXRlZF9zZXNzaW9uGA4gASgLMiAudGFzay52MS5Jc29sYXRlZFNlc3Npb25QYXJhbXNWMUIEyN4fADol6KAfAYrnsCocdHJ1ZW9wZW4veC90YXNrL1Rhc2tQYXJhbXNWMSJmChNUYXNrUGFyYW1zTWV0YVN0YXRlEhYKDnBhcmFtc192ZXJzaW9uGAEgASgEEhkKC3BhcmFtc19oYXNoGAIgASgMQgTI8xgCEhYKDnVwZGF0ZWRfaGVpZ2h0GAMgASgEOgTooB8BIogFCg9TZXNzaW9uUGFyYW1zVjESLgombWF4X29yZGVyX3NlcXVlbmNlc19wZXJfYWN0aXZlX3Nlc3Npb24YASABKA0SHwoXc2Vzc2lvbl9pZGxlX3R0bF9ibG9ja3MYAiABKAQSIAoYc2Vzc2lvbl9jbG9zZV90dGxfYmxvY2tzGAMgASgEEiYKHnNlc3Npb25fb3JkZXJfcmV0ZW50aW9uX2Jsb2NrcxgEIAEoBBIxCiltYXhfc2Vzc2lvbl9oaXN0b3J5X3BydW5lX2l0ZW1zX3Blcl9ibG9jaxgFIAEoDRIxCilzZXNzaW9uX3Rlcm1pbmFsX3N1bW1hcnlfcmV0ZW50aW9uX2Jsb2NrcxgGIAEoBBI6CjJtYXhfc2Vzc2lvbl90ZXJtaW5hbF9zdW1tYXJ5X3BydW5lX2l0ZW1zX3Blcl9ibG9jaxgHIAEoDRIjChttYXhfc2Vzc2lvbl9zd2VlcF9wZXJfYmxvY2sYCCABKA0SHAoUY2FuY2VsX29yZGVyX21pbl9nYXMYCSABKAQSHgoWbWF4X3Nlc3Npb25fa2V5X2Jsb2NrcxgLIAEoBBIlCh1zZXNzaW9uX3dpdGhkcmF3X2RlbGF5X2Jsb2NrcxgMIAEoBBIjChtzZXNzaW9uX2NoYW5nZV9kZWxheV9ibG9ja3MYDSABKAQSNAoTc2Vzc2lvbl9taW5fcHJlZnVuZBgOIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASJwofbWF4X2FjdGl2ZV9zZXNzaW9uc19wZXJfYWNjb3VudBgPIAEoDToE6KAfAUoECAoQC1IeYW5jaG9yX2ZyZXNobmVzc193aW5kb3dfYmxvY2tzIscBChdJc29sYXRlZFNlc3Npb25QYXJhbXNWMRIgChhpc29sYXRlZF9zZXNzaW9uX2VuYWJsZWQYASABKAgSQwodaXNvbGF0ZWRfc2Vzc2lvbl9mdW5kZXJfdHlwZXMYAiADKA4yHC50YXNrLnYxLlNlc3Npb25GdW5kZXJLaW5kVjESPwoeaXNvbGF0ZWRfc2Vzc2lvbl9hZG1pbl9yZXNlcnZlGAMgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fADoE6KAfASKGAgoUVGFza0RlYWRsaW5lUGFyYW1zVjESIwobdmVyaWZ5X29wZW5fZGVhZGxpbmVfYmxvY2tzGAEgASgEEhwKFGNvbW1pdF93aW5kb3dfYmxvY2tzGAIgASgEEhwKFHJldmVhbF93aW5kb3dfYmxvY2tzGAMgASgEEiAKGGNvbGxlY3Rpb25fd2luZG93X2Jsb2NrcxgEIAEoBBIcChRzZXR0bGVfbWFyZ2luX2Jsb2NrcxgFIAEoBBIhChlzZWxmX3Jlc2N1ZV9tYXJnaW5fYmxvY2tzGAYgASgEEiQKHG1heF9kZWFkbGluZV9zd2VlcF9wZXJfYmxvY2sYByABKA06BOigHwEiwgIKFFRhc2tQcm9wb3NhbFBhcmFtc1YxEi0KJW1heF9jYW5kaWRhdGVfaGFuZHJhaXNlc19wZXJfcHJvcG9zYWwYASABKA0SJAocbWF4X2NhbmRpZGF0ZV9wcm9wb3NhbF9ieXRlcxgCIAEoBBIyCiptYXhfY2FuZGlkYXRlX2FjY2VwdGVkX3Byb3Bvc2Fsc19wZXJfc3RhZ2UYAyABKA0SLQolbWF4X2NhbmRpZGF0ZV91bmlvbl9tZW1iZXJzX3Blcl9zdGFnZRgEIAEoDRI0CixtYXhfY2FuZGlkYXRlX3N0YWdlX2ZpbmFsaXplX3Rhc2tzX3Blcl9ibG9jaxgFIAEoDRI2Ci5tYXhfY2FuZGlkYXRlX3N0YWdlX2ZpbmFsaXplX21lbWJlcnNfcGVyX2Jsb2NrGAYgASgNOgTooB8BIq0DChdDYW5kaWRhdGVXZWlnaHRQYXJhbXNWMRIfChd3b3JrZXJfc3Rha2Vfd2VpZ2h0X3BwbRgBIAEoDRIlCh13b3JrZXJfcGVyZm9ybWFuY2Vfd2VpZ2h0X3BwbRgCIAEoDRIhChl2ZXJpZmllcl9zdGFrZV93ZWlnaHRfcHBtGAMgASgNEicKH3ZlcmlmaWVyX3BlcmZvcm1hbmNlX3dlaWdodF9wcG0YBCABKA0SJAocdmVyaWZpZXJfY2FuZGlkYXRlX3JhdGlvX3BwbRgFIAEoDRIlCh12ZXJpZmllcl9jYW5kaWRhdGVfd2luZG93X21pbhgGIAEoDRIlCh12ZXJpZmllcl9jYW5kaWRhdGVfd2luZG93X21heBgHIAEoDRIfChdzZWxlY3RlZF92ZXJpZmllcl9jb3VudBgIIAEoDRIPCgdrX3N0YWtlGAkgASgNEiAKGGNhbmRpZGF0ZV93ZWlnaHRfcHBtX21heBgKIAEoDRIwCihtYXhfd2VpZ2h0ZWRfZHJhd19hdHRlbXB0c19wZXJfc2VsZWN0aW9uGAsgASgNOgTooB8BIokMChRWZXJpZmljYXRpb25QYXJhbXNWMRImCh53b3JrZXJfaW5mZXJfdGltZW91dF9zbGFzaF9icHMYASABKA0SJwofcmVzdWx0X3JldmVhbF9taXNzaW5nX3NsYXNoX2JwcxgEIAEoDRIfChdidWlsZGVyX2ZhdWx0X3NsYXNoX2JwcxgFIAEoDRIfChdhbmNob3JfcmVqZWN0X3NsYXNoX2JwcxgHIAEoDRIkChxhbmNob3JfdmVyZGljdF93aW5kb3dfYmxvY2tzGAggASgEEiEKGWFuY2hvcl9hdWRpdF9taW5fcmF0ZV9icHMYCSABKA0SJAocYW5jaG9yX2F1ZGl0X3Jpc2tfbWFyZ2luX2JwcxgKIAEoDRIhChlhbmNob3Jfb3Blbl93aW5kb3dfYmxvY2tzGAsgASgEEiIKGmFuY2hvcl9wcm9vZl93aW5kb3dfYmxvY2tzGAwgASgEEiAKGGFuY2hvcl90aW1lb3V0X3NsYXNoX2JwcxgNIAEoDRIZChFhbmNob3JfYXVkaXRfbW9kZRgSIAEoDRIZChFhbmNob3JfcGFuZWxfc2l6ZRgTIAEoDRIeChZhbmNob3JfcGFuZWxfdGhyZXNob2xkGBQgASgNEicKH2FuY2hvcl9wYW5lbF92b3RlX3dpbmRvd19ibG9ja3MYFSABKAQSKAogYW5jaG9yX3B1YmxpY2F0aW9uX3dpbmRvd19ibG9ja3MYFiABKAQSIQoZYW5jaG9yX2xhdGVfd2luZG93X2Jsb2NrcxgXIAEoBBIhChlhbmNob3JfdGltZW91dF9mcmVlX2NvdW50GBggASgNEiwKJGFuY2hvcl90aW1lb3V0X3JvbGxpbmdfd2luZG93X2Jsb2NrcxgZIAEoBBIlChlhbmNob3JfcmVhdWRpdF9yZXdhcmRfYnBzGBogASgNQgIYARIwCiRhbmNob3JfdmVyaWZpZXJfd3Jvbmdfdm90ZV9zbGFzaF9icHMYGyABKA1CAhgBEi4KImFuY2hvcl92ZXJpZmllcl9taXNzX3RyaWdnZXJfY291bnQYHCABKA1CAhgBEi4KImFuY2hvcl92ZXJpZmllcl9taXNzX3dpbmRvd19ibG9ja3MYHSABKARCAhgBEjMKJ2FuY2hvcl92ZXJpZmllcl9taXNzX3NsYXNoX2Zyb21fdHJpZ2dlchgeIAEoDUICGAESKgoeYW5jaG9yX3ZlcmlmaWVyX21pc3Nfc2xhc2hfYnBzGB8gASgNQgIYARIlCh1hbmNob3JfdmVyaWZpZXJfYm9uZF9tdWx0aXBsZRggIAEoDRIvCidhbmNob3JfdmVyaWZpZXJfYWxsb3dhbmNlX3dpbmRvd19ibG9ja3MYISABKAQSHgoWYW5jaG9yX2JyYWtlX21pbl9jYXNlcxgiIAEoDRIjChthbmNob3JfYnJha2VfbXVsdGlwbGVfeDEwMDAYIyABKA0SJQodYW5jaG9yX2JyYWtlX2Jhc2VsaW5lX3BlcmlvZHMYJCABKA0SJgoeYmF0Y2hfc2V0dGxlbWVudF9wZXJpb2RfYmxvY2tzGCUgASgEEi4KJmJhdGNoX3NldHRsZW1lbnRfbWF4X3dvcmtlcnNfcGVyX2Jsb2NrGCYgASgNEiAKGGxvZ3Byb2JfcmVqZWN0X3NsYXNoX2JwcxgnIAEoDRItCiVsb2dwcm9iX3ZlcmlmaWVyX3dyb25nX3ZvdGVfc2xhc2hfYnBzGCggASgNEh0KFWlucHV0X3Rva2VuX3RvbGVyYW5jZRgpIAEoBBIhChlhbmNob3JfbGlzdF93aW5kb3dfYmxvY2tzGCogASgEEiUKHWFuY2hvcl9wb3NpdGlvbl9iZWFjb25fYmxvY2tzGCsgASgNOgTooB8BSgQIAhADSgQIAxAESgQIBhAHUhl2ZXJpZmllcl9taXNzX2phaWxfYmxvY2tzUiN2ZXJpZmllcl9yZXN1bHRfbWlzc2luZ19qYWlsX2Jsb2Nrc1IhdmVyaWZpZXJfbWlzc19jbGVhcl9zdWNjZXNzX2NvdW50IpUFChVFdmlkZW5jZUxpbWl0UGFyYW1zVjESJQodbWF4X2V2aWRlbmNlX3JldGVudGlvbl9ibG9ja3MYAiABKAQSMgoqbWF4X2luZmVyX2V2aWRlbmNlX2NvbW1pdG1lbnRzX3Blcl9yZWNlaXB0GAMgASgNEioKIm1heF9pbmZlcl9yZWNlaXB0X2NvbW1pdG1lbnRfYnl0ZXMYBCABKAQSLgombWF4X3N1cHBvcnRlZF9ldmlkZW5jZV9zY2hlbWFfdmVyc2lvbnMYBSABKA0SLAokbWF4X3N1cHBvcnRlZF9sZWFmX29yZGVyaW5nX3ZlcnNpb25zGAYgASgNEikKIWV2aWRlbmNlX3NjaGVtYV92ZXJzaW9uX3N1cHBvcnRlZBgHIAMoCRInCh9sZWFmX29yZGVyaW5nX3ZlcnNpb25fc3VwcG9ydGVkGAggAygJEh0KFW1heF9vdXRwdXRfbW1yX2xlYXZlcxgJIAEoBBIlCh1taW5fb3V0cHV0X3N0cmVhbV9mcmFtZV9ieXRlcxgKIAEoDRIkChxtYXhfd29ya2VyX2V2aWRlbmNlX2J5dGVzX3YxGAsgASgEEiQKHGVuY3J5cHRpb25fYWN0aXZhdGlvbl9oZWlnaHQYDCABKAQSLQoldmVyaWZpZXJfdmFsdWVfZXZpZGVuY2Vfd2luZG93X2Jsb2NrcxgNIAEoBBItCiVtYXhfdmVyaWZpZXJfdmFsdWVfZXZpZGVuY2VfcG9zaXRpb25zGA4gASgNEikKIW1heF92ZXJpZmllcl92YWx1ZV9ldmlkZW5jZV9ieXRlcxgPIAEoBDoE6KAfAUoECAEQAlIcbWF4X2Z1bGxfcmVzdWx0X3JldmVhbF9ieXRlcyLtAgoTVGFza0NsZWFudXBQYXJhbXNWMRIoCiBtYXhfdGFza19jbGVhbnVwX2l0ZW1zX3Blcl9ibG9jaxgBIAEoDRIuCiZ0YXNrX3Rlcm1pbmFsX3N1bW1hcnlfcmV0ZW50aW9uX2Jsb2NrcxgCIAEoBBI3Ci9tYXhfdGFza190ZXJtaW5hbF9zdW1tYXJ5X3BydW5lX2l0ZW1zX3Blcl9ibG9jaxgDIAEoDRIuCiZtYXhfZXBvY2hfdGFza19zdW1tYXJ5X2l0ZW1zX3Blcl9ibG9jaxgEIAEoDRIxCiltYXhfZXBvY2hfdGFza19zdW1tYXJ5X3N1cHBvcnRfY2FuZGlkYXRlcxgFIAEoDRIkChxtYXhfZXBvY2hfdGFza19zdW1tYXJ5X2J5dGVzGAYgASgEEjQKLG1heF90YXNrX2ZhaWx1cmVfY2xhc3NfcHJ1bmVfaXRlbXNfcGVyX2Jsb2NrGAcgASgNOgTooB8BIpUBCg1CYXRjaFBhcmFtc1YxEh4KFm1heF9iYXRjaF9jb21taXRfaXRlbXMYASABKA0SHgoWbWF4X2JhdGNoX3Jlc3VsdF9pdGVtcxgCIAEoDRIeChZtYXhfYmF0Y2hfY29tbWl0X2J5dGVzGAMgASgEEh4KFm1heF9iYXRjaF9yZXN1bHRfYnl0ZXMYBCABKAQ6BOigHwEi2QEKF0dlbmVyYXRpb25MaW1pdFBhcmFtc1YxEh8KF3N0b3Bfc2VxdWVuY2VfbWF4X2l0ZW1zGAEgASgNEiQKHHN0b3Bfc2VxdWVuY2VfbWF4X2J5dGVzX2VhY2gYAiABKA0SJQodc3RvcF9zZXF1ZW5jZV9tYXhfdG90YWxfYnl0ZXMYAyABKA0SHAoUc3RvcF90b2tlbl9tYXhfaXRlbXMYBCABKA0SEQoJdG9wX2tfbWF4GAUgASgNEhkKEW1heF9vdXRwdXRfdG9rZW5zGAYgASgEOgTooB8BIvkCCg9UYXNrRmVlUGFyYW1zVjESGAoQZmVlX3J1bGVfdmVyc2lvbhgBIAEoBBIcChRtYWludGVuYW5jZV9yYXRlX2JwcxgCIAEoDRIaChJmZWVfcG9saWN5X3ZlcnNpb24YAyABKAQSLgombWF4X3JlaW1idXJzYWJsZV9mZWVfcGVyX2dhc19udW1lcmF0b3IYBCABKAQSMAoobWF4X3JlaW1idXJzYWJsZV9mZWVfcGVyX2dhc19kZW5vbWluYXRvchgFIAEoBBI5ChhtYXhfcmVpbWJ1cnNlbWVudF9wZXJfdHgYBiABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEjsKGm1heF9yZWltYnVyc2VtZW50X3Blcl90YXNrGAcgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIXCg9yb3V0aW5nX2ZlZV9icHMYCCABKA0SGQoRbW9kZWxfcmV2ZW51ZV9icHMYCSABKA06BOigHwEizQMKEUNoYWxsZW5nZVBhcmFtc1YxEhgKEG1heF92ZXJpZnlfcm91bmQYASABKA0SHwoXbWF4X29wZW5fcm91bmRfcGVyX3Rhc2sYAiABKA0SIAoYY2hhbGxlbmdlX3ZlcmlmaWVyX2NvdW50GAMgASgNEjQKE2NoYWxsZW5nZV9vcGVuX2JvbmQYBCABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEi0KJWNoYWxsZW5nZV9pbmNvbmNsdXNpdmVfYm9uZF9zbGFzaF9icHMYBSABKA0SIQoZY2hhbGxlbmdlX2ZhdWx0X3NsYXNoX2JwcxgGIAEoDRIlCh1jYW5kaWRhdGVfd2luZG93X2RlbGF5X2Jsb2NrcxgHIAEoBBIfChdoYW5kcmFpc2Vfd2luZG93X2Jsb2NrcxgIIAEoBBIfChdhc3NpZ25tZW50X2RlbGF5X2Jsb2NrcxgJIAEoBBIcChRjb21taXRfd2luZG93X2Jsb2NrcxgKIAEoBBIcChRyZXZlYWxfd2luZG93X2Jsb2NrcxgLIAEoBBIoCiBtYXhfcm91bmRfZWZmZWN0X2l0ZW1zX3Blcl9ibG9jaxgMIAEoDToE6KAfASKcCAoQRGlzcGF0Y2hQYXJhbXNWMRIeChZyZWNvcmRfZGVhZGxpbmVfYmxvY2tzGAEgASgEEicKH21heF9kaXNwYXRjaF9lbnRyaWVzX3Blcl9yZWNvcmQYAiABKA0SIQoZbWF4X2Rpc3BhdGNoX3JlY29yZF9ieXRlcxgDIAEoBBIRCgltYXhfc2tpcHMYBCABKA0SHAoUc3RpY2t5X3dpbmRvd19ibG9ja3MYBSABKAQSGQoRc3RpY2t5X21heF9vcmRlcnMYBiABKA0SMQopZGlzcGF0Y2hfY29tcGVuc2F0aW9uX2NsYWltX3dpbmRvd19ibG9ja3MYByABKAQSLQolZGlzcGF0Y2hfY29tcGVuc2F0aW9uX3JlYnV0dGFsX2Jsb2NrcxgIIAEoBBIoCiBkaXNwYXRjaF9jaGFsbGVuZ2Vfd2luZG93X2Jsb2NrcxgJIAEoBBIqCiJkaXNwYXRjaF9jaGFsbGVuZ2VfcmVzcG9uc2VfYmxvY2tzGAogASgEEigKIGRpc3BhdGNoX3JlY29yZF9yZXRlbnRpb25fYmxvY2tzGAsgASgEEiEKGW1heF9kaXNwYXRjaF9yb3N0ZXJfYnl0ZXMYDCABKAQSHwoXbWF4X3BlbmRpbmdfcGVyX3Nlc3Npb24YDSABKA0SKAogYnVpbGRlcl9tYXhfaW5mbGlnaHRfcGVyX3Nlc3Npb24YDiABKA0SJQodb3JkZXJfZnJlc2huZXNzX21hcmdpbl9ibG9ja3MYDyABKAQSIwobbWF4X3ByZXJlY29yZF9vdXRwdXRfdG9rZW5zGBAgASgEEkoKInByZWZpbGxfY29tcGVuc2F0aW9uX2J5X21vZGVsX3RpZXIYESADKAsyHi50YXNrLnYxLlByZWZpbGxDb21wZW5zYXRpb25WMRJHCh5kaXNwYXRjaF9mYXVsdF9wZW5hbHR5X2J5X2tpbmQYEiADKAsyHy50YXNrLnYxLkRpc3BhdGNoRmF1bHRQZW5hbHR5VjESTgoiZGlzcGF0Y2hfY2hhbGxlbmdlX2dhc19jYXBfYnlfa2luZBgTIAMoCzIiLnRhc2sudjEuRGlzcGF0Y2hDaGFsbGVuZ2VHYXNDYXBWMRJJCihidWlsZGVyX2NvbXBlbnNhdGlvbl9hY2NvdW50X21pbl9iYWxhbmNlGBQgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIqCiJkaXNwYXRjaF9ldmlkZW5jZV9yZXRlbnRpb25fYmxvY2tzGBUgASgEEi8KJ3dvcmtlcl9kaXNwYXRjaF9jb250cmFkaWN0aW9uX3NsYXNoX2JwcxgWIAEoDRIhChltYXhfb3JkZXJfbGlmZXRpbWVfYmxvY2tzGBcgASgEOgTooB8BIl0KFVByZWZpbGxDb21wZW5zYXRpb25WMRIVCg1yZXNvdXJjZV90aWVyGAEgASgNEicKBmFtb3VudBgCIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwA6BOigHwEieQoWRGlzcGF0Y2hGYXVsdFBlbmFsdHlWMRIwCgRraW5kGAEgASgOMiIuc2hhcmVkLnYxLkRpc3BhdGNoQ2hhbGxlbmdlS2luZFYxEicKBmFtb3VudBgCIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwA6BOigHwEiZAoZRGlzcGF0Y2hDaGFsbGVuZ2VHYXNDYXBWMRIwCgRraW5kGAEgASgOMiIuc2hhcmVkLnYxLkRpc3BhdGNoQ2hhbGxlbmdlS2luZFYxEg8KB2dhc19jYXAYAiABKAQ6BOigHwFCJ1olZ2l0aHViLmNvbS9UcnVlT3Blbi9ub2RlL3gvdGFzay90eXBlc2IGcHJvdG8z", [file_amino_amino, file_gogoproto_gogo, file_shared_v1_amount, file_shared_v1_common, file_shared_v1_rest_encoding, file_task_v1_dispatch, file_task_v1_session]);
+  fileDesc("ChR0YXNrL3YxL3BhcmFtcy5wcm90bxIHdGFzay52MSKPBgoMVGFza1BhcmFtc1YxEhYKDnNjaGVtYV92ZXJzaW9uGAEgASgNEi8KB3Nlc3Npb24YAiABKAsyGC50YXNrLnYxLlNlc3Npb25QYXJhbXNWMUIEyN4fABI2CglkZWFkbGluZXMYAyABKAsyHS50YXNrLnYxLlRhc2tEZWFkbGluZVBhcmFtc1YxQgTI3h8AEjYKCXByb3Bvc2FscxgEIAEoCzIdLnRhc2sudjEuVGFza1Byb3Bvc2FsUGFyYW1zVjFCBMjeHwASNwoHd2VpZ2h0cxgFIAEoCzIgLnRhc2sudjEuQ2FuZGlkYXRlV2VpZ2h0UGFyYW1zVjFCBMjeHwASOQoMdmVyaWZpY2F0aW9uGAYgASgLMh0udGFzay52MS5WZXJpZmljYXRpb25QYXJhbXNWMUIEyN4fABI2CghldmlkZW5jZRgHIAEoCzIeLnRhc2sudjEuRXZpZGVuY2VMaW1pdFBhcmFtc1YxQgTI3h8AEjMKB2NsZWFudXAYCCABKAsyHC50YXNrLnYxLlRhc2tDbGVhbnVwUGFyYW1zVjFCBMjeHwASKwoFYmF0Y2gYCSABKAsyFi50YXNrLnYxLkJhdGNoUGFyYW1zVjFCBMjeHwASOgoKZ2VuZXJhdGlvbhgKIAEoCzIgLnRhc2sudjEuR2VuZXJhdGlvbkxpbWl0UGFyYW1zVjFCBMjeHwASKwoDZmVlGAsgASgLMhgudGFzay52MS5UYXNrRmVlUGFyYW1zVjFCBMjeHwASMwoJY2hhbGxlbmdlGAwgASgLMhoudGFzay52MS5DaGFsbGVuZ2VQYXJhbXNWMUIEyN4fABIxCghkaXNwYXRjaBgNIAEoCzIZLnRhc2sudjEuRGlzcGF0Y2hQYXJhbXNWMUIEyN4fABJAChBpc29sYXRlZF9zZXNzaW9uGA4gASgLMiAudGFzay52MS5Jc29sYXRlZFNlc3Npb25QYXJhbXNWMUIEyN4fADol6KAfAYrnsCocdHJ1ZW9wZW4veC90YXNrL1Rhc2tQYXJhbXNWMSJmChNUYXNrUGFyYW1zTWV0YVN0YXRlEhYKDnBhcmFtc192ZXJzaW9uGAEgASgEEhkKC3BhcmFtc19oYXNoGAIgASgMQgTI8xgCEhYKDnVwZGF0ZWRfaGVpZ2h0GAMgASgEOgTooB8BIogFCg9TZXNzaW9uUGFyYW1zVjESLgombWF4X29yZGVyX3NlcXVlbmNlc19wZXJfYWN0aXZlX3Nlc3Npb24YASABKA0SHwoXc2Vzc2lvbl9pZGxlX3R0bF9ibG9ja3MYAiABKAQSIAoYc2Vzc2lvbl9jbG9zZV90dGxfYmxvY2tzGAMgASgEEiYKHnNlc3Npb25fb3JkZXJfcmV0ZW50aW9uX2Jsb2NrcxgEIAEoBBIxCiltYXhfc2Vzc2lvbl9oaXN0b3J5X3BydW5lX2l0ZW1zX3Blcl9ibG9jaxgFIAEoDRIxCilzZXNzaW9uX3Rlcm1pbmFsX3N1bW1hcnlfcmV0ZW50aW9uX2Jsb2NrcxgGIAEoBBI6CjJtYXhfc2Vzc2lvbl90ZXJtaW5hbF9zdW1tYXJ5X3BydW5lX2l0ZW1zX3Blcl9ibG9jaxgHIAEoDRIjChttYXhfc2Vzc2lvbl9zd2VlcF9wZXJfYmxvY2sYCCABKA0SHAoUY2FuY2VsX29yZGVyX21pbl9nYXMYCSABKAQSHgoWbWF4X3Nlc3Npb25fa2V5X2Jsb2NrcxgLIAEoBBIlCh1zZXNzaW9uX3dpdGhkcmF3X2RlbGF5X2Jsb2NrcxgMIAEoBBIjChtzZXNzaW9uX2NoYW5nZV9kZWxheV9ibG9ja3MYDSABKAQSNAoTc2Vzc2lvbl9taW5fcHJlZnVuZBgOIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwASJwofbWF4X2FjdGl2ZV9zZXNzaW9uc19wZXJfYWNjb3VudBgPIAEoDToE6KAfAUoECAoQC1IeYW5jaG9yX2ZyZXNobmVzc193aW5kb3dfYmxvY2tzIscBChdJc29sYXRlZFNlc3Npb25QYXJhbXNWMRIgChhpc29sYXRlZF9zZXNzaW9uX2VuYWJsZWQYASABKAgSQwodaXNvbGF0ZWRfc2Vzc2lvbl9mdW5kZXJfdHlwZXMYAiADKA4yHC50YXNrLnYxLlNlc3Npb25GdW5kZXJLaW5kVjESPwoeaXNvbGF0ZWRfc2Vzc2lvbl9hZG1pbl9yZXNlcnZlGAMgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fADoE6KAfASKGAgoUVGFza0RlYWRsaW5lUGFyYW1zVjESIwobdmVyaWZ5X29wZW5fZGVhZGxpbmVfYmxvY2tzGAEgASgEEhwKFGNvbW1pdF93aW5kb3dfYmxvY2tzGAIgASgEEhwKFHJldmVhbF93aW5kb3dfYmxvY2tzGAMgASgEEiAKGGNvbGxlY3Rpb25fd2luZG93X2Jsb2NrcxgEIAEoBBIcChRzZXR0bGVfbWFyZ2luX2Jsb2NrcxgFIAEoBBIhChlzZWxmX3Jlc2N1ZV9tYXJnaW5fYmxvY2tzGAYgASgEEiQKHG1heF9kZWFkbGluZV9zd2VlcF9wZXJfYmxvY2sYByABKA06BOigHwEiwgIKFFRhc2tQcm9wb3NhbFBhcmFtc1YxEi0KJW1heF9jYW5kaWRhdGVfaGFuZHJhaXNlc19wZXJfcHJvcG9zYWwYASABKA0SJAocbWF4X2NhbmRpZGF0ZV9wcm9wb3NhbF9ieXRlcxgCIAEoBBIyCiptYXhfY2FuZGlkYXRlX2FjY2VwdGVkX3Byb3Bvc2Fsc19wZXJfc3RhZ2UYAyABKA0SLQolbWF4X2NhbmRpZGF0ZV91bmlvbl9tZW1iZXJzX3Blcl9zdGFnZRgEIAEoDRI0CixtYXhfY2FuZGlkYXRlX3N0YWdlX2ZpbmFsaXplX3Rhc2tzX3Blcl9ibG9jaxgFIAEoDRI2Ci5tYXhfY2FuZGlkYXRlX3N0YWdlX2ZpbmFsaXplX21lbWJlcnNfcGVyX2Jsb2NrGAYgASgNOgTooB8BIq0DChdDYW5kaWRhdGVXZWlnaHRQYXJhbXNWMRIfChd3b3JrZXJfc3Rha2Vfd2VpZ2h0X3BwbRgBIAEoDRIlCh13b3JrZXJfcGVyZm9ybWFuY2Vfd2VpZ2h0X3BwbRgCIAEoDRIhChl2ZXJpZmllcl9zdGFrZV93ZWlnaHRfcHBtGAMgASgNEicKH3ZlcmlmaWVyX3BlcmZvcm1hbmNlX3dlaWdodF9wcG0YBCABKA0SJAocdmVyaWZpZXJfY2FuZGlkYXRlX3JhdGlvX3BwbRgFIAEoDRIlCh12ZXJpZmllcl9jYW5kaWRhdGVfd2luZG93X21pbhgGIAEoDRIlCh12ZXJpZmllcl9jYW5kaWRhdGVfd2luZG93X21heBgHIAEoDRIfChdzZWxlY3RlZF92ZXJpZmllcl9jb3VudBgIIAEoDRIPCgdrX3N0YWtlGAkgASgNEiAKGGNhbmRpZGF0ZV93ZWlnaHRfcHBtX21heBgKIAEoDRIwCihtYXhfd2VpZ2h0ZWRfZHJhd19hdHRlbXB0c19wZXJfc2VsZWN0aW9uGAsgASgNOgTooB8BIqwiChRWZXJpZmljYXRpb25QYXJhbXNWMRImCh53b3JrZXJfaW5mZXJfdGltZW91dF9zbGFzaF9icHMYASABKA0SJwofcmVzdWx0X3JldmVhbF9taXNzaW5nX3NsYXNoX2JwcxgEIAEoDRIfChdidWlsZGVyX2ZhdWx0X3NsYXNoX2JwcxgFIAEoDRIfChdhbmNob3JfcmVqZWN0X3NsYXNoX2JwcxgHIAEoDRIkChxhbmNob3JfdmVyZGljdF93aW5kb3dfYmxvY2tzGAggASgEEiEKGWFuY2hvcl9hdWRpdF9taW5fcmF0ZV9icHMYCSABKA0SJAocYW5jaG9yX2F1ZGl0X3Jpc2tfbWFyZ2luX2JwcxgKIAEoDRIhChlhbmNob3Jfb3Blbl93aW5kb3dfYmxvY2tzGAsgASgEEiIKGmFuY2hvcl9wcm9vZl93aW5kb3dfYmxvY2tzGAwgASgEEiAKGGFuY2hvcl90aW1lb3V0X3NsYXNoX2JwcxgNIAEoDRIZChFhbmNob3JfYXVkaXRfbW9kZRgSIAEoDRIZChFhbmNob3JfcGFuZWxfc2l6ZRgTIAEoDRIeChZhbmNob3JfcGFuZWxfdGhyZXNob2xkGBQgASgNEicKH2FuY2hvcl9wYW5lbF92b3RlX3dpbmRvd19ibG9ja3MYFSABKAQSKAogYW5jaG9yX3B1YmxpY2F0aW9uX3dpbmRvd19ibG9ja3MYFiABKAQSIQoZYW5jaG9yX2xhdGVfd2luZG93X2Jsb2NrcxgXIAEoBBIhChlhbmNob3JfdGltZW91dF9mcmVlX2NvdW50GBggASgNEiwKJGFuY2hvcl90aW1lb3V0X3JvbGxpbmdfd2luZG93X2Jsb2NrcxgZIAEoBBIlChlhbmNob3JfcmVhdWRpdF9yZXdhcmRfYnBzGBogASgNQgIYARIwCiRhbmNob3JfdmVyaWZpZXJfd3Jvbmdfdm90ZV9zbGFzaF9icHMYGyABKA1CAhgBEi4KImFuY2hvcl92ZXJpZmllcl9taXNzX3RyaWdnZXJfY291bnQYHCABKA1CAhgBEi4KImFuY2hvcl92ZXJpZmllcl9taXNzX3dpbmRvd19ibG9ja3MYHSABKARCAhgBEjMKJ2FuY2hvcl92ZXJpZmllcl9taXNzX3NsYXNoX2Zyb21fdHJpZ2dlchgeIAEoDUICGAESKgoeYW5jaG9yX3ZlcmlmaWVyX21pc3Nfc2xhc2hfYnBzGB8gASgNQgIYARIlCh1hbmNob3JfdmVyaWZpZXJfYm9uZF9tdWx0aXBsZRggIAEoDRIvCidhbmNob3JfdmVyaWZpZXJfYWxsb3dhbmNlX3dpbmRvd19ibG9ja3MYISABKAQSHgoWYW5jaG9yX2JyYWtlX21pbl9jYXNlcxgiIAEoDRIjChthbmNob3JfYnJha2VfbXVsdGlwbGVfeDEwMDAYIyABKA0SJQodYW5jaG9yX2JyYWtlX2Jhc2VsaW5lX3BlcmlvZHMYJCABKA0SJgoeYmF0Y2hfc2V0dGxlbWVudF9wZXJpb2RfYmxvY2tzGCUgASgEEi4KJmJhdGNoX3NldHRsZW1lbnRfbWF4X3dvcmtlcnNfcGVyX2Jsb2NrGCYgASgNEiAKGGxvZ3Byb2JfcmVqZWN0X3NsYXNoX2JwcxgnIAEoDRItCiVsb2dwcm9iX3ZlcmlmaWVyX3dyb25nX3ZvdGVfc2xhc2hfYnBzGCggASgNEh0KFWlucHV0X3Rva2VuX3RvbGVyYW5jZRgpIAEoBBIhChlhbmNob3JfbGlzdF93aW5kb3dfYmxvY2tzGCogASgEEiUKHWFuY2hvcl9wb3NpdGlvbl9iZWFjb25fYmxvY2tzGCsgASgNEhsKE3YxX3Byb3RvY29sX2VuYWJsZWQYLCABKAgSGwoTbWF4X3ZyZl93YWl0X2Jsb2NrcxgtIAEoBBIiChptaW5fZGlzdGluY3RfdnJmX3Byb3Bvc2VycxguIAEoDRIoCiBzbG93X3JlY2VpcHRfY2hlY2tfd2luZG93X2Jsb2NrcxgvIAEoBBIvCidtYXhfdW5hdHRlc3RlZF9zbG93X3JlY2VpcHRzX3Blcl9wZXJpb2QYMCABKA0SGwoTbWF4X2RyYXdzX3Blcl9ibG9jaxgxIAEoDRIcChR0aWVyMl9hdWRpdF9yYXRlX2JwcxgyIAEoDRIcChR0aWVyM19hdWRpdF9yYXRlX2JwcxgzIAEoDRI0ChlkZWZhdWx0X2Zsb29yX3RpZXJfYW1vdW50GDQgASgLMhEuc2hhcmVkLnYxLkFtb3VudBIoCiBhdWRpdF9wb29sX25ldHdvcmtfZmVlX3NoYXJlX2Jwcxg1IAEoDRI0ChlhdWRpdF9wb29sX3RhcmdldF9yZXNlcnZlGDYgASgLMhEuc2hhcmVkLnYxLkFtb3VudBI+CiNhdWRpdF9wb29sX2F1dG9fdG9wdXBfbWF4X3Blcl9ibG9jaxg3IAEoCzIRLnNoYXJlZC52MS5BbW91bnQSLgomYnVpbGRlcl9zaWxlbnRfb3V0YWdlX3RocmVzaG9sZF9ibG9ja3MYOCABKAQSIwobb3V0YWdlX2V4dGVuc2lvbl9tYXhfYmxvY2tzGDkgASgEEhgKEGdyYXlfd2luZG93X3NpemUYOiABKA0SJAocZGVmYXVsdF9ncmF5X3JhdGVfaG9uZXN0X2Jwcxg7IAEoDRIpCiFkZWZhdWx0X2dyYXlfd2luZG93X3RyaWdnZXJfY291bnQYPCABKA0SIgoabWF4X2dyYXlfZmFsc2VfdHJpZ2dlcl9wcG0YPSABKA0SGQoRZ3JheV9wcm9iZV9vcmRlcnMYPiABKA0SKAogZGVmYXVsdF9ncmF5X3Byb2JlX3RyaWdnZXJfY291bnQYPyABKA0SHgoWZ3JheV9yZXZpZXdfbWF4X2Jsb2NrcxhAIAEoBBIZChFncmF5X3dhdGNoX2Jsb2NrcxhBIAEoBBIhChlncmF5X3dhdGNoX3Byb2JlX3JhdGVfYnBzGEIgASgNEh4KFmdyYXlfd2F0Y2hfbWF4X2JhdGNoZXMYQyABKA0SKAogZGVmYXVsdF9ncmF5X3dhdGNoX3RyaWdnZXJfY291bnQYRCABKA0SGQoRZXNjYWxhdGlvbl9vcmRlcnMYRSABKA0SIAoYZXNjYWxhdGlvbl93aW5kb3dfYmxvY2tzGEYgASgEEiQKHGVzY2FsYXRpb25fc3VwcGxlbWVudF9ibG9ja3MYRyABKAQSJAocc3BvcmFkaWNfaGl0X2NoZWF0X3RocmVzaG9sZBhIIAEoDRIjChtjaGVhdF9yb2xsaW5nX3dpbmRvd19ibG9ja3MYSSABKAQSKAogdHJhbnNpdGlvbl9jaGVhdF9zbGFzaF90aWVyMV9icHMYSiABKA0SKAogdHJhbnNpdGlvbl9jaGVhdF9zbGFzaF90aWVyMl9icHMYSyABKA0SKAogdHJhbnNpdGlvbl9jaGVhdF9zbGFzaF90aWVyM19icHMYTCABKA0SKgoidHJhbnNpdGlvbl9jaGVhdF9qYWlsX3RpZXIxX2Jsb2NrcxhNIAEoBBIqCiJ0cmFuc2l0aW9uX2NoZWF0X2phaWxfdGllcjJfYmxvY2tzGE4gASgEEigKIGxhdGVfdW5zdWJtaXR0ZWRfc2xhc2hfdGllcjFfYnBzGE8gASgNEiYKHmxhdGVfdW5zdWJtaXR0ZWRfd2luZG93X2Jsb2NrcxhQIAEoBBInCh9iYXRjaF9wdWJsaWNhdGlvbl93aW5kb3dfYmxvY2tzGFEgASgEEiEKGXByb2JlX3Jvb3RfY2FkZW5jZV9ibG9ja3MYUiABKAQSHQoVcHJvYmVfcm9vdF90dGxfYmxvY2tzGFMgASgEEiMKG3Byb2JlX3JlZnVzYWxfd2luZG93X2Jsb2NrcxhUIAEoBBIfChdwcm9iZV9yZWZ1c2FsX3RocmVzaG9sZBhVIAEoDRImCh5taW5faW5kZXBlbmRlbnRfdmVyaWZpZXJzX3B1cmUYViABKA0SHQoVYmFja3VwX3ZlcmlmaWVyX2NvdW50GFcgASgNEhwKFHVwbG9hZF93aW5kb3dfYmxvY2tzGFggASgEEh4KFnJldXBsb2FkX3dpbmRvd19ibG9ja3MYWSABKAQSHAoUdmVyaWZ5X3dpbmRvd19ibG9ja3MYWiABKAQSJAoccHJpbWFyeV9jb21taXRfd2luZG93X2Jsb2NrcxhbIAEoBBIjChtiYWNrdXBfY29tbWl0X3dpbmRvd19ibG9ja3MYXCABKAQSHwoXcmVmZXJlbmNlX3dpbmRvd19ibG9ja3MYXSABKAQSJgoecmVmZXJlbmNlX2FyYl9mZWVfYnBzX29mX3BhbmVsGF4gASgNEiEKGW1heF92ZXJpZmllcl9pbmZsaWdodF9jYXAYXyABKA0SIwobbWluX3JlZl9iYWNrbG9nX3BhdXNlX2Zsb29yGGAgASgNEiYKHnBhdXNlX3Byb3BhZ2F0aW9uX2dyYWNlX2Jsb2NrcxhhIAEoBBIrCiN2ZXJpZmllcl93cm9uZ192b3RlX3NsYXNoX3RpZXIxX2JwcxhiIAEoDRIpCiF2ZXJpZmllcl93cm9uZ192b3RlX3dpbmRvd19ibG9ja3MYYyABKAQSKgoidmVyaWZpZXJfd3Jvbmdfdm90ZV9zdXNwZW5kX2Jsb2NrcxhkIAEoBBIiChp2ZXJpZmllcl9taXNzX2ZyZWVfcGVyaW9kcxhlIAEoDRIfChd2ZXJpZmllcl9taXNzX3NsYXNoX2JwcxhmIAEoDRIjCht2ZXJpZmllcl9taXNzX3dpbmRvd19ibG9ja3MYZyABKAQSJAocdmVyaWZpZXJfbWlzc19zdXNwZW5kX2Jsb2NrcxhoIAEoBBInCh92ZXJpZmllcl9jb25zZWN1dGl2ZV9taXNzX2V2aWN0GGkgASgNEh8KF2lubGluZV9vdXRwdXRfbWF4X2J5dGVzGGogASgEEh4KFmlubGluZV9pbnB1dF9tYXhfYnl0ZXMYayABKAQSKwojYXVkaW9fZHVyYXRpb25faGVhZGVyX3RvbGVyYW5jZV9icHMYfiABKA0SJgoec3BlZWNoX21heF9iaWxsaW5nX2R1cmF0aW9uX21zGH8gASgEEioKIWJ1aWxkZXJfaGVhcnRiZWF0X2ludGVydmFsX2Jsb2NrcxiWASABKAQSJwoeYmlsbGluZ19hdHRlc3RfbWF4X2hvbGRfYmxvY2tzGJcBIAEoBBI7Ch9hdWRpdF9wb29sX3RyZWFzdXJ5X21pbl9yZXNlcnZlGJgBIAEoCzIRLnNoYXJlZC52MS5BbW91bnQSOQoWY2hlYXRfcmV2aWV3X2F1dGhvcml0eRiqASABKAlCGNK0LRRjb3Ntb3MuQWRkcmVzc1N0cmluZxIjChptYXhfYXVkaXRfbGlmZWN5Y2xlX2Jsb2NrcxirASABKAQSKAofbWluX2F2YWlsX2VudGl0eV9zaGFyZV9icHNfcHVyZRi+ASABKA0SKAofZGVmYXVsdF92ZXJpZmllcl9tYXhfY29uY3VycmVudBi/ASABKA0SIQoYZm9yY2VfcmVmZXJlbmNlX21ham9yaXR5GMABIAEoCDoE6KAfAUoECAIQA0oECAMQBEoECAYQB1IZdmVyaWZpZXJfbWlzc19qYWlsX2Jsb2Nrc1IjdmVyaWZpZXJfcmVzdWx0X21pc3NpbmdfamFpbF9ibG9ja3NSIXZlcmlmaWVyX21pc3NfY2xlYXJfc3VjY2Vzc19jb3VudCKVBQoVRXZpZGVuY2VMaW1pdFBhcmFtc1YxEiUKHW1heF9ldmlkZW5jZV9yZXRlbnRpb25fYmxvY2tzGAIgASgEEjIKKm1heF9pbmZlcl9ldmlkZW5jZV9jb21taXRtZW50c19wZXJfcmVjZWlwdBgDIAEoDRIqCiJtYXhfaW5mZXJfcmVjZWlwdF9jb21taXRtZW50X2J5dGVzGAQgASgEEi4KJm1heF9zdXBwb3J0ZWRfZXZpZGVuY2Vfc2NoZW1hX3ZlcnNpb25zGAUgASgNEiwKJG1heF9zdXBwb3J0ZWRfbGVhZl9vcmRlcmluZ192ZXJzaW9ucxgGIAEoDRIpCiFldmlkZW5jZV9zY2hlbWFfdmVyc2lvbl9zdXBwb3J0ZWQYByADKAkSJwofbGVhZl9vcmRlcmluZ192ZXJzaW9uX3N1cHBvcnRlZBgIIAMoCRIdChVtYXhfb3V0cHV0X21tcl9sZWF2ZXMYCSABKAQSJQodbWluX291dHB1dF9zdHJlYW1fZnJhbWVfYnl0ZXMYCiABKA0SJAocbWF4X3dvcmtlcl9ldmlkZW5jZV9ieXRlc192MRgLIAEoBBIkChxlbmNyeXB0aW9uX2FjdGl2YXRpb25faGVpZ2h0GAwgASgEEi0KJXZlcmlmaWVyX3ZhbHVlX2V2aWRlbmNlX3dpbmRvd19ibG9ja3MYDSABKAQSLQolbWF4X3ZlcmlmaWVyX3ZhbHVlX2V2aWRlbmNlX3Bvc2l0aW9ucxgOIAEoDRIpCiFtYXhfdmVyaWZpZXJfdmFsdWVfZXZpZGVuY2VfYnl0ZXMYDyABKAQ6BOigHwFKBAgBEAJSHG1heF9mdWxsX3Jlc3VsdF9yZXZlYWxfYnl0ZXMivgQKE1Rhc2tDbGVhbnVwUGFyYW1zVjESKAogbWF4X3Rhc2tfY2xlYW51cF9pdGVtc19wZXJfYmxvY2sYASABKA0SLgomdGFza190ZXJtaW5hbF9zdW1tYXJ5X3JldGVudGlvbl9ibG9ja3MYAiABKAQSNwovbWF4X3Rhc2tfdGVybWluYWxfc3VtbWFyeV9wcnVuZV9pdGVtc19wZXJfYmxvY2sYAyABKA0SLgombWF4X2Vwb2NoX3Rhc2tfc3VtbWFyeV9pdGVtc19wZXJfYmxvY2sYBCABKA0SMQopbWF4X2Vwb2NoX3Rhc2tfc3VtbWFyeV9zdXBwb3J0X2NhbmRpZGF0ZXMYBSABKA0SJAocbWF4X2Vwb2NoX3Rhc2tfc3VtbWFyeV9ieXRlcxgGIAEoBBI0CixtYXhfdGFza19mYWlsdXJlX2NsYXNzX3BydW5lX2l0ZW1zX3Blcl9ibG9jaxgHIAEoDRIpCiFtYXhfZmVud2lja19wcnVuZV9ub2Rlc19wZXJfYmxvY2sYCCABKA0SJgoebWF4X3Byb2JlX3Jvb3RfcHJ1bmVfcGVyX2Jsb2NrGAkgASgNEigKIG1heF93b3JrZXJfYmF0Y2hfcHJ1bmVfcGVyX2Jsb2NrGAogASgNEisKI21heF92MV9mYXVsdF9sZWRnZXJfcHJ1bmVfcGVyX2Jsb2NrGAsgASgNEiUKHW1heF9hcnJlYXJzX3BheW91dHNfcGVyX2Jsb2NrGAwgASgNOgTooB8BItcBCg1CYXRjaFBhcmFtc1YxEh4KFm1heF9iYXRjaF9jb21taXRfaXRlbXMYASABKA0SHgoWbWF4X2JhdGNoX3Jlc3VsdF9pdGVtcxgCIAEoDRIeChZtYXhfYmF0Y2hfY29tbWl0X2J5dGVzGAMgASgEEh4KFm1heF9iYXRjaF9yZXN1bHRfYnl0ZXMYBCABKAQSHwoXbWF4X2JhdGNoX3JlY2VpcHRfaXRlbXMYBSABKA0SHwoXbWF4X2JhdGNoX3JlY2VpcHRfYnl0ZXMYBiABKAQ6BOigHwEi2QEKF0dlbmVyYXRpb25MaW1pdFBhcmFtc1YxEh8KF3N0b3Bfc2VxdWVuY2VfbWF4X2l0ZW1zGAEgASgNEiQKHHN0b3Bfc2VxdWVuY2VfbWF4X2J5dGVzX2VhY2gYAiABKA0SJQodc3RvcF9zZXF1ZW5jZV9tYXhfdG90YWxfYnl0ZXMYAyABKA0SHAoUc3RvcF90b2tlbl9tYXhfaXRlbXMYBCABKA0SEQoJdG9wX2tfbWF4GAUgASgNEhkKEW1heF9vdXRwdXRfdG9rZW5zGAYgASgEOgTooB8BIvkCCg9UYXNrRmVlUGFyYW1zVjESGAoQZmVlX3J1bGVfdmVyc2lvbhgBIAEoBBIcChRtYWludGVuYW5jZV9yYXRlX2JwcxgCIAEoDRIaChJmZWVfcG9saWN5X3ZlcnNpb24YAyABKAQSLgombWF4X3JlaW1idXJzYWJsZV9mZWVfcGVyX2dhc19udW1lcmF0b3IYBCABKAQSMAoobWF4X3JlaW1idXJzYWJsZV9mZWVfcGVyX2dhc19kZW5vbWluYXRvchgFIAEoBBI5ChhtYXhfcmVpbWJ1cnNlbWVudF9wZXJfdHgYBiABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEjsKGm1heF9yZWltYnVyc2VtZW50X3Blcl90YXNrGAcgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIXCg9yb3V0aW5nX2ZlZV9icHMYCCABKA0SGQoRbW9kZWxfcmV2ZW51ZV9icHMYCSABKA06BOigHwEizQMKEUNoYWxsZW5nZVBhcmFtc1YxEhgKEG1heF92ZXJpZnlfcm91bmQYASABKA0SHwoXbWF4X29wZW5fcm91bmRfcGVyX3Rhc2sYAiABKA0SIAoYY2hhbGxlbmdlX3ZlcmlmaWVyX2NvdW50GAMgASgNEjQKE2NoYWxsZW5nZV9vcGVuX2JvbmQYBCABKAsyES5zaGFyZWQudjEuQW1vdW50QgTI3h8AEi0KJWNoYWxsZW5nZV9pbmNvbmNsdXNpdmVfYm9uZF9zbGFzaF9icHMYBSABKA0SIQoZY2hhbGxlbmdlX2ZhdWx0X3NsYXNoX2JwcxgGIAEoDRIlCh1jYW5kaWRhdGVfd2luZG93X2RlbGF5X2Jsb2NrcxgHIAEoBBIfChdoYW5kcmFpc2Vfd2luZG93X2Jsb2NrcxgIIAEoBBIfChdhc3NpZ25tZW50X2RlbGF5X2Jsb2NrcxgJIAEoBBIcChRjb21taXRfd2luZG93X2Jsb2NrcxgKIAEoBBIcChRyZXZlYWxfd2luZG93X2Jsb2NrcxgLIAEoBBIoCiBtYXhfcm91bmRfZWZmZWN0X2l0ZW1zX3Blcl9ibG9jaxgMIAEoDToE6KAfASKcCAoQRGlzcGF0Y2hQYXJhbXNWMRIeChZyZWNvcmRfZGVhZGxpbmVfYmxvY2tzGAEgASgEEicKH21heF9kaXNwYXRjaF9lbnRyaWVzX3Blcl9yZWNvcmQYAiABKA0SIQoZbWF4X2Rpc3BhdGNoX3JlY29yZF9ieXRlcxgDIAEoBBIRCgltYXhfc2tpcHMYBCABKA0SHAoUc3RpY2t5X3dpbmRvd19ibG9ja3MYBSABKAQSGQoRc3RpY2t5X21heF9vcmRlcnMYBiABKA0SMQopZGlzcGF0Y2hfY29tcGVuc2F0aW9uX2NsYWltX3dpbmRvd19ibG9ja3MYByABKAQSLQolZGlzcGF0Y2hfY29tcGVuc2F0aW9uX3JlYnV0dGFsX2Jsb2NrcxgIIAEoBBIoCiBkaXNwYXRjaF9jaGFsbGVuZ2Vfd2luZG93X2Jsb2NrcxgJIAEoBBIqCiJkaXNwYXRjaF9jaGFsbGVuZ2VfcmVzcG9uc2VfYmxvY2tzGAogASgEEigKIGRpc3BhdGNoX3JlY29yZF9yZXRlbnRpb25fYmxvY2tzGAsgASgEEiEKGW1heF9kaXNwYXRjaF9yb3N0ZXJfYnl0ZXMYDCABKAQSHwoXbWF4X3BlbmRpbmdfcGVyX3Nlc3Npb24YDSABKA0SKAogYnVpbGRlcl9tYXhfaW5mbGlnaHRfcGVyX3Nlc3Npb24YDiABKA0SJQodb3JkZXJfZnJlc2huZXNzX21hcmdpbl9ibG9ja3MYDyABKAQSIwobbWF4X3ByZXJlY29yZF9vdXRwdXRfdG9rZW5zGBAgASgEEkoKInByZWZpbGxfY29tcGVuc2F0aW9uX2J5X21vZGVsX3RpZXIYESADKAsyHi50YXNrLnYxLlByZWZpbGxDb21wZW5zYXRpb25WMRJHCh5kaXNwYXRjaF9mYXVsdF9wZW5hbHR5X2J5X2tpbmQYEiADKAsyHy50YXNrLnYxLkRpc3BhdGNoRmF1bHRQZW5hbHR5VjESTgoiZGlzcGF0Y2hfY2hhbGxlbmdlX2dhc19jYXBfYnlfa2luZBgTIAMoCzIiLnRhc2sudjEuRGlzcGF0Y2hDaGFsbGVuZ2VHYXNDYXBWMRJJCihidWlsZGVyX2NvbXBlbnNhdGlvbl9hY2NvdW50X21pbl9iYWxhbmNlGBQgASgLMhEuc2hhcmVkLnYxLkFtb3VudEIEyN4fABIqCiJkaXNwYXRjaF9ldmlkZW5jZV9yZXRlbnRpb25fYmxvY2tzGBUgASgEEi8KJ3dvcmtlcl9kaXNwYXRjaF9jb250cmFkaWN0aW9uX3NsYXNoX2JwcxgWIAEoDRIhChltYXhfb3JkZXJfbGlmZXRpbWVfYmxvY2tzGBcgASgEOgTooB8BIl0KFVByZWZpbGxDb21wZW5zYXRpb25WMRIVCg1yZXNvdXJjZV90aWVyGAEgASgNEicKBmFtb3VudBgCIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwA6BOigHwEieQoWRGlzcGF0Y2hGYXVsdFBlbmFsdHlWMRIwCgRraW5kGAEgASgOMiIuc2hhcmVkLnYxLkRpc3BhdGNoQ2hhbGxlbmdlS2luZFYxEicKBmFtb3VudBgCIAEoCzIRLnNoYXJlZC52MS5BbW91bnRCBMjeHwA6BOigHwEiZAoZRGlzcGF0Y2hDaGFsbGVuZ2VHYXNDYXBWMRIwCgRraW5kGAEgASgOMiIuc2hhcmVkLnYxLkRpc3BhdGNoQ2hhbGxlbmdlS2luZFYxEg8KB2dhc19jYXAYAiABKAQ6BOigHwFCJ1olZ2l0aHViLmNvbS9UcnVlT3Blbi9ub2RlL3gvdGFzay90eXBlc2IGcHJvdG8z", [file_amino_amino, file_cosmos_proto_cosmos, file_gogoproto_gogo, file_shared_v1_amount, file_shared_v1_common, file_shared_v1_rest_encoding, file_task_v1_dispatch, file_task_v1_session]);
 
 /**
  * TaskParamsV1 is the single Task parameter root.
@@ -94,6 +95,9 @@ export type TaskParamsV1 = Message<"task.v1.TaskParamsV1"> & {
   dispatch?: DispatchParamsV1 | undefined;
 
   /**
+   * schema_version 3 additionally frames the V1 protocol fields of
+   * VerificationParamsV1, TaskCleanupParamsV1 and BatchParamsV1.
+   *
    * Present and framed in TRUEOPEN_TASK_PARAMS_V1 only when schema_version >= 2.
    * Historical schema_version 1 bodies frame fields 1-13 and leave these values
    * disabled/empty/zero so their published parameter commitments stay unchanged.
@@ -688,6 +692,546 @@ export type VerificationParamsV1 = Message<"task.v1.VerificationParamsV1"> & {
    * @generated from field: uint32 anchor_position_beacon_blocks = 43;
    */
   anchorPositionBeaconBlocks: number;
+
+  /**
+   * Master switch of the V1 protocol. While false the chain behaves exactly as
+   * before these fields existed. True requires schema_version >= 3 and
+   * HubParamsV2.dispatch_weight.stakeless_admission == false.
+   *
+   * @generated from field: bool v1_protocol_enabled = 44;
+   */
+  v1ProtocolEnabled: boolean;
+
+  /**
+   * Longest wait, counted from receipt height + 2, for the proposer beacons
+   * that seed a draw.
+   *
+   * @generated from field: uint64 max_vrf_wait_blocks = 45;
+   */
+  maxVrfWaitBlocks: bigint;
+
+  /**
+   * Distinct block proposers whose beacons are combined: 2, or 1 only on a
+   * chain with a single bonded validator.
+   *
+   * @generated from field: uint32 min_distinct_vrf_proposers = 46;
+   */
+  minDistinctVrfProposers: number;
+
+  /**
+   * Blocks a slow-channel receipt waits for the Task Builder billing check.
+   *
+   * @generated from field: uint64 slow_receipt_check_window_blocks = 47;
+   */
+  slowReceiptCheckWindowBlocks: bigint;
+
+  /**
+   * Unchecked slow-channel receipts one Worker may hold per settlement period.
+   *
+   * @generated from field: uint32 max_unattested_slow_receipts_per_period = 48;
+   */
+  maxUnattestedSlowReceiptsPerPeriod: number;
+
+  /**
+   * Draws EndBlock performs per block.
+   *
+   * @generated from field: uint32 max_draws_per_block = 49;
+   */
+  maxDrawsPerBlock: number;
+
+  /**
+   * Audit rate before the Worker's period revenue reaches its floor tier.
+   *
+   * @generated from field: uint32 tier2_audit_rate_bps = 50;
+   */
+  tier2AuditRateBps: number;
+
+  /**
+   * Steady-state audit rate.
+   *
+   * @generated from field: uint32 tier3_audit_rate_bps = 51;
+   */
+  tier3AuditRateBps: number;
+
+  /**
+   * Floor tier threshold of a model without its own override.
+   *
+   * @generated from field: shared.v1.Amount default_floor_tier_amount = 52;
+   */
+  defaultFloorTierAmount?: Amount | undefined;
+
+  /**
+   * Share of the Worker network fee routed to the audit pool.
+   *
+   * @generated from field: uint32 audit_pool_network_fee_share_bps = 53;
+   */
+  auditPoolNetworkFeeShareBps: number;
+
+  /**
+   * Audit pool balance the automatic top-up restores.
+   *
+   * @generated from field: shared.v1.Amount audit_pool_target_reserve = 54;
+   */
+  auditPoolTargetReserve?: Amount | undefined;
+
+  /**
+   * Most the Treasury tops the audit pool up by in one block.
+   *
+   * @generated from field: shared.v1.Amount audit_pool_auto_topup_max_per_block = 55;
+   */
+  auditPoolAutoTopupMaxPerBlock?: Amount | undefined;
+
+  /**
+   * Blocks without any Task Builder transaction after which the outage clock
+   * pauses by itself. Greater than twice builder_heartbeat_interval_blocks.
+   *
+   * @generated from field: uint64 builder_silent_outage_threshold_blocks = 56;
+   */
+  builderSilentOutageThresholdBlocks: bigint;
+
+  /**
+   * Cap on the outage extension one task may use, shared by C1, C2 and C3.
+   *
+   * @generated from field: uint64 outage_extension_max_blocks = 57;
+   */
+  outageExtensionMaxBlocks: bigint;
+
+  /**
+   * Randomly drawn audits per gray window of one Worker and model.
+   *
+   * @generated from field: uint32 gray_window_size = 58;
+   */
+  grayWindowSize: number;
+
+  /**
+   * Honest gray rate of a model without its own value.
+   *
+   * @generated from field: uint32 default_gray_rate_honest_bps = 59;
+   */
+  defaultGrayRateHonestBps: number;
+
+  /**
+   * A gray window with more GRAY audits than this opens a gray review.
+   *
+   * @generated from field: uint32 default_gray_window_trigger_count = 60;
+   */
+  defaultGrayWindowTriggerCount: number;
+
+  /**
+   * Bound on the false trigger probability of one gray window, in ppm.
+   *
+   * @generated from field: uint32 max_gray_false_trigger_ppm = 61;
+   */
+  maxGrayFalseTriggerPpm: number;
+
+  /**
+   * Probe orders of one gray review, and of one gray watch batch.
+   *
+   * @generated from field: uint32 gray_probe_orders = 62;
+   */
+  grayProbeOrders: number;
+
+  /**
+   * A gray review with more bad probes than this records a sporadic hit.
+   *
+   * @generated from field: uint32 default_gray_probe_trigger_count = 63;
+   */
+  defaultGrayProbeTriggerCount: number;
+
+  /**
+   * Deadline of a gray review; it only releases the unbonding gate.
+   *
+   * @generated from field: uint64 gray_review_max_blocks = 64;
+   */
+  grayReviewMaxBlocks: bigint;
+
+  /**
+   * Length of the gray watch.
+   *
+   * @generated from field: uint64 gray_watch_blocks = 65;
+   */
+  grayWatchBlocks: bigint;
+
+  /**
+   * Share of the Worker's traffic the Task Builder probes during the watch.
+   *
+   * @generated from field: uint32 gray_watch_probe_rate_bps = 66;
+   */
+  grayWatchProbeRateBps: number;
+
+  /**
+   * Most probe batches one gray watch can run.
+   *
+   * @generated from field: uint32 gray_watch_max_batches = 67;
+   */
+  grayWatchMaxBatches: number;
+
+  /**
+   * A gray watch batch with more bad probes than this records a sporadic hit.
+   *
+   * @generated from field: uint32 default_gray_watch_trigger_count = 68;
+   */
+  defaultGrayWatchTriggerCount: number;
+
+  /**
+   * Orders audited after a hard reject.
+   *
+   * @generated from field: uint32 escalation_orders = 69;
+   */
+  escalationOrders: number;
+
+  /**
+   * Phase NATURAL of an escalation.
+   *
+   * @generated from field: uint64 escalation_window_blocks = 70;
+   */
+  escalationWindowBlocks: bigint;
+
+  /**
+   * Phase SUPPLEMENT of an escalation.
+   *
+   * @generated from field: uint64 escalation_supplement_blocks = 71;
+   */
+  escalationSupplementBlocks: bigint;
+
+  /**
+   * Sporadic hits inside cheat_rolling_window_blocks that confirm a cheat.
+   *
+   * @generated from field: uint32 sporadic_hit_cheat_threshold = 72;
+   */
+  sporadicHitCheatThreshold: number;
+
+  /**
+   * Rolling window of the transition ladder and of the sporadic hits.
+   *
+   * @generated from field: uint64 cheat_rolling_window_blocks = 73;
+   */
+  cheatRollingWindowBlocks: bigint;
+
+  /**
+   * Transition ladder: slash of the first, second and third confirmed cheat.
+   *
+   * @generated from field: uint32 transition_cheat_slash_tier1_bps = 74;
+   */
+  transitionCheatSlashTier1Bps: number;
+
+  /**
+   * @generated from field: uint32 transition_cheat_slash_tier2_bps = 75;
+   */
+  transitionCheatSlashTier2Bps: number;
+
+  /**
+   * @generated from field: uint32 transition_cheat_slash_tier3_bps = 76;
+   */
+  transitionCheatSlashTier3Bps: number;
+
+  /**
+   * Transition ladder: stop after the first and the second confirmed cheat,
+   * counted from the confirmation height.
+   *
+   * @generated from field: uint64 transition_cheat_jail_tier1_blocks = 77;
+   */
+  transitionCheatJailTier1Blocks: bigint;
+
+  /**
+   * @generated from field: uint64 transition_cheat_jail_tier2_blocks = 78;
+   */
+  transitionCheatJailTier2Blocks: bigint;
+
+  /**
+   * Slash of the first undelivered material inside the 30-day window.
+   *
+   * @generated from field: uint32 late_unsubmitted_slash_tier1_bps = 79;
+   */
+  lateUnsubmittedSlashTier1Bps: number;
+
+  /**
+   * Rolling window of the undelivered materials.
+   *
+   * @generated from field: uint64 late_unsubmitted_window_blocks = 80;
+   */
+  lateUnsubmittedWindowBlocks: bigint;
+
+  /**
+   * Publication window after a V1 batch closes.
+   *
+   * @generated from field: uint64 batch_publication_window_blocks = 81;
+   */
+  batchPublicationWindowBlocks: bigint;
+
+  /**
+   * Cadence of the probe commitment roots.
+   *
+   * @generated from field: uint64 probe_root_cadence_blocks = 82;
+   */
+  probeRootCadenceBlocks: bigint;
+
+  /**
+   * Validity of a probe commitment root.
+   *
+   * @generated from field: uint64 probe_root_ttl_blocks = 83;
+   */
+  probeRootTtlBlocks: bigint;
+
+  /**
+   * Rolling window of the probe refusals.
+   *
+   * @generated from field: uint64 probe_refusal_window_blocks = 84;
+   */
+  probeRefusalWindowBlocks: bigint;
+
+  /**
+   * Probe refusals inside the window that count as one late submission.
+   *
+   * @generated from field: uint32 probe_refusal_threshold = 85;
+   */
+  probeRefusalThreshold: number;
+
+  /**
+   * V1 protocol, C3: Verifier panel, reference group and Verifier faults.
+   * Independent Verifier entities a (model, environment class) pool needs,
+   * idle, for a purely random panel; below it the reference group takes the
+   * majority of the panel.
+   *
+   * @generated from field: uint32 min_independent_verifiers_pure = 86;
+   */
+  minIndependentVerifiersPure: number;
+
+  /**
+   * Substitute Verifiers drawn with a purely random panel.
+   *
+   * @generated from field: uint32 backup_verifier_count = 87;
+   */
+  backupVerifierCount: number;
+
+  /**
+   * Worker upload window after the draw.
+   *
+   * @generated from field: uint64 upload_window_blocks = 88;
+   */
+  uploadWindowBlocks: bigint;
+
+  /**
+   * Worker re-upload window after a corrupt-material ruling.
+   *
+   * @generated from field: uint64 reupload_window_blocks = 89;
+   */
+  reuploadWindowBlocks: bigint;
+
+  /**
+   * Whole verification window after the material is locked.
+   *
+   * @generated from field: uint64 verify_window_blocks = 90;
+   */
+  verifyWindowBlocks: bigint;
+
+  /**
+   * Commit window of the three primary Verifiers after the material lock.
+   *
+   * @generated from field: uint64 primary_commit_window_blocks = 91;
+   */
+  primaryCommitWindowBlocks: bigint;
+
+  /**
+   * Commit window of a substitute after it is woken.
+   *
+   * @generated from field: uint64 backup_commit_window_blocks = 92;
+   */
+  backupCommitWindowBlocks: bigint;
+
+  /**
+   * Window the reference group has for an arbitration.
+   *
+   * @generated from field: uint64 reference_window_blocks = 93;
+   */
+  referenceWindowBlocks: bigint;
+
+  /**
+   * Reference arbitration fee as a share of the three-seat panel fee.
+   *
+   * @generated from field: uint32 reference_arb_fee_bps_of_panel = 94;
+   */
+  referenceArbFeeBpsOfPanel: number;
+
+  /**
+   * Highest in-flight verification count a Verifier may declare.
+   *
+   * @generated from field: uint32 max_verifier_inflight_cap = 95;
+   */
+  maxVerifierInflightCap: number;
+
+  /**
+   * Floor of the reference backlog that pauses new dispatch of a (model,
+   * environment class).
+   *
+   * @generated from field: uint32 min_ref_backlog_pause_floor = 96;
+   */
+  minRefBacklogPauseFloor: number;
+
+  /**
+   * Propagation grace of a dispatch pause, against the order's
+   * earliest_submit_height.
+   *
+   * @generated from field: uint64 pause_propagation_grace_blocks = 97;
+   */
+  pausePropagationGraceBlocks: bigint;
+
+  /**
+   * Slash of a Verifier's first revealed wrong vote inside the window.
+   *
+   * @generated from field: uint32 verifier_wrong_vote_slash_tier1_bps = 98;
+   */
+  verifierWrongVoteSlashTier1Bps: number;
+
+  /**
+   * Rolling window of the revealed wrong votes.
+   *
+   * @generated from field: uint64 verifier_wrong_vote_window_blocks = 99;
+   */
+  verifierWrongVoteWindowBlocks: bigint;
+
+  /**
+   * Suspension after a revealed wrong vote or an escalated unrevealed commit.
+   *
+   * @generated from field: uint64 verifier_wrong_vote_suspend_blocks = 100;
+   */
+  verifierWrongVoteSuspendBlocks: bigint;
+
+  /**
+   * Missed periods inside the miss window that are not charged.
+   *
+   * @generated from field: uint32 verifier_miss_free_periods = 101;
+   */
+  verifierMissFreePeriods: number;
+
+  /**
+   * Slash of every further missed period inside the window.
+   *
+   * @generated from field: uint32 verifier_miss_slash_bps = 102;
+   */
+  verifierMissSlashBps: number;
+
+  /**
+   * Rolling window of the missed periods.
+   *
+   * @generated from field: uint64 verifier_miss_window_blocks = 103;
+   */
+  verifierMissWindowBlocks: bigint;
+
+  /**
+   * Suspension after consecutive misses or a missed period.
+   *
+   * @generated from field: uint64 verifier_miss_suspend_blocks = 104;
+   */
+  verifierMissSuspendBlocks: bigint;
+
+  /**
+   * Consecutive missed seats that suspend a Verifier.
+   *
+   * @generated from field: uint32 verifier_consecutive_miss_evict = 105;
+   */
+  verifierConsecutiveMissEvict: number;
+
+  /**
+   * V1 protocol, C4 (106, 107; 108-115 reserved for C4).
+   * Largest output (bytes) the Task Builder relays inline instead of through
+   * the output bucket. Read by Nexus and Cortex; the chain only checks its range.
+   *
+   * @generated from field: uint64 inline_output_max_bytes = 106;
+   */
+  inlineOutputMaxBytes: bigint;
+
+  /**
+   * Largest input (bytes) pushed inline with the dispatch instead of through
+   * presigned storage. Read by Nexus and Cortex; the chain only checks its range.
+   *
+   * @generated from field: uint64 inline_input_max_bytes = 107;
+   */
+  inlineInputMaxBytes: bigint;
+
+  /**
+   * V1 protocol, C6 (126, 127).
+   * Allowed deviation, in basis points (with a 500 ms floor), between the audio
+   * container/frame-header duration scanned by the Task Builder and the
+   * duration reported on the Worker's receipt (C6, tag 126). 10..2000 when the
+   * V1 protocol is enabled.
+   *
+   * @generated from field: uint32 audio_duration_header_tolerance_bps = 126;
+   */
+  audioDurationHeaderToleranceBps: number;
+
+  /**
+   * Longest billing quantity, in milliseconds, a V1 speech receipt may state
+   * (C6, tag 127). For a SPEECH_GENERATION or SPEECH_TRANSCRIPTION task the
+   * receipt's generated_token_count is the audio duration in milliseconds, so
+   * the chain checks it against this bound instead of max_output_tokens.
+   * 1000..86400000 when the V1 protocol is enabled.
+   *
+   * @generated from field: uint64 speech_max_billing_duration_ms = 127;
+   */
+  speechMaxBillingDurationMs: bigint;
+
+  /**
+   * Interval at which an idle Task Builder sends MsgBuilderHeartbeat.
+   *
+   * @generated from field: uint64 builder_heartbeat_interval_blocks = 150;
+   */
+  builderHeartbeatIntervalBlocks: bigint;
+
+  /**
+   * Longest a settlement is held for a missing Task Builder billing check; at
+   * expiry the task is refunded to the user in full.
+   *
+   * @generated from field: uint64 billing_attest_max_hold_blocks = 151;
+   */
+  billingAttestMaxHoldBlocks: bigint;
+
+  /**
+   * Treasury balance the automatic audit pool top-up never draws below.
+   *
+   * @generated from field: shared.v1.Amount audit_pool_treasury_min_reserve = 152;
+   */
+  auditPoolTreasuryMinReserve?: Amount | undefined;
+
+  /**
+   * V1 protocol, C2.
+   * Security review multisig that may CANCEL or HOLD a pending cheat effect
+   * (never APPLY); empty leaves the decision to x/gov alone.
+   *
+   * @generated from field: string cheat_review_authority = 170;
+   */
+  cheatReviewAuthority: string;
+
+  /**
+   * Hard cap on the life of one audit, counted from its draw height.
+   *
+   * @generated from field: uint64 max_audit_lifecycle_blocks = 171;
+   */
+  maxAuditLifecycleBlocks: bigint;
+
+  /**
+   * V1 protocol, C3.
+   * Idle entities of a (model, environment class) pool, as a share of its
+   * active entities, a purely random panel needs (R3-07).
+   *
+   * @generated from field: uint32 min_avail_entity_share_bps_pure = 190;
+   */
+  minAvailEntityShareBpsPure: number;
+
+  /**
+   * In-flight verification cap of a Verifier that declared none.
+   *
+   * @generated from field: uint32 default_verifier_max_concurrent = 191;
+   */
+  defaultVerifierMaxConcurrent: number;
+
+  /**
+   * Every panel is reference-majority (no purely random panel). It stays on
+   * until the persistent entity graph is in place.
+   *
+   * @generated from field: bool force_reference_majority = 192;
+   */
+  forceReferenceMajority: boolean;
 };
 
 /**
@@ -825,6 +1369,43 @@ export type TaskCleanupParamsV1 = Message<"task.v1.TaskCleanupParamsV1"> & {
    * @generated from field: uint32 max_task_failure_class_prune_items_per_block = 7;
    */
   maxTaskFailureClassPruneItemsPerBlock: number;
+
+  /**
+   * V1 protocol, C1; framed only when TaskParamsV1.schema_version >= 3.
+   * Revenue tree nodes EndBlock removes per block.
+   *
+   * @generated from field: uint32 max_fenwick_prune_nodes_per_block = 8;
+   */
+  maxFenwickPruneNodesPerBlock: number;
+
+  /**
+   * V1 protocol, C2; framed only when TaskParamsV1.schema_version >= 3.
+   * Probe roots EndBlock removes per block.
+   *
+   * @generated from field: uint32 max_probe_root_prune_per_block = 9;
+   */
+  maxProbeRootPrunePerBlock: number;
+
+  /**
+   * Ended Worker batches and audit subsidy rows EndBlock removes per block.
+   *
+   * @generated from field: uint32 max_worker_batch_prune_per_block = 10;
+   */
+  maxWorkerBatchPrunePerBlock: number;
+
+  /**
+   * Expired Worker fault ledger entries EndBlock removes per block.
+   *
+   * @generated from field: uint32 max_v1_fault_ledger_prune_per_block = 11;
+   */
+  maxV1FaultLedgerPrunePerBlock: number;
+
+  /**
+   * Verifier arrears EndBlock pays per block.
+   *
+   * @generated from field: uint32 max_arrears_payouts_per_block = 12;
+   */
+  maxArrearsPayoutsPerBlock: number;
 };
 
 /**
@@ -859,6 +1440,18 @@ export type BatchParamsV1 = Message<"task.v1.BatchParamsV1"> & {
    * @generated from field: uint64 max_batch_result_bytes = 4;
    */
   maxBatchResultBytes: bigint;
+
+  /**
+   * V1 protocol, C1; framed only when TaskParamsV1.schema_version >= 3.
+   *
+   * @generated from field: uint32 max_batch_receipt_items = 5;
+   */
+  maxBatchReceiptItems: number;
+
+  /**
+   * @generated from field: uint64 max_batch_receipt_bytes = 6;
+   */
+  maxBatchReceiptBytes: bigint;
 };
 
 /**

@@ -47,7 +47,7 @@ export { fanOutToEndpoints, TaskBuilderAllEndpointsFailedError } from './transpo
 export { SETTLEMENT_ITEM_KINDS, deriveSettlementItems, settlementItemsTotal, checkSettlement } from './transport/settlement-items';
 export type { SettlementItem, SettlementItemKind, SettlementPlanAmounts, TaskSettlementView, SettlementCheck } from './transport/settlement-items';
 export type { BuilderRejection } from './transport/fan-out-submit';
-export { nexusIngressTransport, nexusTransportOptions, PinnedHttpsAgent, sharedPinnedHttpsAgent, prewarmNexusConnections, DEFAULT_PREWARM_CONNECTIONS, MAX_PREWARM_CONNECTIONS, tlsPubkeyHashOfCertificate, isTLSPubkeyMismatch, tlsPubkeyHashRequiredByEnv, insecureHttpAllowedByEnv, NEXUS_TLS_PUBKEY_MISMATCH } from './transport/nexus-tls';
+export { nexusIngressTransport, nexusTransportOptions, PinnedHttpsAgent, sharedPinnedHttpsAgent, prewarmNexusConnections, DEFAULT_PREWARM_CONNECTIONS, MAX_PREWARM_CONNECTIONS, DEFAULT_HTTP2_REPROBE_MS, tlsPubkeyHashOfCertificate, isTLSPubkeyMismatch, tlsPubkeyHashRequiredByEnv, insecureHttpAllowedByEnv, NEXUS_TLS_PUBKEY_MISMATCH } from './transport/nexus-tls';
 export type { NexusTransportPolicy, PrewarmNexusOptions } from './transport/nexus-tls';
 export type { NexusTransportOptions } from './transport/nexus-tls';
 export type { EndpointLike, AcceptedLike, FanOutResult, FanOutResultItem } from './transport/fan-out-submit';
@@ -442,9 +442,10 @@ export type {
   VerifyDispatchDrawParams,
 } from './output/dispatch-draw';
 export { ECVRF_PUBLIC_KEY_BYTES, ECVRF_PROOF_BYTES, ECVRF_OUTPUT_BYTES, ecvrfVerify, ecvrfEncodeToCurve } from './codec/ecvrf';
-export { confirmOutputWithReceipt } from './output/output-confirmation';
+export { confirmOutputWithReceipt, verifyStreamCheckpointOutput } from './output/output-confirmation';
 export type {
   ConfirmOutputWithReceiptInput,
+  VerifyStreamCheckpointInput,
   ConfirmedOutputEvent,
 } from './output/output-confirmation';
 export {
@@ -658,6 +659,8 @@ export type { DispatchRecoveryPolicy, DispatchRecoveryPort } from './transport/d
 export {
   DEFAULT_FAST_HEIGHT_TTL_MS,
   DEFAULT_FAST_MAX_STALE_HEIGHT_MS,
+  DEFAULT_FAST_METADATA_TTL_MS,
+  DEFAULT_FAST_SEQUENCE_LOCK_TIMEOUT_MS,
   DEFAULT_FAST_ORDER_LIFETIME_BLOCKS,
   FastInferenceSession,
 } from './fast-session';
@@ -665,6 +668,8 @@ export type {
   FastBuilderStreamClient,
   FastTaskTelemetry,
   FastWarmupResult,
+  FastOpenOrderParams,
+  FastOpenOrderOutcome,
   FastStreamTaskParams,
   FastTaskStream,
   FastTaskResult,

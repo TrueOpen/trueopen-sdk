@@ -385,6 +385,207 @@ describe('openTask retries under the same idempotency key (issue #7)', () => {
     await expect(w.client.openTaskWithRecovery(PARAMS, { maxAttempts: 2, maxPolls: 1, pollIntervalMs: 0 }))
       .rejects.toMatchObject({ code: 'SDK_LOCAL_IDEMPOTENCY_SEQUENCE_CONSUMED' });
   });
+
+  it('[R5-SDK-02] openTaskWithRecovery re-sign recognizes an earlier signed version A1 broadcast on chain (and guards via acceptedInputHash even if previousTaskHashes was stripped)', async () => {
+    const store = spyStore();
+    const w = world({ store });
+    // Attempt 1 sends A1 (H1 at height 1000); dishonest Builder withholds A1 and replies DISPATCH_NOT_READY.
+    w.state.answer = new ConnectError('NEXUS_INGRESS_DISPATCH_NOT_READY: wait', Code.FailedPrecondition, undefined, [
+      { desc: OpenTaskResponseSchema, value: { dispatchAvailableHeight: 1_001n } },
+    ]);
+    let firstTaskHash = '';
+    w.state.after = () => {
+      firstTaskHash = store.records.get('order-1')!.taskHash;
+      w.state.latest = 1_001n;
+      // On Attempt 2 (A2, H2 at height 1001), dishonest Builder broadcasts A1 (H1) onto chain and rejects A2!
+      w.state.answer = new ConnectError('NEXUS_INGRESS_ORDER_LOCKED: sequence 0 locked', Code.FailedPrecondition);
+      w.state.after = () => {
+        const tid = deriveTaskId(SESSION, 0n);
+        w.state.tasks.set(tid, {
+          view: 'active',
+          taskId: tid,
+          acceptedTaskHash: firstTaskHash,
+          acceptedInputHash: hash32Text(sha256(PAYLOAD)),
+          winnerWorker: USER,
+          orderSequence: 0n,
+        } as ChainTaskSnapshot);
+        w.state.nextSeq = 1n;
+        w.state.after = undefined;
+      };
+    };
+
+    await expect(
+      w.client.openTaskWithRecovery(PARAMS, { maxAttempts: 2, maxPolls: 2, pollIntervalMs: 0 }),
+    ).rejects.toMatchObject({ code: 'NEXUS_INGRESS_ORDER_LOCKED' });
+
+    const latestRec = store.records.get('order-1')!;
+    expect(latestRec.taskHash).not.toBe(firstTaskHash);
+    expect(latestRec.previousTaskHashes).toEqual([firstTaskHash]);
+    expect(checkSentOrderRecord('order-1', latestRec)).toBe(latestRec);
+
+    // 1. Subsequent retry with the same key (`openTask` AND `openTaskWithRecovery`, even on compacted `terminal` view)
+    // matches `firstTaskHash` in `previousTaskHashes` and returns `RECORDED` with `taskHash: firstTaskHash`!
+    const headersBefore = w.headers.length;
+    const recRes1 = await w.client.openTask(PARAMS);
+    expect(recRes1).toMatchObject({
+      accepted: true,
+      status: OpenTaskStatusV1.RECORDED,
+      taskHash: firstTaskHash,
+      orderSequence: 0n,
+    });
+    expect(w.headers).toHaveLength(headersBefore);
+
+    const tid0 = deriveTaskId(SESSION, 0n);
+    w.state.tasks.set(tid0, {
+      view: 'terminal',
+      terminalPhase: 'SETTLED',
+      taskId: tid0,
+      acceptedTaskHash: firstTaskHash,
+      winnerWorker: USER,
+      orderSequence: 0n,
+    } as ChainTaskSnapshot);
+    const recRes2 = await w.client.openTaskWithRecovery(PARAMS, { maxAttempts: 2, maxPolls: 1, pollIntervalMs: 0 });
+    expect(recRes2).toMatchObject({
+      accepted: true,
+      status: OpenTaskStatusV1.RECORDED,
+      taskHash: firstTaskHash,
+      orderSequence: 0n,
+    });
+    expect(w.headers).toHaveLength(headersBefore);
+
+    // 2. Defense-in-depth (`acceptedInputHash`): simulate an external custom store that dropped `previousTaskHashes`.
+    const { previousTaskHashes: _dropped, ...strippedRec } = latestRec;
+    void _dropped;
+    store.records.set('order-1', strippedRec);
+    w.state.tasks.set(tid0, {
+      view: 'active',
+      taskId: tid0,
+      acceptedTaskHash: firstTaskHash,
+      acceptedInputHash: hash32Text(sha256(PAYLOAD)),
+      winnerWorker: USER,
+      orderSequence: 0n,
+    } as ChainTaskSnapshot);
+
+    const guardedErr = (await w.client.openTask(PARAMS).catch((e: unknown) => e)) as TrueOpenError;
+    expect(guardedErr.code).toBe('SDK_LOCAL_IDEMPOTENCY_SEQUENCE_CONSUMED');
+    expect(guardedErr.details).toMatchObject({
+      idempotencyKey: 'order-1',
+      orderSequence: 0n,
+      taskHash: firstTaskHash,
+      recordedTaskHash: latestRec.taskHash,
+      sameInputHash: true,
+      compactedTerminalView: false,
+      provenHashConflict: false,
+    });
+    expect(guardedErr.userAction).toMatch(/do not submit under a new idempotency key/i);
+
+    // 3. [R6-SDK-02] When `previousTaskHashes` was stripped by a custom store AND the task compacted to `view: 'terminal'`
+    // (no `acceptedInputHash`), `provenHashConflict` MUST remain `false` (`compactedTerminalView: true`) so SDK never
+    // treats an unproven compacted hash mismatch as a proven collision!
+    w.state.tasks.set(tid0, {
+      view: 'terminal',
+      terminalPhase: 'SETTLED',
+      taskId: tid0,
+      acceptedTaskHash: firstTaskHash,
+      winnerWorker: USER,
+      orderSequence: 0n,
+    } as ChainTaskSnapshot);
+    const terminalGuardedErr = (await w.client.openTask(PARAMS).catch((e: unknown) => e)) as TrueOpenError;
+    expect(terminalGuardedErr.code).toBe('SDK_LOCAL_IDEMPOTENCY_SEQUENCE_CONSUMED');
+    expect(terminalGuardedErr.details).toMatchObject({
+      idempotencyKey: 'order-1',
+      orderSequence: 0n,
+      taskHash: firstTaskHash,
+      recordedTaskHash: latestRec.taskHash,
+      sameInputHash: false,
+      compactedTerminalView: true,
+      provenHashConflict: false,
+    });
+    expect(terminalGuardedErr.userAction).toMatch(/terminal tasks omit accepted_input_hash/i);
+  });
+
+  it('[R6-SDK-01] waitForAdmission recognizes an earlier signed version A1 broadcast on chain after openTaskWithRecovery acks A2 (never falsely returning superseded)', async () => {
+    const store = spyStore();
+    const w = world({ store });
+    let firstTaskHash = '';
+    // Attempt 1 (`A1` at height 1000): dishonest Builder holds `A1` and replies `DISPATCH_NOT_READY`.
+    w.state.answer = new ConnectError('NEXUS_INGRESS_DISPATCH_NOT_READY: wait', Code.FailedPrecondition, undefined, [
+      { desc: OpenTaskResponseSchema, value: { dispatchAvailableHeight: 1_001n } },
+    ]);
+    w.state.after = () => {
+      firstTaskHash = store.records.get('order-1')!.taskHash;
+      w.state.latest = 1_001n;
+      // Attempt 2 (`A2` at height 1001): dishonest Builder ACKS `A2`, yet broadcasts `A1` (`firstTaskHash`) onto chain!
+      w.state.answer = 'ack';
+      w.state.after = () => {
+        const tid = deriveTaskId(SESSION, 0n);
+        w.state.tasks.set(tid, {
+          view: 'active',
+          taskId: tid,
+          acceptedTaskHash: firstTaskHash,
+          acceptedInputHash: hash32Text(sha256(PAYLOAD)),
+          winnerWorker: USER,
+          orderSequence: 0n,
+        } as ChainTaskSnapshot);
+        w.state.nextSeq = 1n;
+        w.state.after = undefined;
+      };
+    };
+
+    const res = (await w.client.openTaskWithRecovery(PARAMS, {
+      maxAttempts: 3,
+      maxPolls: 3,
+      pollIntervalMs: 0,
+    })) as Awaited<ReturnType<TrueOpenClient['openTask']>>;
+    expect(res.accepted).toBe(true);
+    expect(res.taskHash).not.toBe(firstTaskHash);
+
+    // 1. `waitForAdmission(res)` matches `firstTaskHash` via `previousTaskHashes` and returns `accepted` (with `taskHash: firstTaskHash`), NEVER `superseded`!
+    const adm1 = await w.client.waitForAdmission(res, { pollIntervalMs: 5, timeoutMs: 500 });
+    expect(adm1).toEqual({
+      kind: 'accepted',
+      taskId: res.taskId,
+      taskHash: firstTaskHash,
+    });
+
+    // 2. Consistent with `openTask(PARAMS)` returning `RECORDED` with `taskHash: firstTaskHash`!
+    const recRes = await w.client.openTask(PARAMS);
+    expect(recRes).toMatchObject({
+      accepted: true,
+      status: OpenTaskStatusV1.RECORDED,
+      taskHash: firstTaskHash,
+    });
+
+    // 3. Even if a custom store dropped `previousTaskHashes`, `waitForAdmission(res)` STILL returns `accepted` via `acceptedInputHash`!
+    const latestRec = store.records.get('order-1')!;
+    const { previousTaskHashes: _drop, ...stripped } = latestRec;
+    void _drop;
+    store.records.set('order-1', stripped);
+    const adm2 = await w.client.waitForAdmission(res, { pollIntervalMs: 5, timeoutMs: 500 });
+    expect(adm2).toEqual({
+      kind: 'accepted',
+      taskId: res.taskId,
+      taskHash: firstTaskHash,
+    });
+
+    // 4. Conversely, if sequence 0n on chain genuinely holds a DIFFERENT order (different `taskHash` AND different `acceptedInputHash`),
+    // `waitForAdmission(res)` continues to return `superseded`!
+    const tid0 = deriveTaskId(SESSION, 0n);
+    w.state.tasks.set(tid0, {
+      view: 'active',
+      taskId: tid0,
+      acceptedTaskHash: hexOf(0xcc),
+      acceptedInputHash: hexOf(0xdd),
+      winnerWorker: USER,
+      orderSequence: 0n,
+    } as ChainTaskSnapshot);
+    const admSuperseded = await w.client.waitForAdmission(res, { pollIntervalMs: 5, timeoutMs: 500 });
+    expect(admSuperseded).toEqual({
+      kind: 'superseded',
+      taskId: res.taskId,
+      chainTaskHash: hexOf(0xcc),
+    });
+  });
 });
 
 describe('openTaskInputForSignedOrder', () => {

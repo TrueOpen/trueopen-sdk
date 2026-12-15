@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { create } from '@bufbuild/protobuf';
@@ -38,6 +38,9 @@ const V2_WASM_PATH = resolve(
   'circuits/shield/build/shield_joinsplit_v2_js/shield_joinsplit_v2.wasm',
 );
 const V2_ZKEY_PATH = resolve(REPO_ROOT, 'circuits/shield/build/shield_joinsplit_v2_final.zkey');
+// The V2 circuit is built locally (circuits/shield/build is not committed); without it the
+// proof this test makes cannot run, as in shielded-session-manager.test.ts.
+const HAS_LOCAL_V2_BUILD = existsSync(V2_WASM_PATH) && existsSync(V2_ZKEY_PATH);
 
 function bech32Addr(fillByte: number): string {
   return bech32.encode('trueopen', bech32.toWords(new Uint8Array(20).fill(fillByte)));
@@ -51,7 +54,7 @@ describe('CLI Shield Wallet Store, Incremental Sync & Anonymous Session Key Pers
     }
   });
 
-  it(
+  it.skipIf(!HAS_LOCAL_V2_BUILD)(
     'initializes 0600 scrypt+AES-256-GCM store, rejects wrong passphrase, syncs deposit + auto-refund notes incrementally, proves V2 CreateShieldedSession, and persists unlinkable sessionKey',
     async () => {
       const dir = mkdtempSync(join(tmpdir(), 'trueopen-cli-shield-'));
@@ -238,4 +241,127 @@ describe('CLI Shield Wallet Store, Incremental Sync & Anonymous Session Key Pers
     },
     120_000,
   );
+
+  it('[R3-SDK-06] keeps RPC /block_results refund-event discovery disabled by default in cmdShieldSync unless --discover-refund-events is explicitly enabled', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'trueopen-cli-shield-r3-06-'));
+    tempDirs.push(dir);
+
+    const secret = generateShieldSpendSecret();
+    const secretFile = join(dir, 'sk.hex');
+    writeFileSync(secretFile, `0x${toHex(secret)}\n`, { mode: 0o600 });
+
+    const depositAddress = bech32Addr(0x49);
+    const chainId = 'trueopen-localnet-1';
+    const env = { TRUEOPEN_SHIELD_PASSPHRASE: 'correct-horse-battery-staple' };
+
+    const cfgDefault = resolveConfig(
+      {
+        stateDir: join(dir, 'state-default'),
+        chainId,
+        restUrl: 'http://127.0.0.1:1317',
+        rpcUrl: 'http://127.0.0.1:26657',
+        json: true,
+      },
+      env,
+    );
+    await cmdShieldInit(cfgDefault, { depositAddress, secretFile }, env);
+
+    const cfgOptIn = resolveConfig(
+      {
+        stateDir: join(dir, 'state-optin'),
+        chainId,
+        restUrl: 'http://127.0.0.1:1317',
+        rpcUrl: 'http://127.0.0.1:26657',
+        json: true,
+      },
+      env,
+    );
+    await cmdShieldInit(cfgOptIn, { depositAddress, secretFile }, env);
+
+    const keys = deriveShieldKeys(secret);
+    const vk = deriveShieldViewingKey(secret);
+    const refundSessionId = `0x${'dd'.repeat(32)}`;
+    const rhoRefund = generateNoteRandomness();
+    const refundSalt = shieldRefundSaltV1(chainId, refundSessionId, 1n).fr253;
+    const cmRefund = deriveNoteCommitment(
+      450_000n,
+      deriveOwnerBinding(depositAddress, deriveNoteSecret(keys.pk, rhoRefund)),
+      refundSalt,
+    );
+    // Pre-created session refund memo has placeholder amount 0n:
+    const memoRefundZero = encryptShieldMemo(vk, {
+      noteKind: SHIELD_MEMO_NOTE_KIND.REFUND,
+      amount: 0n,
+      rho: rhoRefund,
+    });
+
+    const requestedUrls: string[] = [];
+    const mockFetch: ShieldFetchLike = async (url: string) => {
+      requestedUrls.push(url);
+      if (url.includes('/TrueOpen/shield/v1/notes')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              notes: [
+                {
+                  leaf_index: '0',
+                  note_commitment: hash32Text(cmRefund),
+                  inserted_height: '77',
+                  encrypted_memo: bytesToBase64(memoRefundZero),
+                  refund_provenance: {
+                    session_id: refundSessionId,
+                    payout_seq: '1',
+                  },
+                },
+              ],
+              page: { next_page_token: '' },
+            };
+          },
+        };
+      }
+      if (url.includes('/block_results?height=77')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              result: {
+                finalize_block_events: [
+                  {
+                    type: 'shield.v1.EventShieldRefundNoteInserted',
+                    attributes: [
+                      { key: 'session_id', value: JSON.stringify(refundSessionId) },
+                      { key: 'payout_seq', value: '"1"' },
+                      { key: 'leaf_index', value: '"0"' },
+                      { key: 'amount', value: '{"atomic_units":"450000"}' },
+                    ],
+                  },
+                ],
+              },
+            };
+          },
+        };
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    };
+
+    // 1. Default `shield sync` (without `discoverRefundEvents: true`) MUST NOT query `/block_results` even when `rpcUrl` is configured!
+    const resDefault = (await cmdShieldSync(cfgDefault, {}, { fetch: mockFetch, env })) as {
+      spendableBalance: string;
+    };
+    expect(requestedUrls.some((u) => u.includes('/block_results'))).toBe(false);
+    expect(resDefault.spendableBalance).toBe('0');
+
+    // 2. Explicit opt-in `discoverRefundEvents: true` (`--discover-refund-events`) queries `/block_results?height=77` and recovers 450,000!
+    requestedUrls.length = 0;
+    const resOptIn = (await cmdShieldSync(
+      cfgOptIn,
+      { discoverRefundEvents: true },
+      { fetch: mockFetch, env },
+    )) as { spendableBalance: string };
+    expect(requestedUrls.some((u) => u.includes('/block_results?height=77'))).toBe(true);
+    expect(resOptIn.spendableBalance).toBe('450000');
+  });
 });

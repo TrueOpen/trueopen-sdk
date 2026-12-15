@@ -101,6 +101,7 @@ import {
   confirmAssistantMessageWithReceipt,
   deriveAssistantMessage,
   deriveAssistantStream,
+  deriveFinVerifiedAssistantMessage,
   type DerivedViewOptions,
 } from './toolcall/assistant-view';
 import { BUILTIN_TOOL_CALL_PARSERS, resolveToolCalling, type ToolCallRegistry } from './toolcall/registry';
@@ -542,6 +543,8 @@ export interface OpenTaskParams {
   readonly orderWindow?: OrderWindowOffsets;
   /** Internal: the task_hash of the rejected order these params retry (set by retryParams). */
   readonly [REJECTED_TASK_HASH]?: string;
+  /** Internal: the idempotency_key under which the order that produced these retryParams was recorded (`R6-SDK-01`). */
+  readonly [SOURCE_IDEMPOTENCY_KEY]?: string;
 }
 
 /** An order window as offsets from the latest height (OpenTaskParams.orderWindow). May be negative. */
@@ -554,6 +557,8 @@ export interface OrderWindowOffsets {
 const READ_SESSION: unique symbol = Symbol('trueopen.readSession');
 /** Internal: the BuilderSet recovery read with its context, used for routing when it is the context's set. */
 const READ_BUILDER_SET: unique symbol = Symbol('trueopen.readBuilderSet');
+/** Internal: record written by the initial attempt before a stale-BuilderSet re-sign (`R5-SDK-02`). */
+const PRIOR_RECORD: unique symbol = Symbol('trueopen.priorRecord');
 
 /** The order's own fields of an OpenTaskResult: what sendOpenTask adds the Builders' outcome to. */
 type SentOrderFields = Pick<
@@ -577,6 +582,7 @@ type SentOrderFields = Pick<
 type InternalOpenTaskParams = OpenTaskParams & {
   readonly [READ_SESSION]?: StreamStateView | undefined;
   readonly [READ_BUILDER_SET]?: BuilderSetSnapshot | undefined;
+  readonly [PRIOR_RECORD]?: SentOrderRecord | undefined;
 };
 
 /**
@@ -584,6 +590,9 @@ type InternalOpenTaskParams = OpenTaskParams & {
  * params (`{ ...retry, orderSigner: 'wallet' }`) keeps it while it stays out of the public API.
  */
 const REJECTED_TASK_HASH: unique symbol = Symbol('trueopen.rejectedTaskHash');
+
+/** Internal: carries the source `idempotencyKey` on `OpenTaskResult.retryParams` for `waitForAdmission` (`R6-SDK-01`). */
+const SOURCE_IDEMPOTENCY_KEY: unique symbol = Symbol('trueopen.sourceIdempotencyKey');
 
 /**
  * The first accepted ack's fields stay at the top level for compatibility; `builders` has
@@ -680,9 +689,13 @@ export interface RejectionDiagnosis {
 
 /** What waitForAdmission found on chain. */
 export type AdmissionOutcome =
-  /** The chain has the task with this order's task_hash. */
-  | { readonly kind: 'accepted'; readonly taskId: string }
-  /** The chain has a task for this task_id with a different task_hash: another order took the sequence. */
+  /**
+   * The chain admitted this order (either the latest signed `res.taskHash` or an earlier signed
+   * version of the same request after an `openTaskWithRecovery` / stale-`BuilderSet` re-sign; when
+   * an earlier version landed on chain, `taskHash` reports that admitted on-chain `task_hash`).
+   */
+  | { readonly kind: 'accepted'; readonly taskId: string; readonly taskHash?: string }
+  /** The chain has a task for this task_id from a different order: another order took the sequence. */
   | { readonly kind: 'superseded'; readonly taskId: string; readonly chainTaskHash: string }
   /**
    * Every Builder that acked the order reported it rejected (or timed out), or the latest
@@ -1013,6 +1026,12 @@ export interface StreamBeforeRecordOptions {
    */
   readonly modelId?: string;
   readonly profileVersion?: number | bigint;
+  /**
+   * When `true`, emit a Worker-signature-verified `fin` (`recorded: false`) immediately instead
+   * of holding it until `MsgRecordDispatch` lands on chain. The caller is then responsible for
+   * tracking on-chain admission and `InferReceipt` reconciliation in the background.
+   */
+  readonly allowUnrecordedFin?: boolean;
 }
 
 /**
@@ -1042,6 +1061,8 @@ export type OutputStreamEvent =
        * chunk also confirms every earlier chunk of the same attempt.
        */
       readonly recorded?: boolean;
+      /** Cumulative generated token count carried on `OutputChunkV1` (> 0 when reported by Cortex/Nexus). */
+      readonly cumulativeGeneratedTokens?: bigint;
     }
   | {
       readonly kind: 'fin';
@@ -1058,6 +1079,8 @@ export type OutputStreamEvent =
       readonly finishReason: FinishReasonV1;
       /** Set to `true` when recovered directly from terminal on-chain task output (`NEXUS_OUTPUT_EXPIRED`). */
       readonly recorded?: boolean;
+      /** Cumulative generated token count carried on `OutputChunkV1` (> 0 when reported by Cortex/Nexus). */
+      readonly cumulativeGeneratedTokens?: bigint;
     }
   | {
       readonly kind: 'fin';
@@ -1071,6 +1094,8 @@ export type OutputStreamEvent =
       readonly finishReason: undefined;
       /** Set to `true` when recovered directly from terminal on-chain task output (`NEXUS_OUTPUT_EXPIRED`). */
       readonly recorded?: boolean;
+      /** Cumulative generated token count carried on `OutputChunkV1` (> 0 when reported by Cortex/Nexus). */
+      readonly cumulativeGeneratedTokens?: bigint;
     };
 
 export interface ConfirmOutputParams {
@@ -1157,6 +1182,11 @@ export interface AssistantTurnParams extends Omit<StreamOutputParams, 'taskHash'
   readonly receiptPollIntervalMs?: number;
   /** Aborts the wait for the receipt. */
   readonly signal?: AbortSignal;
+  /**
+   * When `true`, emit `confirmed` immediately once the Worker-signed `OutputFinV1` and MMR
+   * checkpoint verify at stream end without blocking on `waitForReceipt` or `waitForOutputTrustAnchors`.
+   */
+  readonly deferReceiptConfirmation?: boolean;
 }
 
 /**
@@ -1168,7 +1198,12 @@ export type AssistantTurnEvent =
   | { readonly kind: 'content'; readonly text: string }
   /** The dispatch attempt was voided (Phase 1): discard the reasoning and content shown so far. */
   | { readonly kind: 'reset' }
-  | { readonly kind: 'confirmed'; readonly message: ConfirmedAssistantMessage };
+  | {
+      readonly kind: 'confirmed';
+      readonly message: ConfirmedAssistantMessage;
+      readonly pendingOnChain?: boolean;
+      readonly generatedTokens?: number;
+    };
 
 /**
  * The tool parser used when the profile has none, or this build cannot vouch for it: the output
@@ -1254,6 +1289,7 @@ interface SharedClientInternals {
   readonly prewarmedServiceKeys: Map<string, { readonly read: Promise<ServiceKeyBinding>; readonly at: number }>;
 }
 
+/** Upper bound on reusing a prewarmed Builder service key; a shorter chainReadCache TTL bounds it further. */
 const PREWARMED_SERVICE_KEY_TTL_MS = 30_000;
 
 export class TrueOpenClient {
@@ -1466,7 +1502,7 @@ export class TrueOpenClient {
       for (const b of params.builders) {
         const k = `${PARTICIPANT_TYPE.BUILDER}/${b}`;
         const hit = this.prewarmedServiceKeys.get(k);
-        if (hit === undefined || now - hit.at > PREWARMED_SERVICE_KEY_TTL_MS) {
+        if (hit === undefined || now - hit.at > this.prewarmedServiceKeyTtlMs()) {
           const read = hub.getCurrentServiceKey.call(hub, PARTICIPANT_TYPE.BUILDER, b);
           this.prewarmedServiceKeys.set(k, { read, at: now });
           read.catch(() => {
@@ -1526,6 +1562,14 @@ export class TrueOpenClient {
     const seen = this.observedHeight;
     if (seen !== undefined && Date.now() - seen.at <= RECENT_HEIGHT_MAX_AGE_MS) return seen.height;
     return this.latestHeight(what);
+  }
+
+  /**
+   * How long a prewarmed Builder service key is reused: never longer than the chain read cache
+   * keeps the other static reads (config.chainReadCache.ttlMs), so one TTL bounds every reused read.
+   */
+  private prewarmedServiceKeyTtlMs(): number {
+    return Math.min(PREWARMED_SERVICE_KEY_TTL_MS, this.readCache?.ttlMs ?? PREWARMED_SERVICE_KEY_TTL_MS);
   }
 
   /** Drops every result config.chainReadCache holds, and the dispatch draw reads streamOutput's beforeRecord keeps. */
@@ -2103,6 +2147,18 @@ export class TrueOpenClient {
       // match the context or lacks the dispatching Builder is caught before signing: see
       // routableContext.)
       if (params.context !== undefined || !isStaleBuilderSetRefusal(err)) throw err;
+      // [R5-SDK-02] If the first attempt recorded `A1` at sequence `N` before the Builder replied
+      // `BUILDER_SET_STALE`, pin `orderSequence` to `N` (never advancing to `N+1` when a dishonest
+      // Builder already broadcast `A1` onto the chain) and short-circuit to `recordedOrderResult`
+      // inside `submitOpenTask` if `stream.nextExpectedSequence > N`.
+      const recordedFirst = await this.readOpenTaskRecord(params.idempotencyKey);
+      if (recordedFirst !== undefined) {
+        return this.submitWithFreshReadsOnError({
+          ...params,
+          orderSequence: params.orderSequence ?? BigInt(recordedFirst.orderSequence),
+          [PRIOR_RECORD]: recordedFirst,
+        });
+      }
       return this.submitWithFreshReadsOnError(params);
     }
   }
@@ -2137,7 +2193,13 @@ export class TrueOpenClient {
         `the order recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} expired at height ${orderExpireHeight} ` +
           `(latest ${head}) and the chain has not recorded it: no Builder accepts it any more`,
         {
-          details: { orderExpireHeight, latestHeight: head, orderSequence, taskHash: record.taskHash },
+          details: {
+            idempotencyKey: record.idempotencyKey,
+            orderExpireHeight,
+            latestHeight: head,
+            orderSequence,
+            taskHash: record.taskHash,
+          },
           userAction:
             "send a re-signed order with the first result's retryParams (they carry a new idempotency key, <key>#retry<n>); " +
             'a re-signed order has a new task_hash, so it cannot reuse this key',
@@ -2222,39 +2284,76 @@ export class TrueOpenClient {
         'SDK_LOCAL_TRUST_ANCHORS_UNCONFIGURED',
         `the chain moved past order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)}; ` +
           'config.taskReader is required to tell whether that sequence holds this order',
-        { details: { orderSequence, taskHash: record.taskHash } },
+        { details: { idempotencyKey: record.idempotencyKey, orderSequence, taskHash: record.taskHash } },
       );
     }
-    let chainTaskHash: string | undefined;
+    let task: ChainTaskSnapshot | undefined;
     try {
-      const task = await reader.queryTask(record.taskId);
-      if (task.taskId !== record.taskId) throw new TrueOpenError('DATA', 'DATA_TASK_SEQUENCE_MISMATCH', 'QueryTask returned another task');
-      chainTaskHash = task.acceptedTaskHash;
+      const queried = await reader.queryTask(record.taskId);
+      if (queried.taskId !== record.taskId) {
+        throw new TrueOpenError('DATA', 'DATA_TASK_SEQUENCE_MISMATCH', 'QueryTask returned another task');
+      }
+      task = queried;
     } catch (err) {
-      // No task for a consumed sequence: a MsgCancelOrder took it.
+      // No task for a consumed sequence: a MsgCancelOrder took it, or taskReader lagged.
       if (!isTaskNotFound(err)) throw err;
     }
-    if (chainTaskHash !== record.taskHash) {
+    // [R5-SDK-02, R6-SDK-01 & R6-SDK-02] Shared matching rule (`classifyRecordedTaskMatch`) used by
+    // both `recordedOrderResult` and `waitForAdmission`:
+    const match =
+      task !== undefined && isHash32Text(task.acceptedTaskHash)
+        ? classifyRecordedTaskMatch(task, record.taskHash, record.previousTaskHashes, record.inputHash)
+        : undefined;
+    if (match?.kind !== 'exact-version') {
+      const chainTaskHash = task?.acceptedTaskHash;
+      const chainInputHash = task?.acceptedInputHash;
+      const hasConflictHash = typeof chainTaskHash === 'string' && chainTaskHash !== '';
+      const sameInputHash = match?.kind === 'same-input-hash';
+      const compactedTerminalView = match?.kind === 'unproven-terminal-mismatch';
+      const provenHashConflict = match?.kind === 'different-order';
       throw new TrueOpenError(
         'SDK_LOCAL',
         'SDK_LOCAL_IDEMPOTENCY_SEQUENCE_CONSUMED',
-        `order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} was consumed by ` +
-          (chainTaskHash === undefined ? 'a cancel (the chain has no task for it)' : `another order (task_hash ${chainTaskHash})`) +
-          `, not by the recorded order ${record.taskHash}`,
+        sameInputHash
+          ? `order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} holds on-chain task ${record.taskId} with the same accepted_input_hash (${record.inputHash}) under an earlier signed task_hash ${chainTaskHash} (latest recorded ${record.taskHash})`
+          : compactedTerminalView
+            ? `order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} holds compacted terminal task ${record.taskId} (task_hash ${chainTaskHash}, latest recorded ${record.taskHash}) without accepted_input_hash to disambiguate`
+            : hasConflictHash
+              ? `order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)} was consumed by another order (task_hash ${chainTaskHash}), not by the recorded order ${record.taskHash}`
+              : `chain next_expected_sequence advanced past order_sequence ${orderSequence} recorded under idempotency_key ${JSON.stringify(record.idempotencyKey)}, while task ${record.taskId} is not yet observable via taskReader (possible indexer lag or on-chain cancel)`,
         {
           category: 'conflict',
-          details: { orderSequence, taskHash: chainTaskHash, recordedTaskHash: record.taskHash },
-          userAction: 'place the order again under a new idempotency key (it takes the next free sequence)',
+          details: {
+            idempotencyKey: record.idempotencyKey,
+            orderSequence,
+            taskHash: chainTaskHash,
+            recordedTaskHash: record.taskHash,
+            ...(chainInputHash !== undefined ? { acceptedInputHash: chainInputHash } : {}),
+            recordedInputHash: record.inputHash,
+            sameInputHash,
+            compactedTerminalView,
+            provenHashConflict,
+          },
+          userAction: sameInputHash
+            ? `inspect on-chain task ${record.taskId} (task_hash ${chainTaskHash}) before placing any new order: it carries the same accepted_input_hash and is likely an earlier signed version of this request; do not submit under a new idempotency key unless that task belongs to a separate request`
+            : compactedTerminalView
+              ? `inspect compacted on-chain task ${record.taskId} (task_hash ${chainTaskHash}) before placing any new order: terminal tasks omit accepted_input_hash, so if a custom OpenTaskStore dropped previousTaskHashes this task may already be an earlier signed version of this request`
+              : hasConflictHash
+                ? 'place the order again under a new idempotency key (it takes the next free sequence)'
+                : 'retry with the same idempotency key first in case taskReader lagged behind querySession; only use a new idempotency key after confirming the sequence was cancelled on chain',
         },
       );
     }
+    const fields = recordedOrderFields(params, record);
     return {
       sessionId: record.sessionId,
       accepted: true,
       reason: '',
       status: OpenTaskStatusV1.RECORDED,
       ...(stream.boundBuilder ? { boundBuilder: stream.boundBuilder } : {}),
-      ...recordedOrderFields(params, record),
+      ...fields,
+      taskHash: match.taskHash,
+      retryParams: { ...fields.retryParams, [REJECTED_TASK_HASH]: match.taskHash },
       endpointsTried: 0,
       builders: [],
       unresolvedBuilders: [],
@@ -2356,7 +2455,7 @@ export class TrueOpenClient {
 
   private async submitOpenTask(input: InternalOpenTaskParams, destination?: string): Promise<OpenTaskResult> {
     // The reads recovery hands over stay out of the params (and so out of retryParams).
-    const { [READ_SESSION]: readSession, [READ_BUILDER_SET]: callerSet, ...params } = input;
+    const { [READ_SESSION]: readSession, [READ_BUILDER_SET]: callerSet, [PRIOR_RECORD]: priorRecord, ...params } = input;
     const { ingressTransportFactory } = this.cfg;
     const rawHub = this.cfg.hub;
     const hub = this.orderHub;
@@ -2398,6 +2497,9 @@ export class TrueOpenClient {
         : this.resolveOrderContext(),
       callerContext && params.expiryHeight === undefined ? this.recentLatestHeight('the OpenTask expiry') : undefined,
     ]);
+    if (priorRecord !== undefined && stream.nextExpectedSequence > BigInt(priorRecord.orderSequence)) {
+      return this.recordedOrderResult(params, priorRecord, stream);
+    }
     if (stream.status === 'CLOSED' || stream.pendingWithdrawKind === 'CLOSE') {
       throw local('SDK_LOCAL_SESSION_CLOSING', `session ${params.sessionId} is closed or has a pending close`);
     }
@@ -2484,7 +2586,10 @@ export class TrueOpenClient {
     if (registered !== undefined) checkSessionKeySpendCap(stream, order.maxFee.atomicUnits);
     const taskId = deriveTaskId(params.sessionId, orderSequence);
     const inputHash = hash32Text(order.inputHash);
-    await this.checkIdempotencyKey(params.idempotencyKey, inputHash);
+    const prevRecord = await this.checkIdempotencyKey(params.idempotencyKey, inputHash);
+    if (prevRecord !== undefined && stream.nextExpectedSequence > BigInt(prevRecord.orderSequence)) {
+      return this.recordedOrderResult(params, prevRecord, stream);
+    }
     // expiry must be a block height: nexus interprets values >= 1e12 as unix milliseconds and rejects them.
     // The envelope is signed now, so its expiry counts from the current head. A context the caller
     // (or recovery, moving to another Builder) passes in may be many blocks old: counting from its
@@ -2548,6 +2653,18 @@ export class TrueOpenClient {
     });
 
     const orderSignedBy = registered !== undefined ? 'session-key' : 'wallet';
+    const previousTaskHashes: string[] = [];
+    if (
+      prevRecord !== undefined &&
+      prevRecord.sessionId === params.sessionId &&
+      prevRecord.orderSequence === orderSequence.toString()
+    ) {
+      for (const h of [...(prevRecord.previousTaskHashes ?? []), prevRecord.taskHash]) {
+        if (h !== built.taskHash && !previousTaskHashes.includes(h)) {
+          previousTaskHashes.push(h);
+        }
+      }
+    }
     return this.sendOpenTask({
       params,
       built,
@@ -2555,7 +2672,8 @@ export class TrueOpenClient {
       registered,
       ...(destination !== undefined ? { destination } : {}),
       // Written before the first byte is sent: a retry under this key then resends this exact
-      // order (or finds it on chain). A recovery re-sign overwrites it with the latest version.
+      // order (or finds it on chain). A recovery re-sign overwrites it with the latest version
+      // while retaining earlier signed `task_hash` values in `previousTaskHashes` (`R5-SDK-02`).
       record: {
         version: SENT_ORDER_RECORD_VERSION,
         idempotencyKey: params.idempotencyKey,
@@ -2578,6 +2696,7 @@ export class TrueOpenClient {
         orderSignedBy,
         ...(registered !== undefined ? { orderSignerAddress: toHex(registered.address) } : {}),
         context: contextToRecord(ctx),
+        ...(previousTaskHashes.length > 0 ? { previousTaskHashes } : {}),
       },
       order: {
         taskId,
@@ -2907,26 +3026,56 @@ export class TrueOpenClient {
       if (r === 'abort') throw aborted();
       return r as T;
     };
+    const sourceKey = sourceIdempotencyKeyOf(res.retryParams);
+    const resInputHash = hash32Text(sha256(res.retryParams.order.payload));
     // A task without a valid accepted task_hash decides nothing yet (keep polling).
-    const decided = (task: ChainTaskSnapshot): AdmissionOutcome | undefined =>
-      !isHash32Text(task.acceptedTaskHash)
-        ? undefined
-        : task.acceptedTaskHash === res.taskHash
+    const decided = async (task: ChainTaskSnapshot): Promise<AdmissionOutcome | undefined> => {
+      if (!isHash32Text(task.acceptedTaskHash)) return undefined;
+      if (task.acceptedTaskHash === res.taskHash) return { kind: 'accepted', taskId };
+      // [R6-SDK-01] Apply the exact same `classifyRecordedTaskMatch` rule as `recordedOrderResult`:
+      // if `res` came from a re-sign (`openTaskWithRecovery` or stale-`BuilderSet` retry) and a
+      // dishonest Builder acked `A2` (`res.taskHash`) while broadcasting the earlier version `A1`,
+      // report `accepted` (carrying the on-chain `taskHash`) instead of `superseded`.
+      const rawRecord = sourceKey !== undefined ? await race(this.readOpenTaskRecord(sourceKey)) : undefined;
+      const record =
+        rawRecord !== undefined &&
+        rawRecord.sessionId === sessionId &&
+        rawRecord.orderSequence === res.orderSequence.toString()
+          ? rawRecord
+          : undefined;
+      const match = classifyRecordedTaskMatch(
+        task,
+        res.taskHash,
+        record?.previousTaskHashes,
+        record?.inputHash ?? resInputHash,
+      );
+      if (match.kind === 'exact-version' || match.kind === 'same-input-hash') {
+        return match.taskHash === res.taskHash
           ? { kind: 'accepted', taskId }
-          : { kind: 'superseded', taskId, chainTaskHash: task.acceptedTaskHash };
+          : { kind: 'accepted', taskId, taskHash: match.taskHash };
+      }
+      return { kind: 'superseded', taskId, chainTaskHash: match.taskHash };
+    };
     // No task for task_id, and either every acked Builder reported or the order's deadline has
     // passed: read the session and diagnose. Undefined when a re-read finds a task with no
     // valid hash yet (keep polling).
     const rejected = async (): Promise<AdmissionOutcome | undefined> => {
+      // The reports this decision rests on. A replayed journal can arrive in more than one burst:
+      // an ORDER_RECEIVED of a later version landing while the reads below run means the reports
+      // were the previous attempt's, so nothing is decided on them (keep polling).
+      const genAtDecision = reportGen;
+      const events = [...reports.values()];
+      const reportsChanged = (): boolean => !deadlineAtRead && reportGen !== genAtDecision;
       const session = await race(this.cfg.chain.querySession(sessionId));
       const sequenceFree = session.nextExpectedSequence === res.orderSequence;
       if (!sequenceFree) {
         // The sequence moved on: perhaps this very order was admitted after the read above.
         const again = await race(this.readAdmittedTask(taskReader, taskId));
-        if (again !== undefined) return decided(again);
+        if (again !== undefined) return await decided(again);
       }
       const reason = await race(this.rejectionReason(res, session));
-      const diagnosis: RejectionDiagnosis = { sequenceFree, reason, events: [...reports.values()], session };
+      if (reportsChanged()) return undefined;
+      const diagnosis: RejectionDiagnosis = { sequenceFree, reason, events, session };
       let retry: OpenTaskParams = res.retryParams;
       if (!sequenceFree) {
         const { orderSequence: _, ...rest } = retry;
@@ -2954,7 +3103,7 @@ export class TrueOpenClient {
       for (;;) {
         const task = await race(read);
         if (task !== undefined) {
-          const out = decided(task);
+          const out = await decided(task);
           if (out !== undefined) return out;
         } else if (deadlineAtRead || (acked.length > 0 && reports.size === acked.length && genAtRead === reportGen)) {
           const out = await rejected();
@@ -4106,7 +4255,7 @@ export class TrueOpenClient {
       const cache = new Map<string, Promise<ServiceKeyBinding>>();
       const nowPrewarm = Date.now();
       for (const [k, entry] of this.prewarmedServiceKeys.entries()) {
-        if (nowPrewarm - entry.at <= PREWARMED_SERVICE_KEY_TTL_MS) {
+        if (nowPrewarm - entry.at <= this.prewarmedServiceKeyTtlMs()) {
           cache.set(k, entry.read);
         }
       }
@@ -4117,7 +4266,13 @@ export class TrueOpenClient {
           if (read === undefined) {
             read = hub.getCurrentServiceKey!.call(hub, pt, addr);
             cache.set(k, read);
-            read.catch(() => { if (cache.get(k) === read) cache.delete(k); });
+            if (this.readCache !== undefined) {
+              this.prewarmedServiceKeys.set(k, { read, at: Date.now() });
+            }
+            read.catch(() => {
+              if (cache.get(k) === read) cache.delete(k);
+              if (this.prewarmedServiceKeys.get(k)?.read === read) this.prewarmedServiceKeys.delete(k);
+            });
           }
           return read;
         },
@@ -4619,6 +4774,7 @@ export class TrueOpenClient {
                   : (frameText = new FrameTextDecoder(v))).next(c.text),
                 mmrRoot: Uint8Array.from(c.mmrRoot),
                 ...(recorded !== undefined ? { recorded } : {}),
+                ...(c.cumulativeGeneratedTokens > 0n ? { cumulativeGeneratedTokens: c.cumulativeGeneratedTokens } : {}),
               };
               continue;
             }
@@ -4677,7 +4833,7 @@ export class TrueOpenClient {
                   }
                 }
               }
-              if (recorded === false) {
+              if (recorded === false && before?.allowUnrecordedFin !== true) {
                 // beforeRecord: the output is complete, but `fin` waits until the chain records
                 // this attempt. Keep reading: the Builder still sends the record status.
                 heldFin = true;
@@ -4728,13 +4884,34 @@ export class TrueOpenClient {
           }
           failures.push(`${source.id}: ${msg}`);
         } finally {
-          // Order matters: call return() first to let the generator wind down, then abort() to cut
-          // the underlying connection. Even the one that received fin must be aborted -- keep-alive
-          // would otherwise leave it sitting in the idle pool; that doesn't block process exit, but
-          // a short-lived process never gets to reuse it, so it's just occupying the peer's connection.
           life.signal.removeEventListener('abort', onLifeEnd);
-          void iterator.return?.().catch(() => undefined);
-          abort.abort();
+          if (sawFin && !life.signal.aborted) {
+            // Drain the trailing server-stream EOF before aborting so HTTP/1.1 keep-alive sockets
+            // return cleanly to the idle pool; fall back to abort after 25ms (unref'd so short-lived
+            // CLI processes never hang) if the peer keeps the stream open after Fin. Only a clean
+            // EOF may skip the abort: iterator.return() alone does not close the underlying
+            // request, so a peer that sends one more frame (a replayed record status, say) and
+            // keeps the stream open would otherwise hold it until the peer ends it.
+            const fallbackTimer = setTimeout(() => {
+              void iterator.return?.().catch(() => undefined);
+              abort.abort();
+            }, 25);
+            fallbackTimer.unref?.();
+            void iterator
+              .next()
+              .then((trailing) => {
+                clearTimeout(fallbackTimer);
+                void iterator.return?.().catch(() => undefined);
+                if (trailing.done !== true) abort.abort();
+              })
+              .catch(() => {
+                clearTimeout(fallbackTimer);
+                abort.abort();
+              });
+          } else {
+            void iterator.return?.().catch(() => undefined);
+            abort.abort();
+          }
         }
         if (sawOutputExpired && this.cfg.taskReader !== undefined) {
           try {
@@ -4790,12 +4967,16 @@ export class TrueOpenClient {
         return;
       }
       if (p.ack !== false && verifier !== undefined && verifier.leafCount > 0n) {
-        await finSource.ingress.ackOutput({ sessionId: p.sessionId, taskId: p.taskId, lastSeq: verifier.resumeAfterSeq });
+        if (recorded === false) {
+          void Promise.resolve(finSource.ingress.ackOutput({ sessionId: p.sessionId, taskId: p.taskId, lastSeq: verifier.resumeAfterSeq })).catch(() => undefined);
+        } else {
+          await finSource.ingress.ackOutput({ sessionId: p.sessionId, taskId: p.taskId, lastSeq: verifier.resumeAfterSeq });
+        }
       }
       // After the ack, not before: `break`ing on the fin event runs the generator's cleanup
       // path, so anything left after the yield never executes. Acking first makes the caller's
       // loop shape irrelevant to whether delivery progress is reported.
-      yield { kind: 'fin', attested: true, finishReason };
+      yield { kind: 'fin', attested: true, finishReason, ...(recorded === false ? { recorded: false } : {}) };
     } finally {
       p.signal?.removeEventListener('abort', onAbort);
       for (const cleanup of cleanups) cleanup();
@@ -5048,11 +5229,13 @@ export class TrueOpenClient {
         },
       });
     } else if (got.receipt !== undefined) {
+      // Committed bytes verified against on-chain InferReceipt, but no Worker-signed Fin was stored:
+      // never fabricate FinishReasonV1.EOS_TOKEN ('stop') for an unattested termination reason.
       items.push({
         event: {
           kind: 'fin',
-          attested: true,
-          finishReason: FinishReasonV1.EOS_TOKEN,
+          attested: false,
+          finishReason: undefined,
           recorded: true,
         },
       });
@@ -5155,7 +5338,8 @@ export class TrueOpenClient {
   }
 
   private async profileParsersOf(modelId: string, profileVersion: bigint): Promise<ProfileParsers> {
-    const getProfile = this.cfg.hub?.getProfile?.bind(this.cfg.hub);
+    const hub = this.orderHub ?? this.cfg.hub;
+    const getProfile = hub?.getProfile?.bind(hub);
     if (getProfile === undefined) {
       throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_PROFILE_UNREADABLE', 'resolving the profile parsers needs config.hub with getProfile');
     }
@@ -5193,9 +5377,14 @@ export class TrueOpenClient {
     // the caller's waitForAnchors / pendingAnchors / admissionWait / beforeRecord apply, and
     // without any of them the stream waits for the chain (waitForAnchors with this session).
     const waits = p.waitForAnchors !== undefined || p.pendingAnchors !== undefined || p.admissionWait !== undefined || p.beforeRecord !== undefined;
+    const deferReceipt = p.deferReceiptConfirmation === true;
     let checkpoint: OutputStreamVerifierCheckpoint | undefined;
+    let maxGeneratedTokens = 0n;
     const source = this.streamOutput({
       ...p,
+      ...(deferReceipt && p.beforeRecord !== undefined
+        ? { beforeRecord: { ...p.beforeRecord, allowUnrecordedFin: true } }
+        : {}),
       ...(waits ? {} : { waitForAnchors: { sessionId: p.sessionId, ...(p.signal !== undefined ? { signal: p.signal } : {}) } }),
       onCheckpoint: async (c) => {
         checkpoint = c;
@@ -5218,13 +5407,48 @@ export class TrueOpenClient {
       throw e;
     }
     async function* events(): AsyncIterable<OutputStreamEvent> {
-      for (let step = await first; step.done !== true; step = await source.next()) yield step.value;
+      for (let step = await first; step.done !== true; step = await source.next()) {
+        if (step.value.kind === 'reset') {
+          maxGeneratedTokens = 0n;
+        } else if (
+          step.value.kind === 'chunk' &&
+          step.value.cumulativeGeneratedTokens !== undefined &&
+          step.value.cumulativeGeneratedTokens > maxGeneratedTokens
+        ) {
+          maxGeneratedTokens = step.value.cumulativeGeneratedTokens;
+        }
+        yield step.value;
+      }
     }
     for await (const e of deriveAssistantStream(events(), opts)) {
       // A provisional call is not executable and is not handed out; the confirmed list follows.
       if (e.kind === 'reasoning' || e.kind === 'content' || e.kind === 'reset') yield e;
     }
     if (checkpoint === undefined) throw dataError('DATA_OUTPUT_STREAM_EMPTY', `output stream for task ${p.taskId} verified no frame`);
+
+    if (deferReceipt) {
+      const signedTaskHash =
+        checkpoint.taskHash.length === 32
+          ? hash32Text(checkpoint.taskHash)
+          : p.beforeRecord !== undefined
+            ? hash32Text(strictHash32('beforeRecord.taskHash', p.beforeRecord.taskHash))
+            : '';
+      yield {
+        kind: 'confirmed',
+        message: deriveFinVerifiedAssistantMessage(
+          {
+            chainId: this.cfg.chainId,
+            taskId: p.taskId,
+            taskHash: signedTaskHash,
+            checkpoint,
+          },
+          opts,
+        ),
+        pendingOnChain: true,
+        ...(maxGeneratedTokens > 0n ? { generatedTokens: Number(maxGeneratedTokens) } : {}),
+      };
+      return;
+    }
 
     const receipt = await this.waitForReceipt(reader, p);
     // The receipt names the attempt that counts; read the chain's task_hash and ticket now, not
@@ -5251,10 +5475,14 @@ export class TrueOpenClient {
     if (p.toolCallParser !== undefined) {
       return { toolCallParser: p.toolCallParser, ...(p.reasoningParser !== undefined ? { reasoningParser: p.reasoningParser } : {}) };
     }
+    const fromBefore =
+      p.beforeRecord?.modelId !== undefined && p.beforeRecord?.profileVersion !== undefined
+        ? { modelId: p.beforeRecord.modelId, profileVersion: p.beforeRecord.profileVersion }
+        : undefined;
     const fromOrder = p.beforeRecord !== undefined && 'retryParams' in p.beforeRecord
       ? (p.beforeRecord as unknown as OpenTaskResult).retryParams.order
       : undefined;
-    const model = p.model ?? (fromOrder !== undefined ? { modelId: fromOrder.modelId, profileVersion: fromOrder.profileVersion } : undefined);
+    const model = p.model ?? fromBefore ?? (fromOrder !== undefined ? { modelId: fromOrder.modelId, profileVersion: fromOrder.profileVersion } : undefined);
     if (model !== undefined) return this.profileParsersOf(model.modelId, BigInt(model.profileVersion));
     const task = await this.waitForChainTask(reader, p);
     return this.profileParsersOf(task.modelId, task.profileVersion);
@@ -5733,11 +5961,13 @@ export class TrueOpenClient {
    * unflagged `globalThis.crypto`) and to `globalThis.crypto` in browsers, which covers both
    * without importing a Node built-in into the browser bundle.
    */
-  private async checkIdempotencyKey(key: string, inputHash: string): Promise<void> {
-    const first = (await this.readOpenTaskRecord(key))?.inputHash;
+  private async checkIdempotencyKey(key: string, inputHash: string): Promise<SentOrderRecord | undefined> {
+    const firstRecord = await this.readOpenTaskRecord(key);
+    const first = firstRecord?.inputHash;
     if (first !== undefined && first !== inputHash) {
       throw keyReused(key, `was first used with input_hash ${first}, not ${inputHash}`);
     }
+    return firstRecord;
   }
 
   /** The order recorded under `key` (config.openTaskStore), checked. */
@@ -5957,6 +6187,53 @@ export function nextRetryIdempotencyKey(key: string): string {
   return m === null ? `${key}#retry1` : `${m[1]}#retry${BigInt(m[2]!) + 1n}`;
 }
 
+type RecordedTaskMatch =
+  | { readonly kind: 'exact-version'; readonly taskHash: string }
+  | { readonly kind: 'same-input-hash'; readonly taskHash: string; readonly acceptedInputHash: string }
+  | { readonly kind: 'unproven-terminal-mismatch'; readonly taskHash: string }
+  | { readonly kind: 'different-order'; readonly taskHash: string; readonly acceptedInputHash?: string };
+
+/**
+ * Shared recorded-order vs on-chain task classification used by both `recordedOrderResult` and
+ * `waitForAdmission` (`R5-SDK-02`, `R6-SDK-01`, `R6-SDK-02`).
+ */
+function classifyRecordedTaskMatch(
+  task: ChainTaskSnapshot,
+  currentTaskHash: string,
+  previousTaskHashes: readonly string[] | undefined,
+  expectedInputHash: string,
+): RecordedTaskMatch {
+  const chainTaskHash = task.acceptedTaskHash;
+  if (chainTaskHash === currentTaskHash || previousTaskHashes?.includes(chainTaskHash) === true) {
+    return { kind: 'exact-version', taskHash: chainTaskHash };
+  }
+  const chainInputHash = task.acceptedInputHash;
+  if (
+    typeof chainInputHash === 'string' &&
+    chainInputHash !== '' &&
+    chainInputHash.toLowerCase() === expectedInputHash.toLowerCase()
+  ) {
+    return { kind: 'same-input-hash', taskHash: chainTaskHash, acceptedInputHash: chainInputHash };
+  }
+  if (task.view === 'terminal' && chainInputHash === undefined) {
+    return { kind: 'unproven-terminal-mismatch', taskHash: chainTaskHash };
+  }
+  return {
+    kind: 'different-order',
+    taskHash: chainTaskHash,
+    ...(chainInputHash !== undefined ? { acceptedInputHash: chainInputHash } : {}),
+  };
+}
+
+function sourceIdempotencyKeyOf(retryParams: OpenTaskParams): string | undefined {
+  const sym = retryParams[SOURCE_IDEMPOTENCY_KEY];
+  if (typeof sym === 'string' && sym !== '') return sym;
+  const m = RETRY_SUFFIX.exec(retryParams.idempotencyKey);
+  if (m === null) return undefined;
+  const n = BigInt(m[2]!);
+  return n <= 1n ? m[1]! : `${m[1]!}#retry${n - 1n}`;
+}
+
 /** An order's params for a re-signed retry under the same sequence (OpenTaskResult.retryParams). */
 function retryParamsOf(
   params: OpenTaskParams,
@@ -5977,6 +6254,7 @@ function retryParamsOf(
       orderExpireBlocks: order.orderExpireHeight - latestHeight,
     },
     [REJECTED_TASK_HASH]: taskHash,
+    [SOURCE_IDEMPOTENCY_KEY]: params.idempotencyKey,
   };
 }
 

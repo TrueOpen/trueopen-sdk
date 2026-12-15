@@ -103,9 +103,12 @@ class FakeChain implements ChainClient {
   sessionReads = 0;
   /** Runs on each session read (e.g. the order landing between the task read and this one). */
   onSessionRead: (() => void) | undefined;
+  /** How long a session read takes (lets event-stream frames land during it); 0 = at once. */
+  sessionReadDelayMs = 0;
   async querySession(id: string): Promise<StreamStateView> {
     this.sessionReads += 1;
     this.onSessionRead?.();
+    if (this.sessionReadDelayMs > 0) await new Promise((r) => setTimeout(r, this.sessionReadDelayMs));
     return { ...this.stream, sessionId: id };
   }
   async querySessionNonce() { return { nextSessionNonce: 0n }; }
@@ -852,6 +855,33 @@ describe('waitForAdmission: a replayed journal (Nexus keeps an abandoned task\'s
     const out = await waiting;
     expect(out.kind).toBe('rejected');
     if (out.kind === 'rejected') expect(out.diagnosis.events.map((e) => e.eventCode)).toEqual(['ASSIGN_TIMEOUT']);
+  });
+});
+
+describe('waitForAdmission: a journal burst split around the decision (D9, GPU1 §8 item 6)', () => {
+  it('an ORDER_RECEIVED landing while the rejection is diagnosed voids that decision; the next report decides with it', async () => {
+    const s = setup();
+    const res = await s.client.openTask(BASE);
+    const waiting = s.client.waitForAdmission(res, { pollIntervalMs: 5, timeoutMs: 10_000 });
+    await tick(50);
+    let injected = false;
+    s.chain.sessionReadDelayMs = 20;
+    s.chain.onSessionRead = () => {
+      // The rest of a replayed journal arrives while the decision reads the session: a later
+      // version's ORDER_RECEIVED, which empties the reports the decision rests on.
+      if (injected) return;
+      injected = true;
+      for (const b of res.builders) s.builders.emit(b.address, 'ORDER_RECEIVED');
+    };
+    rejectAll(s.builders, res, 'NO_CAPACITY');
+    await tick(50);
+    rejectAll(s.builders, res, 'NO_CAPACITY');
+    const out = await waiting;
+    expect(injected).toBe(true);
+    expect(out.kind).toBe('rejected');
+    // Never decided on an emptied report set (the gateway reads an empty one as "unconfirmed" and
+    // holds the session for the whole order window).
+    if (out.kind === 'rejected') expect(out.diagnosis.events.map((e) => e.eventCode)).toEqual(['NO_CAPACITY']);
   });
 });
 

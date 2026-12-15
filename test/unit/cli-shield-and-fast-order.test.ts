@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { create } from '@bufbuild/protobuf';
@@ -38,6 +38,9 @@ const V2_WASM_PATH = resolve(
   'circuits/shield/build/shield_joinsplit_v2_js/shield_joinsplit_v2.wasm',
 );
 const V2_ZKEY_PATH = resolve(REPO_ROOT, 'circuits/shield/build/shield_joinsplit_v2_final.zkey');
+// The V2 circuit is built locally (circuits/shield/build is not committed); without it the
+// proof this test makes cannot run, as in shielded-session-manager.test.ts.
+const HAS_LOCAL_V2_BUILD = existsSync(V2_WASM_PATH) && existsSync(V2_ZKEY_PATH);
 
 function bech32Addr(fillByte: number): string {
   return bech32.encode('trueopen', bech32.toWords(new Uint8Array(20).fill(fillByte)));
@@ -51,7 +54,7 @@ describe('CLI Shield Wallet Store, Incremental Sync & Anonymous Session Key Pers
     }
   });
 
-  it(
+  it.skipIf(!HAS_LOCAL_V2_BUILD)(
     'initializes 0600 scrypt+AES-256-GCM store, rejects wrong passphrase, syncs deposit + auto-refund notes incrementally, proves V2 CreateShieldedSession, and persists unlinkable sessionKey',
     async () => {
       const dir = mkdtempSync(join(tmpdir(), 'trueopen-cli-shield-'));

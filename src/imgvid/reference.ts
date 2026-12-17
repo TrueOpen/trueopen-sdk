@@ -263,7 +263,11 @@ export const IMGVID_P1_REF_MAX_BYTES = 10 * 1024 * 1024;
  * The P1 `image-10mb` reference rule (cortex `CheckReferenceImage10MB`): not empty, at most
  * maxBytes (0: 10 MiB), a PNG, JPEG or WebP whose header gives a size in [1, maxWidth] x
  * [1, maxHeight] (0: 2048). Only the header is read here; the Builder and the Worker decode the
- * image. Returns why it fails, or undefined.
+ * image. This is a pre-screen, not the Builder's rule: they read PNG and JPEG with Go's
+ * image.DecodeConfig, which also refuses what this does not check (JPEG other than 8-bit
+ * SOF0/1/2 or with unsupported components or sampling, a non-JFIF JPEG cut before SOS, a PNG with
+ * an invalid IHDR field combination or a palette image without PLTE), and accepts fill bytes
+ * before a JPEG marker, which this refuses. Returns why it fails, or undefined.
  */
 export function checkImgvidReferenceImage10mb(b: Uint8Array, maxWidth: number, maxHeight: number, maxBytes: number): string | undefined {
   const limit = maxBytes > 0 ? maxBytes : IMGVID_P1_REF_MAX_BYTES;

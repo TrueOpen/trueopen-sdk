@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  assembleImgvidRequest,
   checkImgvidReferenceImage10mb,
+  imgvidRequestJson,
   imgvidResolveWhitelistLora,
   imgvidAllowsNullNegativePrompt,
   imgvidModelForRegistration,
@@ -14,6 +16,7 @@ import {
 } from '../../src/imgvid';
 import type { ImgvidOrderInput } from '../../src/imgvid';
 import { TASK_TYPE } from '../../src/order/task-order';
+import { TrueOpenClient } from '../../src/client';
 import { sha256 } from '../../src/codec/hash';
 import { toHex } from '../../src/util/bytes';
 
@@ -248,9 +251,17 @@ function pngHeader(w: number, h: number): Uint8Array {
   return out;
 }
 
-/** SOI, an APP0 segment and a baseline SOF0 frame header of the given size. */
+/**
+ * SOI, a JFIF APP0 segment and a baseline 8-bit one-component SOF0 frame header of the given size.
+ * With the JFIF APP0, Go's image/jpeg DecodeConfig (cortex/nexus) stops at SOF0 and returns the size,
+ * so this header-only file is accepted there too.
+ */
 function jpegHeader(w: number, h: number): Uint8Array {
-  return new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x0b, 0x08, h >> 8, h & 255, w >> 8, w & 255, 0x01, 0x01, 0x11, 0x00]);
+  return new Uint8Array([
+    0xff, 0xd8,
+    0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+    0xff, 0xc0, 0x00, 0x0b, 0x08, h >> 8, h & 255, w >> 8, w & 255, 0x01, 0x01, 0x11, 0x00,
+  ]);
 }
 
 function crc32(b: Uint8Array): number {
@@ -261,3 +272,55 @@ function crc32(b: Uint8Array): number {
   }
   return (c ^ 0xffffffff) >>> 0;
 }
+
+describe('P1 multi-image specs (n > 1)', () => {
+  const TASK = 'ab'.repeat(32);
+  const base: ImgvidOrderInput = { prompt: 'p', negativePrompt: null, seed: 3n, guidanceMilli: 7000 };
+  const two: ImgvidOrderInput = { ...base, loras: [{ sha256: WATERCOLOR, scaleMilli: 850 }, { sha256: PIXEL_ART, scaleMilli: 850 }] };
+
+  it('the full request carries n only above 1, as cortex MarshalJSON writes it', () => {
+    const one = assembleImgvidRequest({ registryJson: P1, registrationHash: P1_HASH, taskType: TASK_TYPE.IMAGE_GENERATION, workUnits: 850, taskId: TASK, input: { ...base, loras: [{ sha256: IKEA, scaleMilli: 850 }] } }).request;
+    expect(one.n).toBeUndefined();
+    expect(imgvidRequestJson(one)).not.toMatch(/"n":/);
+    const req = assembleImgvidRequest({ registryJson: P1, registrationHash: P1_HASH, taskType: TASK_TYPE.IMAGE_GENERATION, workUnits: 1500, taskId: TASK, input: two }).request;
+    expect(req.n).toBe(2);
+    expect(imgvidRequestJson(req)).toMatch(/"model":"illustrious-xl","n":2,"negative_prompt":null,/);
+  });
+
+  // prepareImgvidOrder on the P1 registration, with the chain/manifest lookup replaced by the parsed registry
+  const registered = imgvidModelForRegistration(P1, P1_HASH);
+  const client = new TrueOpenClient({
+    chainId: 'trueopen-testnet-1', userAddress: 'trueopen1jah6xx0ve056wgl3cxlxhe393ywwwyuamfl037',
+    wallet: { signTypedData: async () => new Uint8Array(65) }, chain: {} as never, ingressTransport: {} as never,
+  });
+  (client as unknown as { imgvidRegistration: unknown }).imgvidRegistration = async () => ({
+    manifest: { raw: { pricing_profile: { initial_output_price: 55_000_000n, min_order_value: 1000n, verify_ratio_bps: 1000n } } }, taskTypes: ['IMAGE_GENERATION'], registered, registryJson: P1,
+    openSpecs: registered.model.specs.filter((s) => s.workUnits !== undefined),
+  });
+  const order = (w: number, extra: Record<string, unknown>) =>
+    client.prepareImgvidOrder({ modelId: 'm', profileVersion: 1n, workUnits: w, prompt: 'p', priceBid: 55_000_000n, ...extra } as never);
+
+  it('prepareImgvidOrder refuses the 2- and 4-image specs (their multi_png result cannot be fetched yet) and keeps 0/1 LoRA', async () => {
+    await expect(order(1500, { loras: [{ loraId: 'mg_sdxl_watercolor' }, { loraId: 'mg_sdxl_pixel_art' }] }))
+      .rejects.toMatchObject({ code: 'SDK_LOCAL_IMGVID_SPEC_NOT_OPEN', message: expect.stringMatching(/makes 2 images/) });
+    await expect(order(3000, {})).rejects.toMatchObject({ code: 'SDK_LOCAL_IMGVID_SPEC_NOT_OPEN' });
+    const a = await order(750, {});
+    expect(a.input.negativePrompt).toBeNull();
+    const b = await order(850, { loras: [{ loraId: 'mg_sdxl_ikea_instructions' }] });
+    expect(b.input.loras).toEqual([{ sha256: IKEA, scaleMilli: 850 }]);
+    // a given 0 is the caller's strength, refused, not the whitelist default
+    await expect(order(850, { loras: [{ loraId: 'mg_sdxl_ikea_instructions', scaleMilli: 0 }] })).rejects.toMatchObject({ code: 'SDK_LOCAL_IMGVID_INPUT_INVALID' });
+  });
+
+  it('an entry that is both "empty" and allow_null writes "" for a left-out negative prompt', async () => {
+    const emptyForm = { ...registered.model.orderInput!, negativePrompt: 'empty' as const, allowNullNegativePrompt: true };
+    expect(imgvidAllowsNullNegativePrompt(emptyForm)).toBe(true);
+    const reg2 = { ...registered, model: { ...registered.model, orderInput: emptyForm } };
+    (client as unknown as { imgvidRegistration: unknown }).imgvidRegistration = async () => ({
+      manifest: { raw: { pricing_profile: { initial_output_price: 55_000_000n, min_order_value: 1000n, verify_ratio_bps: 1000n } } }, taskTypes: ['IMAGE_GENERATION'], registered: reg2, registryJson: P1,
+      openSpecs: reg2.model.specs.filter((s) => s.workUnits !== undefined),
+    });
+    const got = await order(750, {});
+    expect(got.input.negativePrompt).toBe('');
+  });
+});

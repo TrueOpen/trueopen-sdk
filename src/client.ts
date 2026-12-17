@@ -5811,6 +5811,13 @@ export class TrueOpenClient {
       throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_SPEC_NOT_OPEN',
         `no open spec of ${registration.registered.name} has work units ${w} (open: ${registration.openSpecs.map((s) => s.workUnits).join(', ') || 'none'})`);
     }
+    // A spec with n > 1 makes n images per order, which the Worker delivers as one multi_png JSON
+    // file; the SDK's result fetch takes a single PNG, so such an order could be paid for and not
+    // read back. Refused until multi-image results are supported.
+    if (spec.n !== undefined && spec.n > 1) {
+      throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_SPEC_NOT_OPEN',
+        `the spec with work units ${w} makes ${spec.n} images per order, which this SDK cannot fetch yet (single-image specs: ${registration.openSpecs.filter((s) => (s.n ?? 1) <= 1).map((s) => s.workUnits).join(', ') || 'none'})`);
+    }
     const taskType = imgvidTaskTypeOf(spec);
     const typeName = taskType === TASK_TYPE.IMAGE_GENERATION ? 'IMAGE_GENERATION' : 'VIDEO_GENERATION';
     if (!registration.taskTypes.includes(typeName)) {
@@ -5824,7 +5831,10 @@ export class TrueOpenClient {
       (modelEntry.profile === 'ivc4' || modelEntry.cfgRule === 'none' ? 1000 : Number.NaN);
     // LoRAs named by whitelist id, or left without a strength, are resolved against the entry's registered whitelist (P1)
     const loras = p.loras === undefined ? undefined : imgvidResolveLoraChoices(registration.registered, p.loras);
-    const negativePrompt = p.negativePrompt !== undefined ? p.negativePrompt : imgvidAllowsNullNegativePrompt(modelEntry.orderInput) ? null : '';
+    // Left out: null where the entry takes null (the registered default runs), unless the entry also
+    // requires an empty negative prompt, where a reader refuses null and "" is the only form
+    const negativePrompt = p.negativePrompt !== undefined ? p.negativePrompt
+      : imgvidAllowsNullNegativePrompt(modelEntry.orderInput) && modelEntry.orderInput?.negativePrompt !== 'empty' ? null : '';
     const parts = imgvidOrderParts({
       registered: registration.registered,
       taskType,

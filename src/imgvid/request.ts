@@ -119,6 +119,11 @@ export interface ImgvidRequest {
   readonly referenceImages?: readonly string[];
   /** The order's LoRAs in application order, for an entry with an order_input.lora block. */
   readonly loras?: readonly ImgvidLora[];
+  /**
+   * Images per order, present only when the spec's n is above 1 (cortex AssembleRequest sets
+   * Request.N from spec.N and its MarshalJSON writes "n" only when N > 1).
+   */
+  readonly n?: number;
 }
 
 const SEED_LIMIT = 1n << 63n;

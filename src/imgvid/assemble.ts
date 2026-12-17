@@ -172,6 +172,7 @@ export function assembleImgvidRequest(p: {
     guidance: p.input.guidanceMilli / 1000,
     ...(form !== undefined ? { referenceImages: (p.input.referenceImages ?? []).map(imgvidBase64) } : {}),
     ...(form?.lora !== undefined ? { loras: (p.input.loras ?? []).map((x) => ({ sha256: x.sha256, scaleMilli: x.scaleMilli })) } : {}),
+    ...(spec.n !== undefined && spec.n > 1 ? { n: spec.n } : {}),
   };
   if (form !== undefined && (spec.references ?? 0) !== request.referenceImages!.length) {
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID',
@@ -208,6 +209,8 @@ export function imgvidRequestJson(req: ImgvidRequest): string {
       ? [['loras', `[${req.loras.map((x) => `{"scale_milli":${x.scaleMilli},"sha256":${JSON.stringify(x.sha256)}}`).join(',')}]`] as [string, string]]
       : []),
     ['model', JSON.stringify(req.model)],
+    // cortex writes n only above 1 (n=1 and n=0 both leave it out)
+    ...(req.n !== undefined && req.n > 1 ? [['n', String(req.n)] as [string, string]] : []),
     ['negative_prompt', JSON.stringify(req.negativePrompt)],
     ['prompt', JSON.stringify(req.prompt)],
     ['request_id', JSON.stringify(req.requestId)],

@@ -28,6 +28,12 @@ export interface ImgvidSpec {
   readonly references?: number;
   /** How many LoRAs an order for this spec takes (`loras`, wire ANCHOR_DIFFUSION_LORA_V1); absent means 0. */
   readonly loras?: number;
+  /**
+   * How many images one order for this spec makes (`n`, P1 / cortex Request.N); absent means 1. With
+   * n > 1 the Worker delivers one `trueopen.mm7.multi_png.v1` JSON file (media type
+   * application/json) holding the n PNGs, not a single PNG.
+   */
+  readonly n?: number;
 }
 
 /** A model of the registration, as far as a client needs it. */
@@ -179,6 +185,7 @@ export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
         ...(typeof w === 'number' ? { workUnits: w } : {}),
         ...(s['references'] === undefined || s['references'] === null ? {} : { references: int(s, 'references', where) }),
         ...(s['loras'] === undefined || s['loras'] === null ? {} : { loras: int(s, 'loras', where) }),
+        ...(s['n'] === undefined || s['n'] === null ? {} : { n: int(s, 'n', where) }),
       };
     });
     const modelId = ids[name];

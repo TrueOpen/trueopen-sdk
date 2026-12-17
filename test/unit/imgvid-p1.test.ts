@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   checkImgvidReferenceImage10mb,
+  imgvidResolveWhitelistLora,
   imgvidAllowsNullNegativePrompt,
   imgvidModelForRegistration,
   imgvidModelId,
@@ -89,7 +90,8 @@ describe('P1 registration (testnet image-p1-pro6000s, eb3ffdf7)', () => {
       ['mg_sdxl_toy_face', TOY_FACE, 850, 1500],
       ['mg_sdxl_ikea_instructions', IKEA, 850, 1500],
     ]);
-    expect(m.specs.map((s) => [s.workUnits, s.loras, s.references])).toEqual([[750, 0, 0], [850, 1, 0], [1500, 2, 0], [3000, 4, 0]]);
+    // n: images per order (the 2- and 4-LoRA specs make 2 and 4 images, delivered as one multi_png JSON file)
+    expect(m.specs.map((s) => [s.workUnits, s.loras, s.references, s.n])).toEqual([[750, 0, 0, 1], [850, 1, 0, 1], [1500, 2, 0, 2], [3000, 4, 0, 4]]);
   });
 
   it('the registry entry the registration hash pins is illustrious-xl', () => {
@@ -158,6 +160,13 @@ describe('P1 order inputs (cortex 4109bf9 ParseRefInput / AssembleRefRequest)', 
     expect(reasonOf(() => imgvidResolveLoraChoices(registered, [{ loraId: 'mg_sdxl_lcm' }]))).toBe('lora_not_whitelisted');
     expect(reasonOf(() => imgvidResolveLoraChoices(registered, [{ sha256: 'ef'.repeat(32) }]))).toBe('lora_not_whitelisted');
     expect(reasonOf(() => imgvidResolveLoraChoices(registered, [{ loraId: 'mg_sdxl_watercolor', sha256: IKEA }]))).toBe('lora_not_whitelisted');
+    // a given strength is never replaced by the default: 0 and negative are refused, only a left-out one is filled
+    const wl = { whitelist: registered.model.loraWhitelist, lora: registered.model.orderInput!.lora, modelNames: ['illustrious-xl'] };
+    expect(imgvidResolveWhitelistLora(wl, IKEA, undefined)).toEqual({ scaleMilli: 850 });
+    expect(imgvidResolveWhitelistLora(wl, IKEA, 0)).toEqual({ reason: 'lora_scale_range' });
+    expect(imgvidResolveWhitelistLora(wl, IKEA, -5)).toEqual({ reason: 'lora_scale_range' });
+    expect(imgvidResolveWhitelistLora(wl, IKEA, 1600)).toEqual({ reason: 'lora_weight_exceeds_max' });
+    expect(reasonOf(() => parts(850, { prompt: 'a', negativePrompt: null, seed: 1n, guidanceMilli: 7000, loras: imgvidResolveLoraChoices(registered, [{ loraId: 'mg_sdxl_ikea_instructions', scaleMilli: 0 }]) }))).toBe('lora_scale_range');
   });
 
   it('refuses what cortex refuses, with its reason', () => {

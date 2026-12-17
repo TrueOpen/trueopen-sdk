@@ -6,6 +6,8 @@ import { TASK_TYPE } from '../order/task-order';
 import type { ImgvidRegisteredModel, ImgvidTaskType } from './assemble';
 import { imgvidOrderInputJson } from './order-input';
 import { imgvidBase64 } from './reference';
+import { imgvidResolveWhitelistLora } from './lora';
+import type { ImgvidLora, ImgvidLoraChoice } from './lora';
 import type { ImgvidOrderInput } from './order-input';
 import { checkImgvidRequest } from './request';
 import type { ImgvidSpec } from './request';
@@ -110,6 +112,47 @@ export function imgvidOrderParts(p: {
     spec,
     input: p.input,
   };
+}
+
+/**
+ * The LoRAs of an order, resolved against the entry the profile pins: each choice names a whitelist
+ * item by `loraId` or by `sha256` (P1: the registered LoRAs the Worker and the panel hold), and a
+ * left-out `scaleMilli` is the item's default_scale_milli. The result carries every strength
+ * explicitly, in the caller's order, so the input bytes say exactly which strengths apply.
+ * Refusals follow cortex `Entry.ResolveAndValidateOrderLora` (SDK_LOCAL_IMGVID_REQUEST_INVALID,
+ * `details.errors`: lora_not_whitelisted, lora_model_incompatible, lora_default_scale_missing,
+ * lora_weight_exceeds_max, lora_scale_range, lora_hash_format). An entry without a lora block takes
+ * no LoRA (SDK_LOCAL_IMGVID_INPUT_INVALID unknown_key); without a whitelist each choice must give
+ * `sha256` and `scaleMilli` (an uploaded file in the Builders' store).
+ */
+export function imgvidResolveLoraChoices(registered: ImgvidRegisteredModel, choices: readonly ImgvidLoraChoice[]): ImgvidLora[] {
+  const model = registered.model;
+  const lb = model.orderInput?.lora;
+  if (choices.length === 0) return [];
+  if (lb === undefined) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', `image/video order input: model ${registered.name} takes no LoRA`, { details: { reason: 'unknown_key' } });
+  }
+  const refuse = (i: number, reason: string, why: string): never => {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_REQUEST_INVALID', `image/video request: loras[${i}]: ${reason}${why ? `: ${why}` : ''}`,
+      { details: { errors: [reason], index: i } });
+  };
+  const names = [registered.name, ...(model.workerModel !== undefined ? [model.workerModel] : [])];
+  return choices.map((c, i): ImgvidLora => {
+    let sha = typeof c.sha256 === 'string' ? c.sha256.trim().toLowerCase() : undefined;
+    if (c.loraId !== undefined) {
+      const item = model.loraWhitelist?.find((x) => x.loraId === c.loraId);
+      if (item === undefined) return refuse(i, 'lora_not_whitelisted', `no registered LoRA named ${JSON.stringify(c.loraId)}`);
+      if (sha !== undefined && sha !== item.sha256) return refuse(i, 'lora_not_whitelisted', `${JSON.stringify(c.loraId)} is not ${sha}`);
+      sha = item.sha256;
+    }
+    if (sha === undefined) return refuse(i, 'lora_hash_format', 'give sha256 or loraId');
+    // A given strength is written as given: the input rules (range) and then the request's whitelist
+    // check refuse it in the reader's order, as the Builders and the Worker would.
+    if (c.scaleMilli !== undefined) return { sha256: sha, scaleMilli: c.scaleMilli };
+    const r = imgvidResolveWhitelistLora({ whitelist: model.loraWhitelist, lora: lb, modelNames: names }, sha, undefined);
+    if ('reason' in r) return refuse(i, r.reason, '');
+    return { sha256: sha, scaleMilli: r.scaleMilli };
+  });
 }
 
 /** The task type an image/video spec is ordered with: IMAGE_GENERATION without frames, VIDEO_GENERATION with. */

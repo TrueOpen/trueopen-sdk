@@ -1,8 +1,8 @@
 import { TrueOpenError } from '../errors/errors';
-import { checkImgvidReferencePng, imgvidBase64Decode, imgvidOrderInputFormFromJson } from './reference';
+import { checkImgvidReferencePng, imgvidBase64Decode, imgvidOrderInputFormFromJson, imgvidOrderInputIsP1 } from './reference';
 import type { ImgvidOrderInputForm } from './reference';
-import { imgvidLorasWellTyped } from './lora';
-import type { ImgvidLora } from './lora';
+import { imgvidLorasWellTyped, imgvidLoraWhitelistFromJson, imgvidResolveWhitelistLora } from './lora';
+import type { ImgvidLora, ImgvidLoraWhitelistItem } from './lora';
 
 /**
  * Image/video generation requests (TrueOpen/imgvid-check): the request parameters and the checks
@@ -52,6 +52,13 @@ export interface ImgvidModel {
   readonly guidanceMilliMax?: number;
   /** H(env_class_id, model section), when known. */
   readonly modelId?: string;
+  /** The entry's `worker_model` (P1), which a whitelist item's compatible_models may name. */
+  readonly workerModel?: string;
+  /**
+   * The entry's registered LoRA whitelist (`lora_whitelist`, P1): an order's LoRAs must be items
+   * of it, and a left-out strength is the item's default. Absent when the entry declares none.
+   */
+  readonly loraWhitelist?: readonly ImgvidLoraWhitelistItem[];
 }
 
 /** Alias of ImgvidModel for callers referring to a registry model entry. */
@@ -214,6 +221,12 @@ export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
       throw malformed(`${whereModel}.guidance_milli_max (${guidanceMilliMax}) < guidance_milli_min (${guidanceMilliMin})`);
     }
     const orderInput = imgvidOrderInputFormFromJson(m['order_input'], whereModel);
+    const rawWorkerModel = m['worker_model'];
+    if (rawWorkerModel !== undefined && rawWorkerModel !== null && typeof rawWorkerModel !== 'string') {
+      throw malformed(`${whereModel}.worker_model is not a string`);
+    }
+    const workerModel = typeof rawWorkerModel === 'string' && rawWorkerModel.trim() !== '' ? rawWorkerModel.trim() : undefined;
+    const loraWhitelist = imgvidLoraWhitelistFromJson(m, whereModel);
     if (orderInput === undefined && specs.some((sp) => (sp.references ?? 0) > 0)) throw malformed(`models.${name} has references without order_input`);
     if (orderInput?.lora === undefined && specs.some((sp) => (sp.loras ?? 0) > 0)) throw malformed(`models.${name} has loras without order_input.lora`);
     models[name] = {
@@ -228,6 +241,8 @@ export function imgvidRegistryFromJson(json: unknown): ImgvidRegistry {
       ...(guidanceMilliMin !== undefined ? { guidanceMilliMin } : {}),
       ...(guidanceMilliMax !== undefined ? { guidanceMilliMax } : {}),
       ...(typeof modelId === 'string' ? { modelId } : {}),
+      ...(workerModel !== undefined ? { workerModel } : {}),
+      ...(loraWhitelist !== undefined ? { loraWhitelist } : {}),
     };
   }
   return { envClassId, models };
@@ -293,6 +308,7 @@ export function checkImgvidRequest(reg: ImgvidRegistry, req: ImgvidRequest): str
       errs.push(`guidance must be in [${form.guidanceMilliMin / 1000}, ${form.guidanceMilliMax / 1000}]`);
     }
     if (form.negativePrompt === 'empty' && req.negativePrompt) errs.push('negative_prompt must be empty: this model runs no negative branch');
+    if (imgvidOrderInputIsP1(form) && (req.referenceImages?.length ?? 0) > 1) errs.push('mask_not_supported: this model takes at most one reference image and no mask');
     (req.referenceImages ?? []).forEach((s, i) => {
       const png = typeof s === 'string' ? imgvidBase64Decode(s) : undefined;
       const why = png === undefined ? 'reference_encoding' : checkImgvidReferencePng(png, form);
@@ -300,6 +316,7 @@ export function checkImgvidRequest(reg: ImgvidRegistry, req: ImgvidRequest): str
     });
   }
   errs.push(...loraErrors(form, req.loras));
+  errs.push(...whitelistErrors(modelEntry, req.model, form, req.loras));
   if (typeof req.seed !== 'bigint' || req.seed < 0n || req.seed >= SEED_LIMIT) errs.push('seed must be an integer in [0, 2^63)');
   if (typeof req.prompt !== 'string' || req.prompt === '') errs.push('prompt must be a non-empty string');
   if (req.negativePrompt !== null && typeof req.negativePrompt !== 'string') errs.push('negative_prompt must be a string or null');
@@ -324,6 +341,22 @@ function loraErrors(form: ImgvidOrderInputForm | undefined, loras: unknown): str
     [loras.length > lb.maxLoras, `loras: at most ${lb.maxLoras}`],
   ];
   for (const [broken, why] of checks) if (broken) errs.push(why);
+  return errs;
+}
+
+/**
+ * The request's LoRAs against the entry's registered whitelist (cortex AssembleRefRequest calls
+ * ResolveAndValidateOrderLora for each): an entry with a whitelist takes only its items, at most
+ * their max strength. The request carries each strength explicitly (the SDK resolves a left-out one
+ * before writing the input).
+ */
+function whitelistErrors(model: ImgvidModel, name: string, form: ImgvidOrderInputForm | undefined, loras: unknown): string[] {
+  if (form?.lora === undefined || model.loraWhitelist === undefined || !imgvidLorasWellTyped(loras)) return [];
+  const errs: string[] = [];
+  loras.forEach((l, i) => {
+    const r = imgvidResolveWhitelistLora({ whitelist: model.loraWhitelist, lora: form.lora, modelNames: [name, ...(model.workerModel ? [model.workerModel] : [])] }, l.sha256, l.scaleMilli);
+    if ('reason' in r) errs.push(`loras[${i}]: ${r.reason}`);
+  });
   return errs;
 }
 

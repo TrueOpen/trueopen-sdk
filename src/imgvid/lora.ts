@@ -23,16 +23,24 @@ export interface ImgvidLoraForm {
   /** The accepted strength range in thousandths, both ends included. */
   readonly scaleMilliMin: number;
   readonly scaleMilliMax: number;
-  /** How the files are applied (fuse-fp32-gpu-v1); part of the entry, so of the model id. */
+  /**
+   * `allow_default_scale` (P1): an order's LoRA may leave out scale_milli, which then is the
+   * registered whitelist item's default_scale_milli. A P1 entry allows it without the flag.
+   */
+  readonly allowDefaultScale?: boolean;
+  /** How the files are applied (fuse-fp32-gpu-v1, peft-isolated-per-order); part of the entry, so of the model id. */
   readonly apply: string;
-  /** The accepted file (section 3). */
+  /**
+   * The accepted file (section 3). An entry whose LoRAs are a registered whitelist (P1) may leave
+   * out max_rank, dtypes and component: the files are registered, not uploaded.
+   */
   readonly file: {
     readonly format: typeof IMGVID_LORA_FILE_FORMAT;
     readonly maxBytes: number;
-    readonly maxRank: number;
-    readonly dtypes: readonly string[];
+    readonly maxRank?: number;
+    readonly dtypes?: readonly string[];
     /** Tensor name prefix: `transformer` or `unet`. */
-    readonly component: string;
+    readonly component?: string;
     /** Layer name -> [out, in] of the Linear layers a LoRA may change. */
     readonly targets: Readonly<Record<string, readonly [number, number]>>;
   };
@@ -62,9 +70,13 @@ export function imgvidLoraFormFromJson(raw: unknown, where: string): ImgvidLoraF
   const smax = o['scale_milli_max'];
   if (!posInt(o['max_loras']) || !posInt(smin) || !posInt(smax) || smax < smin) throw bad(`${where}.lora limits are malformed`);
   if (typeof o['apply'] !== 'string' || o['apply'] === '') throw bad(`${where}.lora.apply is not a string`);
+  const ads = o['allow_default_scale'];
+  if (ads !== undefined && ads !== null && typeof ads !== 'boolean') throw bad(`${where}.lora.allow_default_scale is not a boolean`);
   const f = o['file'] as Record<string, unknown> | undefined;
-  if (typeof f !== 'object' || f === null || f['format'] !== IMGVID_LORA_FILE_FORMAT || !posInt(f['max_bytes']) || !posInt(f['max_rank']) ||
-      !Array.isArray(f['dtypes']) || !f['dtypes'].every((d) => typeof d === 'string') || typeof f['component'] !== 'string') {
+  if (typeof f !== 'object' || f === null || f['format'] !== IMGVID_LORA_FILE_FORMAT || !posInt(f['max_bytes']) ||
+      (f['max_rank'] !== undefined && !posInt(f['max_rank'])) ||
+      (f['dtypes'] !== undefined && (!Array.isArray(f['dtypes']) || !f['dtypes'].every((d) => typeof d === 'string'))) ||
+      (f['component'] !== undefined && typeof f['component'] !== 'string')) {
     throw bad(`${where}.lora.file is malformed`);
   }
   const t = f['targets'];
@@ -82,13 +94,14 @@ export function imgvidLoraFormFromJson(raw: unknown, where: string): ImgvidLoraF
     maxLoras: o['max_loras'] as number,
     scaleMilliMin: smin,
     scaleMilliMax: smax,
+    ...(typeof ads === 'boolean' ? { allowDefaultScale: ads } : {}),
     apply: o['apply'],
     file: {
       format: IMGVID_LORA_FILE_FORMAT,
       maxBytes: f['max_bytes'] as number,
-      maxRank: f['max_rank'] as number,
-      dtypes: f['dtypes'] as string[],
-      component: f['component'],
+      ...(f['max_rank'] !== undefined ? { maxRank: f['max_rank'] as number } : {}),
+      ...(f['dtypes'] !== undefined ? { dtypes: f['dtypes'] as string[] } : {}),
+      ...(f['component'] !== undefined ? { component: f['component'] as string } : {}),
       targets,
     },
   };
@@ -128,6 +141,131 @@ export function imgvidLoraRejection(loras: readonly ImgvidLora[], form: ImgvidLo
  */
 export function imgvidLorasJson(loras: readonly ImgvidLora[]): string {
   return `[${loras.map((x) => `{"scale_milli":${x.scaleMilli},"sha256":"${x.sha256}"}`).join(',')}]`;
+}
+
+/**
+ * One item of a registry entry's `lora_whitelist` (or `registered_lora_whitelist`), the LoRAs a
+ * P1 entry's orders may name: registered files the Worker and the panel hold, picked by SHA-256.
+ */
+export interface ImgvidLoraWhitelistItem {
+  /** 64 lowercase hex. */
+  readonly sha256: string;
+  readonly loraId?: string;
+  /** The strength an order that leaves out scale_milli gets. */
+  readonly defaultScaleMilli?: number;
+  /** The largest strength an order may give (0 or absent: no own limit). */
+  readonly maxScaleMilli?: number;
+  /** Entry names / worker models the LoRA is for (absent or empty: any). */
+  readonly compatibleModels?: readonly string[];
+}
+
+/** A LoRA an order asks for: a whitelist item by `loraId` or by `sha256`, with an optional strength. */
+export interface ImgvidLoraChoice {
+  readonly sha256?: string;
+  readonly loraId?: string;
+  /** Strength x 1000; absent: the whitelist item's default_scale_milli. */
+  readonly scaleMilli?: number;
+}
+
+/** Why a LoRA is refused against the entry's whitelist (cortex `Entry.ResolveAndValidateOrderLora`). */
+export type ImgvidLoraWhitelistRejection =
+  | 'lora_hash_format'
+  | 'lora_not_whitelisted'
+  | 'lora_model_incompatible'
+  | 'lora_default_scale_missing'
+  | 'lora_weight_exceeds_max'
+  | 'lora_scale_range';
+
+function whitelistBad(why: string): TrueOpenError {
+  return bad(why);
+}
+
+const intOr = (v: unknown, where: string): number | undefined => {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'number' || !Number.isSafeInteger(v)) throw whitelistBad(`${where} is not an integer`);
+  return v;
+};
+
+function whitelistItemFromJson(raw: unknown, key: string | undefined, where: string): ImgvidLoraWhitelistItem {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw whitelistBad(`${where} is not an object`);
+  const o = raw as Record<string, unknown>;
+  let sha = typeof o['sha256'] === 'string' ? o['sha256'].trim().toLowerCase() : '';
+  let loraId = typeof o['lora_id'] === 'string' ? o['lora_id'].trim() : '';
+  if (o['sha256'] !== undefined && typeof o['sha256'] !== 'string') throw whitelistBad(`${where}.sha256 is not a string`);
+  if (o['lora_id'] !== undefined && typeof o['lora_id'] !== 'string') throw whitelistBad(`${where}.lora_id is not a string`);
+  // An object keyed by sha256 or lora_id (cortex EntryLoraWhitelist.UnmarshalJSON)
+  if (key !== undefined) {
+    const k = key.trim();
+    if (sha === '' && HEX64.test(k.toLowerCase())) sha = k.toLowerCase();
+    else if (loraId === '') loraId = k;
+  }
+  const cm = o['compatible_models'];
+  if (cm !== undefined && cm !== null && (!Array.isArray(cm) || !cm.every((x) => typeof x === 'string'))) throw whitelistBad(`${where}.compatible_models is not a list of strings`);
+  const def = intOr(o['default_scale_milli'], `${where}.default_scale_milli`);
+  const max = intOr(o['max_scale_milli'], `${where}.max_scale_milli`);
+  return {
+    sha256: sha,
+    ...(loraId !== '' ? { loraId } : {}),
+    ...(def !== undefined ? { defaultScaleMilli: def } : {}),
+    ...(max !== undefined ? { maxScaleMilli: max } : {}),
+    ...(Array.isArray(cm) ? { compatibleModels: cm as string[] } : {}),
+  };
+}
+
+/**
+ * Reads an entry's `lora_whitelist` (else `registered_lora_whitelist`): a list of items, or an
+ * object keyed by sha256 or lora_id. Undefined when the entry declares neither (an empty list is a
+ * whitelist that admits nothing).
+ */
+export function imgvidLoraWhitelistFromJson(entry: Record<string, unknown>, where: string): readonly ImgvidLoraWhitelistItem[] | undefined {
+  const pick = entry['lora_whitelist'] ?? entry['registered_lora_whitelist'];
+  const key = entry['lora_whitelist'] !== undefined && entry['lora_whitelist'] !== null ? 'lora_whitelist' : 'registered_lora_whitelist';
+  if (pick === undefined || pick === null) return undefined;
+  if (Array.isArray(pick)) return pick.map((x, i) => whitelistItemFromJson(x, undefined, `${where}.${key}[${i}]`));
+  if (typeof pick === 'object') return Object.entries(pick as Record<string, unknown>).map(([k, v]) => whitelistItemFromJson(v, k, `${where}.${key}.${k}`));
+  throw whitelistBad(`${where}.${key} must be a list or an object`);
+}
+
+/**
+ * The strength an order's LoRA is applied with, checked against the entry's whitelist exactly as
+ * cortex `Entry.ResolveAndValidateOrderLora` does (the Worker and the panel do the same): the
+ * hash must be a whitelist item, compatible with the entry name or its worker model, a left-out
+ * strength is the item's default, and the strength must be positive, at most the item's
+ * max_scale_milli and inside the lora block's range. Without a whitelist a strength must be given.
+ */
+export function imgvidResolveWhitelistLora(
+  p: {
+    readonly whitelist?: readonly ImgvidLoraWhitelistItem[] | undefined;
+    readonly lora?: Pick<ImgvidLoraForm, 'scaleMilliMin' | 'scaleMilliMax'> | undefined;
+    readonly modelNames: readonly string[];
+  },
+  sha256: string,
+  scaleMilli: number | undefined,
+): { readonly scaleMilli: number } | { readonly reason: ImgvidLoraWhitelistRejection } {
+  const sha = sha256.trim().toLowerCase();
+  if (!HEX64.test(sha)) return { reason: 'lora_hash_format' };
+  let scale = scaleMilli ?? 0;
+  if (p.whitelist !== undefined) {
+    const item = p.whitelist.find((x) => x.sha256 === sha);
+    if (item === undefined) return { reason: 'lora_not_whitelisted' };
+    const names = p.modelNames.map((m) => m.trim()).filter((m) => m !== '');
+    if ((item.compatibleModels?.length ?? 0) > 0 && names.length > 0 && !item.compatibleModels!.some((a) => names.includes(a.trim()))) {
+      return { reason: 'lora_model_incompatible' };
+    }
+    if (scale === 0) {
+      if ((item.defaultScaleMilli ?? 0) <= 0) return { reason: 'lora_default_scale_missing' };
+      scale = item.defaultScaleMilli!;
+    }
+    if (scale <= 0) return { reason: 'lora_scale_range' };
+    if ((item.maxScaleMilli ?? 0) > 0 && scale > item.maxScaleMilli!) return { reason: 'lora_weight_exceeds_max' };
+  } else if (scale <= 0) {
+    return { reason: 'lora_default_scale_missing' };
+  }
+  if (p.lora !== undefined) {
+    if (p.lora.scaleMilliMin > 0 && scale < p.lora.scaleMilliMin) return { reason: 'lora_scale_range' };
+    if (p.lora.scaleMilliMax > 0 && scale > p.lora.scaleMilliMax) return { reason: 'lora_scale_range' };
+  }
+  return { scaleMilli: scale };
 }
 
 /** The name of a canonical LoRA file: its SHA-256, 64 lowercase hex. Upload first; this does not check the format. */

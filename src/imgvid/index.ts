@@ -53,7 +53,7 @@ export {
 export type { ImgvidRegisteredModel, ImgvidTaskType } from './assemble';
 export { parseImgvidOrderInput, imgvidOrderInputJson } from './order-input';
 export type { ImgvidOrderInput, ImgvidOrderInputRejection, ImgvidGuidanceBoundsOptions } from './order-input';
-export { imgvidOrderParts, imgvidTaskTypeOf } from './order';
+export { imgvidOrderParts, imgvidTaskTypeOf, imgvidResolveLoraChoices } from './order';
 export type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './order';
 export {
   IMGVID_REF_INPUT_FORM,
@@ -61,8 +61,13 @@ export {
   imgvidBase64,
   imgvidBase64Decode,
   checkImgvidReferencePng,
+  checkImgvidReferenceImage10mb,
+  imgvidOrderInputIsP1,
+  imgvidAllowsNullNegativePrompt,
+  IMGVID_P1_REF_MAX_DIM,
+  IMGVID_P1_REF_MAX_BYTES,
 } from './reference';
-export type { ImgvidOrderInputForm } from './reference';
+export type { ImgvidOrderInputForm, ImgvidReferenceFormat } from './reference';
 export { imgvidRefOrderInputJson } from './order-input';
 export {
   IMGVID_LORA_FORM,
@@ -73,8 +78,19 @@ export {
   imgvidLorasJson,
   imgvidLoraSha256,
   uploadImgvidLora,
+  imgvidLoraWhitelistFromJson,
+  imgvidResolveWhitelistLora,
 } from './lora';
-export type { ImgvidLoraForm, ImgvidLora, ImgvidLoraRejection, ImgvidLoraStoreMeta, ImgvidUploadedLora } from './lora';
+export type {
+  ImgvidLoraForm,
+  ImgvidLora,
+  ImgvidLoraRejection,
+  ImgvidLoraStoreMeta,
+  ImgvidUploadedLora,
+  ImgvidLoraWhitelistItem,
+  ImgvidLoraChoice,
+  ImgvidLoraWhitelistRejection,
+} from './lora';
 export {
   SPEECH_TASK_TYPE,
   speechUnits,

@@ -1,7 +1,7 @@
 import { TrueOpenError } from '../errors/errors';
 import { imgvidModelGuidanceMilliBounds, isWellFormedUtf16 } from './request';
 import type { ImgvidModel } from './request';
-import { checkImgvidReferencePng, imgvidBase64 } from './reference';
+import { checkImgvidReferencePng, imgvidAllowsNullNegativePrompt, imgvidBase64, imgvidOrderInputIsP1 } from './reference';
 import type { ImgvidOrderInputForm } from './reference';
 import { imgvidLoraRejection, imgvidLorasJson, imgvidLorasWellTyped } from './lora';
 import type { ImgvidLora, ImgvidLoraRejection } from './lora';
@@ -22,7 +22,12 @@ import type { ImgvidLora, ImgvidLoraRejection } from './lora';
 /** What the order's input carries; the rest of the request follows from the chain. */
 export interface ImgvidOrderInput {
   readonly prompt: string;
-  readonly negativePrompt: string;
+  /**
+   * A string; null only for an entry whose order_input takes it ('nullable' or
+   * allow_null_negative_prompt, P1), where null runs the registered default negative prompt and ""
+   * runs none (the two are different orders).
+   */
+  readonly negativePrompt: string | null;
   /** In [0, 2^63). */
   readonly seed: bigint;
   /** guidance x 1000, an integer in (1000, 20000] (in the entry's order_input range for a reference model). */
@@ -34,6 +39,11 @@ export interface ImgvidOrderInput {
    * block (wire ANCHOR_DIFFUSION_LORA_V1); absent means none.
    */
   readonly loras?: readonly ImgvidLora[];
+  /**
+   * The image-to-image strength x 1000, in (0, 1000], for an entry whose order_input has
+   * allow_strength_milli (P1) and an input with a reference image; absent: the entry's default.
+   */
+  readonly strengthMilli?: number;
 }
 
 /** The input rules, in the order a reader applies them. */
@@ -50,6 +60,9 @@ export type ImgvidOrderInputRejection =
   | 'seed_range'
   | 'guidance_range'
   | 'negative_prompt_not_empty'
+  | 'mask_not_supported'
+  | 'strength_milli_requires_reference_image'
+  | 'strength_range'
   | 'reference_encoding'
   | 'reference_png'
   | ImgvidLoraRejection;
@@ -354,6 +367,10 @@ export function imgvidOrderInputJson(
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', 'image/video order input: this model takes no LoRA',
       { details: { reason: 'unknown_key' } });
   }
+  if (input.strengthMilli !== undefined) {
+    throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', 'image/video order input: this model takes no strength_milli',
+      { details: { reason: 'unknown_key' } });
+  }
   const reason = inputRejection(input, min, max);
   if (reason !== undefined) {
     throw new TrueOpenError('SDK_LOCAL', 'SDK_LOCAL_IMGVID_INPUT_INVALID', `image/video order input: ${reason}`, { details: { reason } });
@@ -372,6 +389,12 @@ export function imgvidOrderInputJson(
  * member, `loras`, written in the caller's order (application order) with each element's members
  * sorted; its rules come after the reference images: hash format, strength range, duplicate file,
  * count. Without the block a non-empty `loras` is refused (`unknown_key`).
+ *
+ * P1 entries (cortex 4109bf9, wire D-10): a 'nullable' negative prompt (or allow_null_negative_prompt)
+ * is written as `"negative_prompt":null` when the input's is null, which is not the same order as
+ * ""; at most one reference image (more is `mask_not_supported`); with allow_strength_milli an
+ * image-to-image input may carry `strength_milli` in (0, 1000], written last. The SDK always
+ * writes each LoRA's scale_milli (imgvidResolveLoraChoices fills a left-out one from the whitelist).
  */
 export function imgvidRefOrderInputJson(input: ImgvidOrderInput, form: ImgvidOrderInputForm): string {
   const fail = (reason: ImgvidOrderInputRejection, detail = ''): never => {
@@ -381,15 +404,23 @@ export function imgvidRefOrderInputJson(input: ImgvidOrderInput, form: ImgvidOrd
   const refs = input.referenceImages ?? [];
   const lb = form.lora;
   const loras: unknown = input.loras === undefined ? [] : input.loras;
+  const strength = input.strengthMilli;
+  const nullNeg = input.negativePrompt === null;
   if (lb === undefined && Array.isArray(loras) && loras.length > 0) fail('unknown_key', 'this model takes no LoRA');
-  if (typeof input.prompt !== 'string' || typeof input.negativePrompt !== 'string' || typeof input.seed !== 'bigint' ||
-      !Number.isSafeInteger(input.guidanceMilli) || !Array.isArray(refs) || refs.some((r) => !(r instanceof Uint8Array)) ||
-      !imgvidLorasWellTyped(loras)) fail('wrong_type');
-  if (!isWellFormedUtf16(input.prompt) || !isWellFormedUtf16(input.negativePrompt)) fail('invalid_utf8');
+  if (strength !== undefined && form.allowStrengthMilli !== true) fail('unknown_key', 'this model takes no strength_milli');
+  if (typeof input.prompt !== 'string' || !(typeof input.negativePrompt === 'string' || (nullNeg && imgvidAllowsNullNegativePrompt(form))) ||
+      typeof input.seed !== 'bigint' || !Number.isSafeInteger(input.guidanceMilli) || (strength !== undefined && !Number.isSafeInteger(strength)) ||
+      !Array.isArray(refs) || refs.some((r) => !(r instanceof Uint8Array)) || !imgvidLorasWellTyped(loras)) fail('wrong_type');
+  if (!isWellFormedUtf16(input.prompt) || (!nullNeg && !isWellFormedUtf16(input.negativePrompt as string))) fail('invalid_utf8');
   if (input.prompt === '') fail('prompt_empty');
   if (input.seed < 0n || input.seed >= SEED_LIMIT) fail('seed_range');
   if (input.guidanceMilli < form.guidanceMilliMin || input.guidanceMilli > form.guidanceMilliMax) fail('guidance_range');
-  if (form.negativePrompt === 'empty' && input.negativePrompt !== '') fail('negative_prompt_not_empty');
+  if (form.negativePrompt === 'empty' && (nullNeg || input.negativePrompt !== '')) fail('negative_prompt_not_empty');
+  if (imgvidOrderInputIsP1(form) && refs.length > 1) fail('mask_not_supported', 'this model takes at most one reference image and no mask');
+  if (strength !== undefined) {
+    if (refs.length === 0) fail('strength_milli_requires_reference_image');
+    if (strength <= 0 || strength > 1000) fail('strength_range');
+  }
   refs.forEach((png, i) => {
     const why = checkImgvidReferencePng(png, form);
     if (why !== undefined) fail('reference_png', `reference_images[${i}]: ${why}`);
@@ -400,5 +431,7 @@ export function imgvidRefOrderInputJson(input: ImgvidOrderInput, form: ImgvidOrd
   }
   const b64 = refs.map((r) => `"${imgvidBase64(r)}"`).join(',');
   const lorasMember = lb !== undefined ? `"loras":${imgvidLorasJson(loras as readonly ImgvidLora[])},` : '';
-  return `{"guidance_milli":${input.guidanceMilli},${lorasMember}"negative_prompt":${JSON.stringify(input.negativePrompt)},"prompt":${JSON.stringify(input.prompt)},"reference_images":[${b64}],"seed":"${input.seed}"}`;
+  const neg = nullNeg ? 'null' : JSON.stringify(input.negativePrompt);
+  const strengthMember = strength !== undefined ? `,"strength_milli":${strength}` : '';
+  return `{"guidance_milli":${input.guidanceMilli},${lorasMember}"negative_prompt":${neg},"prompt":${JSON.stringify(input.prompt)},"reference_images":[${b64}],"seed":"${input.seed}"${strengthMember}}`;
 }

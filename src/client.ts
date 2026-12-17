@@ -48,9 +48,10 @@ import {
   WHOLE_FILE_VERIFIABLE_RUNTIME_CLASSES,
   type ToolCallIdFormat,
 } from './manifest/model-manifest';
-import { imgvidOrderParts, imgvidTaskTypeOf } from './imgvid/order';
+import { imgvidOrderParts, imgvidResolveLoraChoices, imgvidTaskTypeOf } from './imgvid/order';
+import { imgvidAllowsNullNegativePrompt } from './imgvid/reference';
 import type { ImgvidOrderParts, ImgvidQuote, ImgvidRegistration } from './imgvid/order';
-import type { ImgvidLora } from './imgvid/lora';
+import type { ImgvidLora, ImgvidLoraChoice } from './imgvid/lora';
 import { orderQuote } from './order/order-quote';
 import { missingClientConfig } from './client-features';
 import type { ClientFeature } from './client-features';
@@ -5766,7 +5767,12 @@ export class TrueOpenClient {
     readonly profileVersion: bigint;
     readonly workUnits: number | bigint;
     readonly prompt: string;
-    readonly negativePrompt?: string;
+    /**
+     * The negative prompt. Left out: null for an entry that takes null ('nullable' or
+     * allow_null_negative_prompt, P1: the Worker then runs the registered default negative prompt),
+     * "" otherwise. null and "" are different orders on such an entry ("" runs no negative prompt).
+     */
+    readonly negativePrompt?: string | null;
     readonly seed?: bigint;
     /**
      * guidance x 1000, an integer in (1000, 20000]; for an entry with an order_input block, in its
@@ -5785,9 +5791,16 @@ export class TrueOpenClient {
      * the SHA-256 of each canonical file (as the platform API's LoRA upload returns it; the file
      * must be in the Task Builders' LoRA store, checked against this profile's registration) and its
      * strength x 1000 in the entry's range. Exactly the number the spec of `workUnits` takes; only
-     * for an entry whose order_input has a lora block.
+     * for an entry whose order_input has a lora block. For an entry with a registered LoRA whitelist
+     * (P1) name the item by `loraId` or `sha256`; a left-out `scaleMilli` is the item's default
+     * (imgvidResolveLoraChoices).
      */
-    readonly loras?: readonly ImgvidLora[];
+    readonly loras?: readonly (ImgvidLora | ImgvidLoraChoice)[];
+    /**
+     * Image-to-image strength x 1000 in (0, 1000], for an entry with allow_strength_milli (P1) and a
+     * spec with a reference image; left out, the Worker applies the entry's default.
+     */
+    readonly strengthMilli?: number;
     /** The price per million work units to quote; defaults to the profile's reference price (initial_output_price). */
     readonly priceBid?: bigint;
   }): Promise<ImgvidOrderParts & { readonly registration: ImgvidRegistration; readonly quote: ImgvidQuote }> {
@@ -5809,15 +5822,19 @@ export class TrueOpenClient {
       modelEntry.orderInput?.guidanceMilliMin ??
       modelEntry.guidanceMilliMin ??
       (modelEntry.profile === 'ivc4' || modelEntry.cfgRule === 'none' ? 1000 : Number.NaN);
+    // LoRAs named by whitelist id, or left without a strength, are resolved against the entry's registered whitelist (P1)
+    const loras = p.loras === undefined ? undefined : imgvidResolveLoraChoices(registration.registered, p.loras);
+    const negativePrompt = p.negativePrompt !== undefined ? p.negativePrompt : imgvidAllowsNullNegativePrompt(modelEntry.orderInput) ? null : '';
     const parts = imgvidOrderParts({
       registered: registration.registered,
       taskType,
       workUnits: w,
       input: {
-        prompt: p.prompt, negativePrompt: p.negativePrompt ?? '', seed: p.seed ?? randomImgvidSeed(),
+        prompt: p.prompt, negativePrompt, seed: p.seed ?? randomImgvidSeed(),
         guidanceMilli: p.guidanceMilli ?? defaultGuidanceMilli,
         ...(p.referenceImages !== undefined ? { referenceImages: p.referenceImages } : {}),
-        ...(p.loras !== undefined ? { loras: p.loras } : {}),
+        ...(loras !== undefined ? { loras } : {}),
+        ...(p.strengthMilli !== undefined ? { strengthMilli: p.strengthMilli } : {}),
       },
     });
     if (registration.registered.model.orderInput !== undefined && (p.referenceImages?.length ?? 0) !== (spec.references ?? 0)) {

@@ -230,7 +230,8 @@ export function imgvidLoraWhitelistFromJson(entry: Record<string, unknown>, wher
  * The strength an order's LoRA is applied with, checked against the entry's whitelist exactly as
  * cortex `Entry.ResolveAndValidateOrderLora` does (the Worker and the panel do the same): the
  * hash must be a whitelist item, compatible with the entry name or its worker model, a left-out
- * strength is the item's default, and the strength must be positive, at most the item's
+ * strength (undefined; a given 0 or negative strength is refused as lora_scale_range, not
+ * defaulted) is the item's default, and the strength must be positive, at most the item's
  * max_scale_milli and inside the lora block's range. Without a whitelist a strength must be given.
  */
 export function imgvidResolveWhitelistLora(
@@ -244,6 +245,8 @@ export function imgvidResolveWhitelistLora(
 ): { readonly scaleMilli: number } | { readonly reason: ImgvidLoraWhitelistRejection } {
   const sha = sha256.trim().toLowerCase();
   if (!HEX64.test(sha)) return { reason: 'lora_hash_format' };
+  // Only a left-out strength takes the default: a given one, 0 or negative included, is the caller's and is checked as given
+  if (scaleMilli !== undefined && scaleMilli <= 0) return { reason: 'lora_scale_range' };
   let scale = scaleMilli ?? 0;
   if (p.whitelist !== undefined) {
     const item = p.whitelist.find((x) => x.sha256 === sha);

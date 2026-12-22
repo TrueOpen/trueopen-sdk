@@ -54,7 +54,7 @@ const WALLET_PRIV = priv(0x55);
 const BUILDER = ethSecp256k1Address(pub(BUILDER_PRIV), 'trueopen');
 const WORKER = ethSecp256k1Address(pub(WORKER_PRIV), 'trueopen');
 const sign = (digest: Uint8Array, key: Uint8Array): Uint8Array => secp256k1.sign(digest, key).toCompactRawBytes();
-const H2_POLICY = { shareConnections: true, preferHttp2: true } as const;
+const H2_POLICY = { shareConnections: true, preferHttp2: true, allowPrivateAddresses: true } as const;
 
 /** A pre-record (not yet on chain) dispatch: signed header, three signed chunks, a signed Fin, and a client whose chain reads are counted. */
 function prerecordFixture() {
@@ -536,10 +536,12 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
       // D1-10: without an explicit preferHttp2 the transport is the baseline HTTP/1.1 one, even
       // against a peer that offers h2.
       seenH2Versions.clear();
-      const viaDefault = await new IngressClient(nexusIngressTransport(h2Uri, EXPECTED_HASH)).getTaskStatus(SESSION, deriveTaskId(SESSION, 99n));
+      const viaDefault = await new IngressClient(
+        nexusIngressTransport(h2Uri, EXPECTED_HASH, { allowPrivateAddresses: true }),
+      ).getTaskStatus(SESSION, deriveTaskId(SESSION, 99n));
       expect(viaDefault.state).toBe('PENDING');
       expect([...seenH2Versions]).toEqual(['1.1']);
-      expect(await prewarmNexusConnections(h2Uri, EXPECTED_HASH, { connections: 1 })).toBe(1);
+      expect(await prewarmNexusConnections(h2Uri, EXPECTED_HASH, { connections: 1, allowPrivateAddresses: true })).toBe(1);
       expect([...seenH2Versions]).toEqual(['1.1']);
 
       // HTTP/1.1-only peer -> ALPN detects HTTP/1.1, reuses preconnected TLS socket across sequential RPCs with 0 disconnects!
@@ -641,7 +643,7 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
     const destroySockets = trackTlsSockets(server);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const uri = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const policy = { shareConnections: true, preferHttp2: true, http2ReprobeMs: 300 } as const;
+    const policy = { shareConnections: true, preferHttp2: true, http2ReprobeMs: 300, allowPrivateAddresses: true } as const;
     const call = async (i: number): Promise<void> => {
       const res = await new IngressClient(nexusIngressTransport(uri, EXPECTED_HASH, policy)).getTaskStatus(SESSION, deriveTaskId(SESSION, BigInt(i)));
       expect(res.state).toBe('PENDING');
@@ -770,7 +772,7 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
     const destroySockets = trackTlsSockets(server);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const uri = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const policy = { shareConnections: true, preferHttp2: true, http2ReprobeMs: 60_000 } as const;
+    const policy = { shareConnections: true, preferHttp2: true, http2ReprobeMs: 60_000, allowPrivateAddresses: true } as const;
     const call = (i: number) => new IngressClient(nexusIngressTransport(uri, EXPECTED_HASH, policy)).getTaskStatus(SESSION, deriveTaskId(SESSION, BigInt(i)));
     try {
       expect(await prewarmNexusConnections(uri, EXPECTED_HASH, { ...policy, connections: 1 })).toBe(1);
@@ -840,7 +842,7 @@ describe('D1 SDK enhancements: pre-record unrecorded Fin, deferred receipt assis
     const destroySockets = trackTlsSockets(server);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const uri = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const policy = { shareConnections: true, preferHttp2: true, http2ReprobeMs: 60_000 } as const;
+    const policy = { shareConnections: true, preferHttp2: true, http2ReprobeMs: 60_000, allowPrivateAddresses: true } as const;
     const call = (i: number) => new IngressClient(nexusIngressTransport(uri, EXPECTED_HASH, policy)).getTaskStatus(SESSION, deriveTaskId(SESSION, BigInt(i)));
     try {
       // the first warm-up opens the session and its probe hangs; while it hangs, a stream starts on that same session

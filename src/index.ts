@@ -47,8 +47,25 @@ export { fanOutToEndpoints, TaskBuilderAllEndpointsFailedError } from './transpo
 export { SETTLEMENT_ITEM_KINDS, deriveSettlementItems, settlementItemsTotal, checkSettlement } from './transport/settlement-items';
 export type { SettlementItem, SettlementItemKind, SettlementPlanAmounts, TaskSettlementView, SettlementCheck } from './transport/settlement-items';
 export type { BuilderRejection } from './transport/fan-out-submit';
-export { nexusIngressTransport, nexusTransportOptions, PinnedHttpsAgent, sharedPinnedHttpsAgent, prewarmNexusConnections, DEFAULT_PREWARM_CONNECTIONS, MAX_PREWARM_CONNECTIONS, DEFAULT_HTTP2_REPROBE_MS, tlsPubkeyHashOfCertificate, isTLSPubkeyMismatch, tlsPubkeyHashRequiredByEnv, insecureHttpAllowedByEnv, NEXUS_TLS_PUBKEY_MISMATCH } from './transport/nexus-tls';
-export type { NexusTransportPolicy, PrewarmNexusOptions } from './transport/nexus-tls';
+export {
+  nexusIngressTransport,
+  nexusTransportOptions,
+  PinnedHttpsAgent,
+  sharedPinnedHttpsAgent,
+  prewarmNexusConnections,
+  createEndpointLookup,
+  DEFAULT_PREWARM_CONNECTIONS,
+  MAX_PREWARM_CONNECTIONS,
+  DEFAULT_HTTP2_REPROBE_MS,
+  tlsPubkeyHashOfCertificate,
+  isTLSPubkeyMismatch,
+  isEndpointAddressForbidden,
+  tlsPubkeyHashRequiredByEnv,
+  insecureHttpAllowedByEnv,
+  NEXUS_TLS_PUBKEY_MISMATCH,
+  NEXUS_ENDPOINT_ADDRESS_FORBIDDEN,
+} from './transport/nexus-tls';
+export type { NexusTransportPolicy, PrewarmNexusOptions, PinnedHttpsAgentOptions } from './transport/nexus-tls';
 export type { NexusTransportOptions } from './transport/nexus-tls';
 export type { EndpointLike, AcceptedLike, FanOutResult, FanOutResultItem } from './transport/fan-out-submit';
 

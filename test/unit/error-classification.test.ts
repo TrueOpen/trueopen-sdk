@@ -92,7 +92,13 @@ describe('classifyNexusError', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address() as AddressInfo;
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    const ingress = new IngressClient(nexusIngressTransport(`http://127.0.0.1:${port}`, '', { allowInsecureHttp: true, warn: () => undefined }));
+    const ingress = new IngressClient(
+      nexusIngressTransport(`http://127.0.0.1:${port}`, '', {
+        allowPrivateAddresses: true,
+        allowInsecureHttp: true,
+        warn: () => undefined,
+      }),
+    );
     await expect(ingress.getTaskStatus('s', 't'))
       .rejects.toMatchObject({ code: 'NEXUS_TRANSPORT_FAILED', category: 'transport', retriable: true, switchSource: true });
   });

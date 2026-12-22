@@ -65,7 +65,12 @@ describe('cli context', () => {
         descriptorHash: 'aa', updatedHeight: 1n,
       }),
     } as unknown as HubReader;
-    expect(await resolveNexusCandidates(cfg, hub)).toEqual(['grpc://b1:8080', 'grpc://b2:8080']);
+    expect(
+      await resolveNexusCandidates(cfg, hub, {
+        allowInsecureHttp: true,
+        resolve: async () => ['93.184.216.34'],
+      }),
+    ).toEqual(['grpc://b1:8080', 'grpc://b2:8080']);
   });
 });
 

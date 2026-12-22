@@ -21,6 +21,8 @@ import type { SecureClientSessionOptions } from 'node:http2';
 import { connect as tlsConnect } from 'node:tls';
 import type { ConnectionOptions, TLSSocket } from 'node:tls';
 import { isIP } from 'node:net';
+import type { LookupFunction } from 'node:net';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { createHash, X509Certificate } from 'node:crypto';
 import type { Duplex } from 'node:stream';
 import { Code, ConnectError } from '@connectrpc/connect';
@@ -29,6 +31,8 @@ import type { Transport } from '@connectrpc/connect';
 import { nexusHttpBaseUri } from '../types/hub';
 import { TrueOpenError } from '../errors/errors';
 import { isHash32Text } from '../codec/hash32';
+import { isPublicAddress, parseIpv4 } from '../manifest/address-policy';
+import type { HostResolver } from '../manifest/node-fetcher';
 
 /**
  * Certificate public key hash: sha256(SubjectPublicKeyInfo DER) as a Hash32 in its text
@@ -60,6 +64,140 @@ function requireHash(hash: string): string {
 }
 
 type CreateConnectionCallback = (err: Error | null, stream: Duplex) => void;
+
+/** Error code raised when a nexus endpoint resolves to or specifies a non-public IP address. */
+export const NEXUS_ENDPOINT_ADDRESS_FORBIDDEN = 'NEXUS_ENDPOINT_ADDRESS_FORBIDDEN';
+
+const systemResolve: HostResolver = async (hostname) =>
+  (await dnsLookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address);
+
+function isLocalHostname(host: string): boolean {
+  const lower = host.trim().toLowerCase().replace(/\.$/, '');
+  return lower === 'localhost' || lower.endsWith('.localhost');
+}
+
+function assertEndpointHostAllowed(baseUrl: string, allowPrivateAddresses: boolean): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch (cause) {
+    throw new TrueOpenError('SDK_LOCAL', 'NEXUS_ENDPOINT_MALFORMED', `nexus endpoint ${JSON.stringify(baseUrl)} is not a valid URL`, { cause });
+  }
+  const host = parsed.hostname.replace(/^\[(.*)\]$/, '$1');
+  if (host === '') {
+    throw new TrueOpenError('SDK_LOCAL', 'NEXUS_ENDPOINT_MALFORMED', `nexus endpoint ${JSON.stringify(baseUrl)} has an empty hostname`);
+  }
+  if (allowPrivateAddresses) return;
+  if (isLocalHostname(host)) {
+    throw new TrueOpenError(
+      'SDK_LOCAL',
+      NEXUS_ENDPOINT_ADDRESS_FORBIDDEN,
+      `nexus endpoint host ${host} is not a public unicast address; pass allowPrivateAddresses: true only for local development or loopback tests`,
+    );
+  }
+  if (parseIpv4(host) !== undefined || host.includes(':')) {
+    if (!isPublicAddress(host)) {
+      throw new TrueOpenError(
+        'SDK_LOCAL',
+        NEXUS_ENDPOINT_ADDRESS_FORBIDDEN,
+        `nexus endpoint address ${host} is not a public unicast address; pass allowPrivateAddresses: true only for local development or loopback tests`,
+      );
+    }
+  }
+}
+
+/**
+ * Builds a `net.LookupFunction` that resolves `hostname` once per socket connection, validates
+ * every returned IP against `isPublicAddress` (unless `allowPrivateAddresses` is enabled), and
+ * passes the validated IP literal directly to Node's socket dialer so the runtime performs no
+ * second DNS lookup.
+ */
+export function createEndpointLookup(
+  allowPrivateAddresses = false,
+  resolve: HostResolver = systemResolve,
+): LookupFunction {
+  const allowAddress = allowPrivateAddresses ? () => true : isPublicAddress;
+  return (hostname, options, callback) => {
+    const cleanHost = hostname.replace(/^\[(.*)\]$/, '$1');
+    const wantAll = typeof options === 'object' && options !== null && (options as { all?: boolean }).all === true;
+    const fail = (err: Error): void => {
+      (callback as unknown as (e: Error) => void)(err);
+    };
+    if (!allowPrivateAddresses && isLocalHostname(cleanHost)) {
+      queueMicrotask(() =>
+        fail(
+          new TrueOpenError(
+            'NEXUS_INGRESS',
+            NEXUS_ENDPOINT_ADDRESS_FORBIDDEN,
+            `nexus endpoint host ${cleanHost} is not a public unicast address; pass allowPrivateAddresses: true only for local development or loopback tests`,
+          ),
+        ),
+      );
+      return;
+    }
+    const lookupPromise =
+      parseIpv4(cleanHost) !== undefined || cleanHost.includes(':')
+        ? Promise.resolve([cleanHost])
+        : resolve(cleanHost);
+    lookupPromise.then(
+      (addresses) => {
+        if (addresses.length === 0) {
+          fail(
+            new TrueOpenError(
+              'NEXUS_INGRESS',
+              'NEXUS_ENDPOINT_DNS_EMPTY',
+              `nexus endpoint host ${cleanHost} resolved to no addresses`,
+              { retriable: true },
+            ),
+          );
+          return;
+        }
+        const rejected = addresses.find((ip) => !allowAddress(ip));
+        if (rejected !== undefined) {
+          fail(
+            new TrueOpenError(
+              'NEXUS_INGRESS',
+              NEXUS_ENDPOINT_ADDRESS_FORBIDDEN,
+              `nexus endpoint host ${cleanHost} resolved to non-public address ${rejected}; pass allowPrivateAddresses: true only for local development or loopback tests`,
+            ),
+          );
+          return;
+        }
+        const entries = addresses
+          .map((address) => ({ address, family: isIP(address) }))
+          .filter((entry) => entry.family === 4 || entry.family === 6);
+        if (entries.length === 0) {
+          fail(
+            new TrueOpenError(
+              'NEXUS_INGRESS',
+              NEXUS_ENDPOINT_ADDRESS_FORBIDDEN,
+              `nexus endpoint host ${cleanHost} resolved to an invalid IP literal`,
+            ),
+          );
+          return;
+        }
+        if (wantAll) {
+          (callback as unknown as (e: null, a: { address: string; family: number }[]) => void)(null, entries);
+        } else {
+          callback(null, entries[0]!.address, entries[0]!.family);
+        }
+      },
+      (err: unknown) => {
+        fail(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  };
+}
+
+/** Whether `err` (or an error in its cause chain) is a structured `NEXUS_ENDPOINT_ADDRESS_FORBIDDEN` rejection. */
+export function isEndpointAddressForbidden(err: unknown): boolean {
+  let current: unknown = err;
+  for (let depth = 0; depth < 8 && current !== undefined && current !== null; depth += 1) {
+    if (current instanceof TrueOpenError && current.code === NEXUS_ENDPOINT_ADDRESS_FORBIDDEN) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
 
 const DEFAULT_KEEPALIVE_AGENT_OPTIONS: AgentOptions = {
   keepAlive: true,
@@ -140,13 +278,27 @@ class PreconnectedSocketQueue {
  * thrown -- not a single byte of the request is sent. Reused keep-alive
  * connections have already been checked.
  */
+export interface PinnedHttpsAgentOptions extends AgentOptions {
+  /**
+   * Allow connecting to non-public IP addresses (loopback, RFC 1918 private networks, link-local,
+   * CGNAT, unique-local). Off by default: every socket lookup enforces `isPublicAddress`.
+   */
+  readonly allowPrivateAddresses?: boolean;
+  /** Custom DNS resolver used by the socket lookup (injectable for deterministic tests). */
+  readonly resolve?: HostResolver;
+}
+
 export class PinnedHttpsAgent extends HttpsAgent {
   readonly expectedHash: string;
   private readonly preconnected = new PreconnectedSocketQueue();
+  private readonly defaultLookup: LookupFunction;
 
-  constructor(expectedHash: string, options?: AgentOptions) {
-    super({ keepAlive: true, ...options });
+  constructor(expectedHash: string, options?: PinnedHttpsAgentOptions) {
+    const { allowPrivateAddresses, resolve, ...agentOptions } = options ?? {};
+    const defaultLookup = agentOptions.lookup ?? createEndpointLookup(allowPrivateAddresses === true, resolve);
+    super({ keepAlive: true, ...agentOptions, lookup: defaultLookup });
     this.expectedHash = requireHash(expectedHash);
+    this.defaultLookup = defaultLookup;
   }
 
   /** Hands an already-verified TLS 1.1 socket (from an ALPN probe) into this agent for 0-RTT reuse. */
@@ -160,7 +312,7 @@ export class PinnedHttpsAgent extends HttpsAgent {
   }
 
   createConnection(
-    options: ConnectionOptions & { readonly host?: string; readonly port?: number | string },
+    options: ConnectionOptions & { readonly host?: string; readonly port?: number | string; readonly lookup?: LookupFunction },
     callback?: CreateConnectionCallback,
   ): Duplex | null | undefined {
     if (!callback) {
@@ -176,6 +328,7 @@ export class PinnedHttpsAgent extends HttpsAgent {
     }
     const socket: TLSSocket = tlsConnect({
       ...options,
+      lookup: options.lookup ?? this.defaultLookup,
       rejectUnauthorized: false,
       // SNI only accepts a hostname; leave it unset for a direct IP connection, or Node will reject it.
       ...(options.servername === undefined && host !== '' && isIP(host) === 0 ? { servername: host } : {}),
@@ -241,19 +394,43 @@ class PooledCaHttpsAgent extends HttpsAgent {
 export interface NexusTransportOptions {
   readonly baseUrl: string;
   readonly httpVersion: '1.1';
-  readonly nodeOptions?: { readonly agent: PinnedHttpsAgent };
+  readonly nodeOptions?: {
+    readonly agent?: PinnedHttpsAgent;
+    readonly lookup?: LookupFunction;
+  };
 }
 
 export interface NexusTransportPolicy {
   /**
    * What to do when an https endpoint has no tls_pubkey_hash on chain:
-   * - `certificate-authority` (default): verify the certificate through the standard CA chain.
-   *   A handshake failure is an error; the SDK never falls back to plaintext.
-   * - `reject`: the nexus endpoint must register a fingerprint; a missing one is treated as an
-   *   incomplete descriptor and the connection is refused. The env var
-   *   `NEXUS_TLS_PUBKEY_HASH_REQUIRED=1` changes the default to this mode.
+   * - `reject` (default for discovered Builder endpoints): the nexus endpoint must register a
+   *   fingerprint; a missing one is treated as an incomplete descriptor and the connection is
+   *   refused.
+   * - `certificate-authority`: verify the certificate through the standard CA chain (for manually
+   *   configured endpoints or when `allowUnpinnedBuilderTls: true` is opted in). Overridden to
+   *   `reject` whenever `NEXUS_TLS_PUBKEY_HASH_REQUIRED=1` or `strictTlsPinning: true` is active.
    */
   readonly unpinnedHttps?: 'reject' | 'certificate-authority';
+  /**
+   * Allow an `https://` / `grpcs://` Builder endpoint without an on-chain `tls_pubkey_hash` to use
+   * standard CA verification when `unpinnedHttps` is not set. Off by default, and still overridden
+   * to `'reject'` when `NEXUS_TLS_PUBKEY_HASH_REQUIRED=1` or `strictTlsPinning: true` is active.
+   */
+  readonly allowUnpinnedBuilderTls?: boolean;
+  /**
+   * Production strict TLS pinning switch: unconditionally force `'reject'` on any `https://` or
+   * `grpcs://` endpoint lacking a valid `tls_pubkey_hash`, overriding `unpinnedHttps` and
+   * `allowUnpinnedBuilderTls`. Equivalent to setting `NEXUS_TLS_PUBKEY_HASH_REQUIRED=1`.
+   */
+  readonly strictTlsPinning?: boolean;
+  /**
+   * Allow connecting to non-public endpoint addresses (loopback, RFC 1918 private ranges,
+   * link-local, CGNAT, unique-local). Off by default: endpoint literals and DNS lookup results
+   * must satisfy `isPublicAddress`, and sockets dial the validated IP directly.
+   */
+  readonly allowPrivateAddresses?: boolean;
+  /** Custom DNS resolver used by the endpoint socket lookup (injectable for tests). */
+  readonly resolve?: HostResolver;
   /**
    * Allow plaintext `http://` (and `grpc://`) endpoints. Off by default: plaintext gives no
    * confidentiality or integrity, so anyone on the network path can read or rewrite requests
@@ -299,11 +476,12 @@ export const DEFAULT_HTTP2_REPROBE_MS = 60_000;
  */
 const SHARED_AGENT_LIMIT = 64;
 const sharedPinnedAgents = new Map<string, PinnedHttpsAgent>();
+const sharedPrivatePinnedAgents = new Map<string, PinnedHttpsAgent>();
 
 /**
- * The process-wide keep-alive agent for one pinned certificate key. Every transport built for
- * that key (with shareConnections, the default) uses it, so connections are pooled per
- * Builder rather than per transport.
+ * The process-wide keep-alive agent for one pinned certificate key (public-address policy). Every
+ * transport built for that key (with shareConnections, the default) uses it, so connections are
+ * pooled per Builder rather than per transport.
  */
 export function sharedPinnedHttpsAgent(tlsPubkeyHash: string): PinnedHttpsAgent {
   const hash = requireHash(tlsPubkeyHash);
@@ -315,6 +493,21 @@ export function sharedPinnedHttpsAgent(tlsPubkeyHash: string): PinnedHttpsAgent 
       const oldest = sharedPinnedAgents.keys().next().value as string;
       sharedPinnedAgents.get(oldest)?.destroy();
       sharedPinnedAgents.delete(oldest);
+    }
+  }
+  return agent;
+}
+
+function sharedPrivatePinnedHttpsAgent(tlsPubkeyHash: string): PinnedHttpsAgent {
+  const hash = requireHash(tlsPubkeyHash);
+  let agent = sharedPrivatePinnedAgents.get(hash);
+  if (agent === undefined) {
+    agent = new PinnedHttpsAgent(hash, { allowPrivateAddresses: true });
+    sharedPrivatePinnedAgents.set(hash, agent);
+    while (sharedPrivatePinnedAgents.size > SHARED_AGENT_LIMIT) {
+      const oldest = sharedPrivatePinnedAgents.keys().next().value as string;
+      sharedPrivatePinnedAgents.get(oldest)?.destroy();
+      sharedPrivatePinnedAgents.delete(oldest);
     }
   }
   return agent;
@@ -405,9 +598,25 @@ export function isTLSPubkeyMismatch(err: unknown): boolean {
  */
 export function nexusTransportOptions(uri: string, tlsPubkeyHash = '', policy: NexusTransportPolicy = {}): NexusTransportOptions {
   const { baseUrl, pin } = resolveNexusEndpoint(uri, tlsPubkeyHash, policy);
+  const allowPrivate = policy.allowPrivateAddresses === true;
   if (pin !== '') {
-    const agent = policy.shareConnections === false ? new PinnedHttpsAgent(pin) : sharedPinnedHttpsAgent(pin);
+    const agent =
+      policy.shareConnections === false || policy.resolve !== undefined
+        ? new PinnedHttpsAgent(pin, {
+            allowPrivateAddresses: allowPrivate,
+            ...(policy.resolve !== undefined ? { resolve: policy.resolve } : {}),
+          })
+        : allowPrivate
+          ? sharedPrivatePinnedHttpsAgent(pin)
+          : sharedPinnedHttpsAgent(pin);
     return { baseUrl, httpVersion: '1.1', nodeOptions: { agent } };
+  }
+  if (!allowPrivate || policy.resolve !== undefined) {
+    return {
+      baseUrl,
+      httpVersion: '1.1',
+      nodeOptions: { lookup: createEndpointLookup(allowPrivate, policy.resolve) },
+    };
   }
   return { baseUrl, httpVersion: '1.1' };
 }
@@ -424,22 +633,30 @@ export function resolveNexusEndpoint(
   policy: Omit<NexusTransportPolicy, 'shareConnections'> = {},
 ): { readonly baseUrl: string; readonly pin: string } {
   const baseUrl = nexusHttpBaseUri(uri);
-  const hash = tlsPubkeyHash.trim() === '' ? '' : requireHash(tlsPubkeyHash);
   if (baseUrl.startsWith('https://')) {
-    if (hash !== '') return { baseUrl, pin: hash };
-    const unpinned = policy.unpinnedHttps ?? (tlsPubkeyHashRequiredByEnv() ? 'reject' : 'certificate-authority');
-    switch (unpinned) {
-      case 'certificate-authority':
-        return { baseUrl, pin: '' };
-      case 'reject':
+    const hash = tlsPubkeyHash.trim() === '' ? '' : requireHash(tlsPubkeyHash);
+    if (hash === '') {
+      if (
+        policy.unpinnedHttps !== undefined &&
+        policy.unpinnedHttps !== 'reject' &&
+        policy.unpinnedHttps !== 'certificate-authority'
+      ) {
+        throw new TrueOpenError('SDK_LOCAL', 'NEXUS_TLS_POLICY_INVALID', `unknown unpinnedHttps policy ${JSON.stringify(policy.unpinnedHttps)}`);
+      }
+      const strictRequired = policy.strictTlsPinning === true || tlsPubkeyHashRequiredByEnv();
+      const effectiveUnpinned: 'reject' | 'certificate-authority' = strictRequired
+        ? 'reject'
+        : policy.unpinnedHttps ?? (policy.allowUnpinnedBuilderTls === true ? 'certificate-authority' : 'reject');
+      if (effectiveUnpinned === 'reject') {
         throw new TrueOpenError(
           'CHAIN_REJECT',
           'NEXUS_TLS_PUBKEY_HASH_REQUIRED',
           `nexus endpoint ${baseUrl} is https but its descriptor carries no tls_pubkey_hash; the Builder must register its certificate fingerprint`,
         );
-      default:
-        throw new TrueOpenError('SDK_LOCAL', 'NEXUS_TLS_POLICY_INVALID', `unknown unpinnedHttps policy ${JSON.stringify(unpinned)}`);
+      }
     }
+    assertEndpointHostAllowed(baseUrl, policy.allowPrivateAddresses === true);
+    return { baseUrl, pin: hash };
   }
   if (baseUrl.startsWith('http://')) {
     if (policy.allowInsecureHttp !== true && !insecureHttpAllowedByEnv()) {
@@ -450,6 +667,8 @@ export function resolveNexusEndpoint(
           'For a localnet only, opt in with allowInsecureHttp: true or TRUEOPEN_ALLOW_INSECURE_HTTP=1',
       );
     }
+    if (tlsPubkeyHash.trim() !== '') requireHash(tlsPubkeyHash);
+    assertEndpointHostAllowed(baseUrl, policy.allowPrivateAddresses === true);
     warnInsecureHttp(baseUrl, policy.warn);
     return { baseUrl, pin: '' };
   }
@@ -463,6 +682,7 @@ interface SharedTransportEntry {
   readonly preferHttp2: boolean;
   readonly h1Agent: HttpAgent;
   readonly https: boolean;
+  readonly lookup: LookupFunction | undefined;
   protocol: 'unknown' | 'h2' | 'h1';
   /** When `protocol` is an 'h1' fallback of an HTTP/2-preferring https endpoint: probe again from this time on. */
   reprobeAt: number;
@@ -474,9 +694,18 @@ interface SharedTransportEntry {
   destroy(): void;
 }
 
+const defaultPublicLookup = createEndpointLookup(false);
 const sharedTransports = new Map<string, SharedTransportEntry>();
-const sharedCaHttpsAgent = new PooledCaHttpsAgent();
+const sharedCaHttpsAgent = new PooledCaHttpsAgent({ lookup: defaultPublicLookup });
+const sharedPrivateCaHttpsAgent = new PooledCaHttpsAgent();
 const sharedPlainHttpAgent = new HttpAgentClass({
+  keepAlive: true,
+  keepAliveMsecs: 30_000,
+  maxFreeSockets: 64,
+  scheduling: 'lifo',
+  lookup: defaultPublicLookup,
+});
+const sharedPrivatePlainHttpAgent = new HttpAgentClass({
   keepAlive: true,
   keepAliveMsecs: 30_000,
   maxFreeSockets: 64,
@@ -487,12 +716,13 @@ const sharedPlainHttpAgent = new HttpAgentClass({
  * TLS socket offering only `h2` whose `'secureConnect'` event is gated until SPKI sha256 matches
  * `pin`, preventing `node:http2` from sending its connection preface to an unverified peer.
  */
-function pinnedH2Socket(authority: URL, pin: string): TLSSocket {
+function pinnedH2Socket(authority: URL, pin: string, lookup?: LookupFunction): TLSSocket {
   const host = authority.hostname.replace(/^\[(.*)\]$/, '$1');
   const port = authority.port === '' ? 443 : Number(authority.port);
   const socket = tlsConnect({
     host,
     port,
+    ...(lookup !== undefined ? { lookup } : {}),
     ALPNProtocols: ['h2'],
     rejectUnauthorized: false,
     ...(isIP(host) === 0 ? { servername: host } : {}),
@@ -523,6 +753,7 @@ function probeHttpsEndpointAlpn(
   pin: string,
   h1Agent: PinnedHttpsAgent | PooledCaHttpsAgent | undefined,
   timeoutMs = 5_000,
+  lookup?: LookupFunction,
 ): Promise<'h2' | 'h1'> {
   const parsed = new URL(baseUrl);
   const host = parsed.hostname.replace(/^\[(.*)\]$/, '$1');
@@ -532,6 +763,7 @@ function probeHttpsEndpointAlpn(
     const socket = tlsConnect({
       host,
       port,
+      ...(lookup !== undefined ? { lookup } : {}),
       ALPNProtocols: ['h2', 'http/1.1'],
       rejectUnauthorized: pin === '',
       ...(isIP(host) === 0 ? { servername: host } : {}),
@@ -615,28 +847,53 @@ function expireH1Fallback(entry: SharedTransportEntry): void {
 function buildAdaptiveTransportEntry(
   baseUrl: string,
   pin: string,
-  opts: { readonly shareConnections: boolean; readonly preferHttp2: boolean; readonly reprobeMs?: number },
+  opts: {
+    readonly shareConnections: boolean;
+    readonly preferHttp2: boolean;
+    readonly reprobeMs?: number;
+    readonly allowPrivateAddresses?: boolean;
+    readonly resolve?: HostResolver;
+  },
 ): SharedTransportEntry {
   const https = baseUrl.startsWith('https://');
+  const allowPrivate = opts.allowPrivateAddresses === true;
+  const lookup: LookupFunction | undefined =
+    allowPrivate && opts.resolve === undefined ? undefined : createEndpointLookup(allowPrivate, opts.resolve);
+  const canUseSharedAgent = opts.shareConnections && opts.resolve === undefined;
   const h1HttpsAgent: PinnedHttpsAgent | PooledCaHttpsAgent | undefined = https
     ? pin !== ''
-      ? opts.shareConnections
-        ? sharedPinnedHttpsAgent(pin)
-        : new PinnedHttpsAgent(pin)
-      : opts.shareConnections
-        ? sharedCaHttpsAgent
-        : new PooledCaHttpsAgent()
+      ? canUseSharedAgent
+        ? allowPrivate
+          ? sharedPrivatePinnedHttpsAgent(pin)
+          : sharedPinnedHttpsAgent(pin)
+        : new PinnedHttpsAgent(pin, {
+            allowPrivateAddresses: allowPrivate,
+            ...(opts.resolve !== undefined ? { resolve: opts.resolve } : {}),
+          })
+      : canUseSharedAgent
+        ? allowPrivate
+          ? sharedPrivateCaHttpsAgent
+          : sharedCaHttpsAgent
+        : new PooledCaHttpsAgent(lookup !== undefined ? { lookup } : undefined)
     : undefined;
   const h1Agent: HttpAgent = https
     ? h1HttpsAgent!
-    : opts.shareConnections
-      ? sharedPlainHttpAgent
-      : new HttpAgentClass({ keepAlive: true, keepAliveMsecs: 30_000, maxFreeSockets: 64, scheduling: 'lifo' });
+    : canUseSharedAgent
+      ? allowPrivate
+        ? sharedPrivatePlainHttpAgent
+        : sharedPlainHttpAgent
+      : new HttpAgentClass({
+          keepAlive: true,
+          keepAliveMsecs: 30_000,
+          maxFreeSockets: 64,
+          scheduling: 'lifo',
+          ...(lookup !== undefined ? { lookup } : {}),
+        });
 
   const h1Transport = createConnectTransport({
     baseUrl,
     httpVersion: '1.1',
-    nodeOptions: { agent: h1Agent },
+    nodeOptions: { agent: h1Agent, ...(lookup !== undefined ? { lookup } : {}) },
   });
 
   const ensureH2Transport = (entry: SharedTransportEntry): { sessionManager: Http2SessionManager; transport: Transport } => {
@@ -644,7 +901,11 @@ function buildAdaptiveTransportEntry(
       return { sessionManager: entry.h2SessionManager, transport: entry.h2Transport };
     }
     const h2NodeOptions: SecureClientSessionOptions | undefined =
-      pin !== '' ? { createConnection: (authority: URL) => pinnedH2Socket(authority, pin) } : undefined;
+      pin !== ''
+        ? { createConnection: (authority: URL) => pinnedH2Socket(authority, pin, lookup) }
+        : lookup !== undefined
+          ? { lookup }
+          : undefined;
     const sessionManager = new Http2SessionManager(
       baseUrl,
       { idleConnectionTimeoutMs: 120_000, pingIntervalMs: 30_000 },
@@ -665,7 +926,7 @@ function buildAdaptiveTransportEntry(
     if (entry.protocol === 'h1') return entry.h1Transport;
     if (entry.protocol === 'h2') return ensureH2Transport(entry).transport;
     if (entry.probeInFlight === undefined) {
-      const p = probeHttpsEndpointAlpn(baseUrl, pin, h1HttpsAgent).finally(() => {
+      const p = probeHttpsEndpointAlpn(baseUrl, pin, h1HttpsAgent, 5_000, lookup).finally(() => {
         if (entry.probeInFlight === p) entry.probeInFlight = undefined;
       });
       entry.probeInFlight = p;
@@ -690,6 +951,7 @@ function buildAdaptiveTransportEntry(
     preferHttp2: opts.preferHttp2,
     h1Agent,
     https,
+    lookup,
     protocol: https && opts.preferHttp2 ? 'unknown' : 'h1',
     reprobeAt: 0,
     reprobeMs: Math.max(0, opts.reprobeMs ?? DEFAULT_HTTP2_REPROBE_MS),
@@ -706,7 +968,7 @@ function buildAdaptiveTransportEntry(
     },
     destroy() {
       entry.h2SessionManager?.abort();
-      if (!opts.shareConnections) {
+      if (!canUseSharedAgent) {
         h1Agent.destroy();
       }
     },
@@ -719,8 +981,9 @@ function getOrCreateSharedTransportEntry(
   pin: string,
   preferHttp2: boolean,
   reprobeMs?: number,
+  allowPrivateAddresses = false,
 ): SharedTransportEntry {
-  const key = `${baseUrl}|${pin}|${preferHttp2 ? 'h2' : 'h1'}`;
+  const key = `${baseUrl}|${pin}|${preferHttp2 ? 'h2' : 'h1'}|${allowPrivateAddresses ? 'priv' : 'pub'}`;
   let existing = sharedTransports.get(key);
   if (existing !== undefined) {
     // Refresh LRU order.
@@ -731,6 +994,7 @@ function getOrCreateSharedTransportEntry(
   existing = buildAdaptiveTransportEntry(baseUrl, pin, {
     shareConnections: true,
     preferHttp2,
+    allowPrivateAddresses,
     ...(reprobeMs !== undefined ? { reprobeMs } : {}),
   });
   sharedTransports.set(key, existing);
@@ -757,10 +1021,17 @@ export function nexusIngressTransport(uri: string, tlsPubkeyHash = '', policy: N
   }
   const { baseUrl, pin } = resolveNexusEndpoint(uri, tlsPubkeyHash, policy);
   const reprobe = policy.http2ReprobeMs !== undefined ? { reprobeMs: policy.http2ReprobeMs } : {};
-  if (policy.shareConnections === false) {
-    return buildAdaptiveTransportEntry(baseUrl, pin, { shareConnections: false, preferHttp2: true, ...reprobe }).transport;
+  const allowPrivate = policy.allowPrivateAddresses === true;
+  if (policy.shareConnections === false || policy.resolve !== undefined) {
+    return buildAdaptiveTransportEntry(baseUrl, pin, {
+      shareConnections: false,
+      preferHttp2: true,
+      allowPrivateAddresses: allowPrivate,
+      ...(policy.resolve !== undefined ? { resolve: policy.resolve } : {}),
+      ...reprobe,
+    }).transport;
   }
-  return getOrCreateSharedTransportEntry(baseUrl, pin, true, policy.http2ReprobeMs).transport;
+  return getOrCreateSharedTransportEntry(baseUrl, pin, true, policy.http2ReprobeMs, allowPrivate).transport;
 }
 
 /** Options for prewarmNexusConnections. */
@@ -837,10 +1108,17 @@ export async function prewarmNexusConnections(uri: string, tlsPubkeyHash = '', o
 
   const url = new URL('/healthz', options.baseUrl);
   const https = url.protocol === 'https:';
+  const allowPrivate = opts.allowPrivateAddresses === true;
   // The entry nexusIngressTransport uses for this endpoint under the same policy (same key).
   const sharedEntry =
-    shareConnections && preferHttp2
-      ? getOrCreateSharedTransportEntry(options.baseUrl, resolveNexusEndpoint(uri, tlsPubkeyHash, opts).pin, true, opts.http2ReprobeMs)
+    shareConnections && preferHttp2 && opts.resolve === undefined
+      ? getOrCreateSharedTransportEntry(
+          options.baseUrl,
+          resolveNexusEndpoint(uri, tlsPubkeyHash, opts).pin,
+          true,
+          opts.http2ReprobeMs,
+          allowPrivate,
+        )
       : undefined;
 
   if (https && sharedEntry !== undefined) {
@@ -849,7 +1127,7 @@ export async function prewarmNexusConnections(uri: string, tlsPubkeyHash = '', o
     if (entry.protocol === 'unknown') {
       try {
         const h1HttpsAgent = entry.h1Agent as PinnedHttpsAgent | PooledCaHttpsAgent;
-        const negotiated = await probeHttpsEndpointAlpn(options.baseUrl, entry.pin, h1HttpsAgent, timeoutMs);
+        const negotiated = await probeHttpsEndpointAlpn(options.baseUrl, entry.pin, h1HttpsAgent, timeoutMs, entry.lookup);
         if (negotiated === 'h2') entry.protocol = 'h2';
         else fallBackToH1(entry);
       } catch {
@@ -864,7 +1142,11 @@ export async function prewarmNexusConnections(uri: string, tlsPubkeyHash = '', o
       try {
         if (entry.h2SessionManager === undefined) {
           const h2NodeOptions: SecureClientSessionOptions | undefined =
-            entry.pin !== '' ? { createConnection: (authority: URL) => pinnedH2Socket(authority, entry.pin) } : undefined;
+            entry.pin !== ''
+              ? { createConnection: (authority: URL) => pinnedH2Socket(authority, entry.pin, entry.lookup) }
+              : entry.lookup !== undefined
+                ? { lookup: entry.lookup }
+                : undefined;
           const sm = new Http2SessionManager(
             options.baseUrl,
             { idleConnectionTimeoutMs: 120_000, pingIntervalMs: 30_000 },
@@ -888,6 +1170,10 @@ export async function prewarmNexusConnections(uri: string, tlsPubkeyHash = '', o
     options.nodeOptions?.agent ??
     sharedEntry?.h1Agent ??
     (https ? httpsGlobalAgent : httpGlobalAgent);
+  const prewarmLookup: LookupFunction | undefined =
+    options.nodeOptions?.lookup ??
+    sharedEntry?.lookup ??
+    (allowPrivate && opts.resolve === undefined ? undefined : createEndpointLookup(allowPrivate, opts.resolve));
   const once = (): Promise<boolean> =>
     new Promise<boolean>((resolve) => {
       let ended = false;
@@ -900,7 +1186,11 @@ export async function prewarmNexusConnections(uri: string, tlsPubkeyHash = '', o
         res.on('close', () => resolve(ended));
         res.resume();
       };
-      const req = (https ? httpsRequest : httpRequest)(url, { method: 'GET', agent }, onResponse);
+      const req = (https ? httpsRequest : httpRequest)(
+        url,
+        { method: 'GET', agent, ...(prewarmLookup !== undefined ? { lookup: prewarmLookup } : {}) },
+        onResponse,
+      );
       req.setTimeout(timeoutMs, () => req.destroy());
       req.on('error', () => resolve(false));
       req.on('close', () => resolve(ended));

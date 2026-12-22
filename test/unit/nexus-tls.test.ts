@@ -71,7 +71,7 @@ describe('verify the nexus certificate against the on-chain tls_pubkey_hash', ()
 
   it('hash matches: connects successfully even with a self-signed cert, over HTTPS', async () => {
     const before = hits;
-    const res = await get(new PinnedHttpsAgent(EXPECTED_HASH));
+    const res = await get(new PinnedHttpsAgent(EXPECTED_HASH, { allowPrivateAddresses: true }));
     expect(res.status).toBe(200);
     expect(res.body).toBe('{"status":"ok"}');
     expect(hits).toBe(before + 1);
@@ -80,14 +80,24 @@ describe('verify the nexus certificate against the on-chain tls_pubkey_hash', ()
   it('hash mismatch: disconnects immediately after the handshake, not sending a single byte of the request', async () => {
     const before = hits;
     const wrong = `0x${'ab'.repeat(32)}`;
-    await expect(get(new PinnedHttpsAgent(wrong))).rejects.toMatchObject({ code: 'NEXUS_TLS_PUBKEY_MISMATCH' });
+    await expect(get(new PinnedHttpsAgent(wrong, { allowPrivateAddresses: true }))).rejects.toMatchObject({
+      code: 'NEXUS_TLS_PUBKEY_MISMATCH',
+    });
     expect(hits).toBe(before);
   });
 
-  it('https endpoint with no on-chain hash: refuses to connect when NEXUS_TLS_PUBKEY_HASH_REQUIRED=1', () => {
+  it('https endpoint with no on-chain hash: refuses to connect by default and when NEXUS_TLS_PUBKEY_HASH_REQUIRED=1', () => {
+    expect(() => nexusTransportOptions(`https://127.0.0.1:${port}`, '', { allowPrivateAddresses: true })).toThrow(
+      expect.objectContaining({ code: 'NEXUS_TLS_PUBKEY_HASH_REQUIRED' }),
+    );
     process.env.NEXUS_TLS_PUBKEY_HASH_REQUIRED = '1';
     try {
-      expect(() => nexusTransportOptions(`https://127.0.0.1:${port}`, '')).toThrow(
+      expect(() =>
+        nexusTransportOptions(`https://127.0.0.1:${port}`, '', {
+          allowPrivateAddresses: true,
+          allowUnpinnedBuilderTls: true,
+        }),
+      ).toThrow(
         expect.objectContaining({ code: 'NEXUS_TLS_PUBKEY_HASH_REQUIRED' }),
       );
     } finally {
@@ -95,15 +105,23 @@ describe('verify the nexus certificate against the on-chain tls_pubkey_hash', ()
     }
   });
 
-  it('https endpoint with no on-chain hash: defaults to CA verification with no agent, never a plaintext fallback', () => {
-    const options = nexusTransportOptions(`https://127.0.0.1:${plainPort}`, '');
+  it('https endpoint with no on-chain hash and allowUnpinnedBuilderTls: uses CA verification with no pinned agent, never a plaintext fallback', () => {
+    const options = nexusTransportOptions(`https://127.0.0.1:${plainPort}`, '', {
+      allowPrivateAddresses: true,
+      allowUnpinnedBuilderTls: true,
+    });
     expect(options.baseUrl).toBe(`https://127.0.0.1:${plainPort}`);
     expect(options.nodeOptions?.agent).toBeUndefined();
   });
 
   it('https endpoint with no on-chain hash: a handshake failure against a plaintext peer is an error, not a downgrade', async () => {
     const before = plainHits;
-    const client = new IngressClient(nexusIngressTransport(`https://127.0.0.1:${plainPort}`, ''));
+    const client = new IngressClient(
+      nexusIngressTransport(`https://127.0.0.1:${plainPort}`, '', {
+        allowPrivateAddresses: true,
+        allowUnpinnedBuilderTls: true,
+      }),
+    );
     await expect(client.getTaskStatus('sess', 'task')).rejects.toBeTruthy();
     // A second attempt must not have learnt to go plaintext either.
     await expect(client.getTaskStatus('sess', 'task')).rejects.toBeTruthy();
@@ -112,19 +130,30 @@ describe('verify the nexus certificate against the on-chain tls_pubkey_hash', ()
 
   it('https endpoint with no on-chain hash, peer uses self-signed TLS: rejected by CA verification, no fallback', async () => {
     const before = hits;
-    const client = new IngressClient(nexusIngressTransport(`https://127.0.0.1:${port}`, ''));
+    const client = new IngressClient(
+      nexusIngressTransport(`https://127.0.0.1:${port}`, '', {
+        allowPrivateAddresses: true,
+        allowUnpinnedBuilderTls: true,
+      }),
+    );
     await expect(client.getTaskStatus('sess', 'task')).rejects.toBeTruthy();
     expect(hits).toBe(before);
   });
 
   it('rejects the removed plaintext-fallback policy instead of silently honouring it', () => {
     expect(() =>
-      nexusTransportOptions(`https://127.0.0.1:${port}`, '', { unpinnedHttps: 'plaintext-fallback' as never }),
+      nexusTransportOptions(`https://127.0.0.1:${port}`, '', {
+        allowPrivateAddresses: true,
+        unpinnedHttps: 'plaintext-fallback' as never,
+      }),
     ).toThrow(expect.objectContaining({ code: 'NEXUS_TLS_POLICY_INVALID' }));
   });
 
   it('explicitly specified https endpoint can opt into CA chain validation; a self-signed cert is still rejected, no fallback', async () => {
-    const options = nexusTransportOptions(`https://127.0.0.1:${port}`, '', { unpinnedHttps: 'certificate-authority' });
+    const options = nexusTransportOptions(`https://127.0.0.1:${port}`, '', {
+      allowPrivateAddresses: true,
+      unpinnedHttps: 'certificate-authority',
+    });
     expect(options.baseUrl).toBe(`https://127.0.0.1:${port}`);
     expect(options.nodeOptions?.agent).toBeUndefined();
     await expect(
@@ -162,6 +191,7 @@ describe('nexusTransportOptions', () => {
   it('allowInsecureHttp opts a plaintext endpoint in, with a warning', () => {
     const warnings: string[] = [];
     const options = nexusTransportOptions('grpc://127.0.0.1:8080', EXPECTED_HASH, {
+      allowPrivateAddresses: true,
       allowInsecureHttp: true,
       warn: (m) => warnings.push(m),
     });
@@ -175,7 +205,10 @@ describe('nexusTransportOptions', () => {
     process.env.TRUEOPEN_ALLOW_INSECURE_HTTP = '1';
     try {
       const warnings: string[] = [];
-      const options = nexusTransportOptions('http://127.0.0.1:8080', '', { warn: (m) => warnings.push(m) });
+      const options = nexusTransportOptions('http://127.0.0.1:8080', '', {
+        allowPrivateAddresses: true,
+        warn: (m) => warnings.push(m),
+      });
       expect(options.baseUrl).toBe('http://127.0.0.1:8080');
       expect(warnings).toHaveLength(1);
     } finally {
@@ -190,18 +223,18 @@ describe('nexusTransportOptions', () => {
    */
   it('an injected warn sink fires every time; the default console sink speaks once per endpoint', () => {
     const warnings: string[] = [];
-    const opts = { allowInsecureHttp: true, warn: (m: string) => warnings.push(m) };
+    const opts = { allowPrivateAddresses: true, allowInsecureHttp: true, warn: (m: string) => warnings.push(m) };
     nexusTransportOptions('http://127.0.0.1:9100', '', opts);
     nexusTransportOptions('http://127.0.0.1:9100', '', opts);
     expect(warnings).toHaveLength(2);
 
     const console_ = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
-      nexusTransportOptions('http://127.0.0.1:9101', '', { allowInsecureHttp: true });
-      nexusTransportOptions('http://127.0.0.1:9101', '', { allowInsecureHttp: true });
+      nexusTransportOptions('http://127.0.0.1:9101', '', { allowPrivateAddresses: true, allowInsecureHttp: true });
+      nexusTransportOptions('http://127.0.0.1:9101', '', { allowPrivateAddresses: true, allowInsecureHttp: true });
       expect(console_).toHaveBeenCalledTimes(1);
       // A different endpoint is still worth saying out loud.
-      nexusTransportOptions('http://127.0.0.1:9102', '', { allowInsecureHttp: true });
+      nexusTransportOptions('http://127.0.0.1:9102', '', { allowPrivateAddresses: true, allowInsecureHttp: true });
       expect(console_).toHaveBeenCalledTimes(2);
     } finally {
       console_.mockRestore();
@@ -209,7 +242,10 @@ describe('nexusTransportOptions', () => {
   });
 
   it('allowInsecureHttp does not relax https: an https endpoint still never falls back', () => {
-    const options = nexusTransportOptions('https://builder.example:8443', '', { allowInsecureHttp: true });
+    const options = nexusTransportOptions('https://builder.example:8443', '', {
+      allowInsecureHttp: true,
+      allowUnpinnedBuilderTls: true,
+    });
     expect(options.baseUrl).toBe('https://builder.example:8443');
     expect(options.nodeOptions?.agent).toBeUndefined();
   });
@@ -230,7 +266,9 @@ describe('nexusTransportOptions', () => {
 
 describe('manually specified --nexus-url', () => {
   it('when a fingerprint is given, verification uses it, same as the on-chain discovery path (the nexus cert is self-signed, so CA chain validation cannot work)', async () => {
-    const wrong = new IngressClient(explicitNexusTransport(`https://127.0.0.1:${port}`, `0x${'ab'.repeat(32)}`));
+    const wrong = new IngressClient(
+      explicitNexusTransport(`https://127.0.0.1:${port}`, `0x${'ab'.repeat(32)}`, { allowPrivateAddresses: true }),
+    );
     let caught: unknown;
     try {
       await wrong.getTaskStatus('sess', 'task');
@@ -241,7 +279,9 @@ describe('manually specified --nexus-url', () => {
 
     // A correct fingerprint connects fine: the cert is self-signed so CA chain validation would necessarily fail, so success here means it went through PinnedHttpsAgent.
     const before = hits;
-    const ok = new IngressClient(explicitNexusTransport(`https://127.0.0.1:${port}`, EXPECTED_HASH));
+    const ok = new IngressClient(
+      explicitNexusTransport(`https://127.0.0.1:${port}`, EXPECTED_HASH, { allowPrivateAddresses: true }),
+    );
     await ok.getTaskStatus('sess', 'task').catch(() => undefined); // The response body is not a valid Connect frame; we only care whether the handshake goes through.
     expect(hits).toBe(before + 1);
   });
@@ -252,7 +292,9 @@ describe('error classification', () => {
     const fake = new Error(`server said ${'NEXUS_TLS_PUBKEY_MISMATCH'} in its reason`);
     expect(isTLSPubkeyMismatch(fake)).toBe(false);
     // Real path: wrong fingerprint -> PinnedHttpsAgent disconnects after the handshake -> Connect wraps it as ConnectError.cause.
-    const client = new IngressClient(nexusIngressTransport(`https://127.0.0.1:${port}`, `0x${'ab'.repeat(32)}`));
+    const client = new IngressClient(
+      nexusIngressTransport(`https://127.0.0.1:${port}`, `0x${'ab'.repeat(32)}`, { allowPrivateAddresses: true }),
+    );
     let caught: unknown;
     try {
       await client.getTaskStatus('sess', 'task');

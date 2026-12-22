@@ -537,7 +537,11 @@ export async function cmdShieldBuilders(
       try {
         const transport = deps?.transportFactory
           ? deps.transportFactory(ep.serviceEndpoint, ep.tlsPubkeyHash)
-          : shieldRelayTransport(ep.serviceEndpoint, ep.tlsPubkeyHash);
+          : shieldRelayTransport(
+              ep.serviceEndpoint,
+              ep.tlsPubkeyHash,
+              cfg.allowPrivateAddresses ? { allowPrivateAddresses: true } : {},
+            );
         const relay = new ShieldRelayClient(transport);
         const policy = await relay.getPolicy();
         return {
@@ -610,7 +614,13 @@ export async function cmdShieldCreateSession(
         'provide --nexus-url (and --nexus-tls-pubkey-hash) of a ShieldRelayService-enabled Builder',
       );
     }
-    relayClient = new ShieldRelayClient(shieldRelayTransport(endpoint, cfg.nexusTlsPubkeyHash ?? ''));
+    relayClient = new ShieldRelayClient(
+      shieldRelayTransport(
+        endpoint,
+        cfg.nexusTlsPubkeyHash ?? '',
+        cfg.allowPrivateAddresses ? { allowPrivateAddresses: true } : {},
+      ),
+    );
   }
 
   const manager = new ShieldedSessionManager({

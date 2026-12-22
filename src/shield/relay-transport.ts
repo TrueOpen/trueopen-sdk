@@ -24,7 +24,13 @@ import type { SecureClientSessionOptions } from 'node:http2';
 import { createGrpcTransport } from '@connectrpc/connect-node';
 import type { GrpcTransportOptions } from '@connectrpc/connect-node';
 import type { Transport } from '@connectrpc/connect';
-import { createEndpointLookup, resolveNexusEndpoint, tlsPubkeyHashOfCertificate, tlsPubkeyMismatchError } from '../transport/nexus-tls';
+import {
+  createEndpointLookup,
+  resolveAllowPrivateAddresses,
+  resolveNexusEndpoint,
+  tlsPubkeyHashOfCertificate,
+  tlsPubkeyMismatchError,
+} from '../transport/nexus-tls';
 import type { NexusTransportPolicy } from '../transport/nexus-tls';
 
 /** Endpoint policy for shieldRelayTransport; the same switches as the IngressAPI transport. */
@@ -40,7 +46,7 @@ export function shieldRelayTransportOptions(
   policy: ShieldRelayTransportPolicy = {},
 ): GrpcTransportOptions {
   const { baseUrl, pin } = resolveNexusEndpoint(uri, tlsPubkeyHash, policy);
-  const allowPrivate = policy.allowPrivateAddresses === true;
+  const allowPrivate = resolveAllowPrivateAddresses(policy);
   const lookup: LookupFunction | undefined =
     allowPrivate && policy.resolve === undefined ? undefined : createEndpointLookup(allowPrivate, policy.resolve);
   if (pin === '') {

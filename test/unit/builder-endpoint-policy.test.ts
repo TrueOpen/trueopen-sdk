@@ -241,4 +241,83 @@ describe('builder endpoint address and TLS pin policy', () => {
       else process.env.NEXUS_TLS_PUBKEY_HASH_REQUIRED = prevEnv;
     }
   });
+
+  it('TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1 enables local loopback development but never overrides allowPrivateAddresses: false or strict TLS pinning', async () => {
+    const hub = makeStubHub(['b-loopback', 'b-public'], {
+      'b-loopback': makeDescriptor('b-loopback', `https://127.0.0.1:${port}`, EXPECTED_HASH),
+      'b-public': makeDescriptor('b-public', 'https://93.184.216.34:8443', EXPECTED_HASH),
+    });
+
+    const prevAllow = process.env.TRUEOPEN_ALLOW_PRIVATE_ADDRESSES;
+    const prevStrict = process.env.NEXUS_TLS_PUBKEY_HASH_REQUIRED;
+    process.env.TRUEOPEN_ALLOW_PRIVATE_ADDRESSES = '1';
+    delete process.env.NEXUS_TLS_PUBKEY_HASH_REQUIRED;
+    try {
+      // 1. Implicit local dev opt-in via TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1 succeeds when option is omitted.
+      const envAllowed = await resolveBuilderEndpoints(hub);
+      expect(envAllowed.errors).toHaveLength(0);
+      expect(envAllowed.endpoints.map((e) => e.builderAddress)).toEqual(['b-loopback', 'b-public']);
+      expect(nexusTransportOptions(`https://127.0.0.1:${port}`, EXPECTED_HASH).baseUrl).toBe(
+        `https://127.0.0.1:${port}`,
+      );
+
+      // 2. Explicit allowPrivateAddresses: false in caller code is never overridden by TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1.
+      const explicitFalseDiscovery = await resolveBuilderEndpoints(hub, {
+        allowPrivateAddresses: false,
+      });
+      expect(explicitFalseDiscovery.endpoints.map((e) => e.builderAddress)).toEqual(['b-public']);
+      expect(explicitFalseDiscovery.errors[0]?.error).toMatchObject({
+        code: 'NEXUS_ENDPOINT_ADDRESS_FORBIDDEN',
+      });
+      expect(() =>
+        nexusTransportOptions(`https://127.0.0.1:${port}`, EXPECTED_HASH, {
+          allowPrivateAddresses: false,
+        }),
+      ).toThrow(expect.objectContaining({ code: 'NEXUS_ENDPOINT_ADDRESS_FORBIDDEN' }));
+
+      // 3. strictTlsPinning: true unconditionally forbids private/loopback addresses even when TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1 (or allowPrivateAddresses: true) is set.
+      const strictOptDiscovery = await resolveBuilderEndpoints(hub, {
+        strictTlsPinning: true,
+        allowPrivateAddresses: true,
+      });
+      expect(strictOptDiscovery.endpoints.map((e) => e.builderAddress)).toEqual(['b-public']);
+      expect(strictOptDiscovery.errors[0]?.error).toMatchObject({
+        code: 'NEXUS_ENDPOINT_ADDRESS_FORBIDDEN',
+      });
+      expect(() =>
+        nexusTransportOptions(`https://127.0.0.1:${port}`, EXPECTED_HASH, {
+          strictTlsPinning: true,
+        }),
+      ).toThrow(expect.objectContaining({ code: 'NEXUS_ENDPOINT_ADDRESS_FORBIDDEN' }));
+      expect(() =>
+        nexusTransportOptions(`https://127.0.0.1:${port}`, EXPECTED_HASH, {
+          strictTlsPinning: true,
+          allowPrivateAddresses: true,
+        }),
+      ).toThrow(expect.objectContaining({ code: 'NEXUS_ENDPOINT_ADDRESS_FORBIDDEN' }));
+
+      // 4. NEXUS_TLS_PUBKEY_HASH_REQUIRED=1 unconditionally forbids private/loopback addresses even when TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1 is active.
+      process.env.NEXUS_TLS_PUBKEY_HASH_REQUIRED = '1';
+      const strictEnvDiscovery = await resolveBuilderEndpoints(hub, {
+        allowPrivateAddresses: true,
+      });
+      expect(strictEnvDiscovery.endpoints.map((e) => e.builderAddress)).toEqual(['b-public']);
+      expect(strictEnvDiscovery.errors[0]?.error).toMatchObject({
+        code: 'NEXUS_ENDPOINT_ADDRESS_FORBIDDEN',
+      });
+      expect(() => nexusTransportOptions(`https://127.0.0.1:${port}`, EXPECTED_HASH)).toThrow(
+        expect.objectContaining({ code: 'NEXUS_ENDPOINT_ADDRESS_FORBIDDEN' }),
+      );
+      expect(() =>
+        nexusTransportOptions(`https://127.0.0.1:${port}`, EXPECTED_HASH, {
+          allowPrivateAddresses: true,
+        }),
+      ).toThrow(expect.objectContaining({ code: 'NEXUS_ENDPOINT_ADDRESS_FORBIDDEN' }));
+    } finally {
+      if (prevAllow === undefined) delete process.env.TRUEOPEN_ALLOW_PRIVATE_ADDRESSES;
+      else process.env.TRUEOPEN_ALLOW_PRIVATE_ADDRESSES = prevAllow;
+      if (prevStrict === undefined) delete process.env.NEXUS_TLS_PUBKEY_HASH_REQUIRED;
+      else process.env.NEXUS_TLS_PUBKEY_HASH_REQUIRED = prevStrict;
+    }
+  });
 });

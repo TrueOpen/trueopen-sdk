@@ -6,6 +6,7 @@ import type { HostResolver } from '../manifest/node-fetcher';
 import {
   NEXUS_ENDPOINT_ADDRESS_FORBIDDEN,
   insecureHttpAllowedByEnv,
+  resolveAllowPrivateAddresses,
   tlsPubkeyHashRequiredByEnv,
 } from '../transport/nexus-tls';
 import { BUILDER_DESCRIPTOR_SCHEMA_V1, nexusGrpcEndpoint, nexusHttpBaseUri } from '../types/hub';
@@ -66,7 +67,9 @@ export interface ResolveBuilderEndpointsOptions {
   /**
    * Allow non-public endpoint addresses (loopback, RFC 1918 private ranges, link-local, CGNAT,
    * unique-local). Off by default: discovered Builder endpoints must resolve exclusively to public
-   * unicast addresses. Enable only for local development or loopback test fixtures.
+   * unicast addresses. Enable only for local development or loopback test fixtures (or via
+   * `TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1` when omitted; explicit `false`, `strictTlsPinning: true`,
+   * or `NEXUS_TLS_PUBKEY_HASH_REQUIRED=1` always enforces public unicast addresses).
    */
   readonly allowPrivateAddresses?: boolean;
   /**
@@ -172,7 +175,8 @@ async function validateDiscoveredBuilderEndpoint(
     );
   }
 
-  if (opts?.allowPrivateAddresses !== true) {
+  const allowPrivate = resolveAllowPrivateAddresses(opts);
+  if (!allowPrivate) {
     if (isLocalHostname(host)) {
       throw new TrueOpenError(
         'CHAIN_REJECT',

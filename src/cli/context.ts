@@ -132,7 +132,10 @@ export async function resolveNexusCandidateEndpoints(
   // An explicit --nexus-url has no on-chain descriptor to look up: the fingerprint comes from --nexus-tls-pubkey-hash (may be empty).
   if (cfg.nexusUrl) return [{ serviceEndpoint: cfg.nexusUrl, tlsPubkeyHash: cfg.nexusTlsPubkeyHash ?? '', builderAddress: '' }];
   if (!cfg.auto) throw new TrueOpenError('SDK_LOCAL', 'CLI_MISSING_NEXUS', 'missing nexus endpoint: use --nexus-url or --auto');
-  const { endpoints, errors } = await resolveBuilderEndpoints(hub, discoveryOpts);
+  const mergedDiscoveryOpts: ResolveBuilderEndpointsOptions | undefined = cfg.allowPrivateAddresses
+    ? { allowPrivateAddresses: true, ...discoveryOpts }
+    : discoveryOpts;
+  const { endpoints, errors } = await resolveBuilderEndpoints(hub, mergedDiscoveryOpts);
   if (endpoints.length === 0) {
     throw new TrueOpenError('CHAIN_REJECT', 'CLI_AUTO_NO_ENDPOINT', `--auto found no available nexus endpoint${errors.length ? ` (${errors.length} error(s))` : ''}`);
   }
@@ -284,6 +287,7 @@ export async function buildContext(cfg: CliConfig, mnemonic: string | undefined,
   const nexusCandidates = candidates.map((c) => c.serviceEndpoint);
   const pinFor = (serviceEndpoint: string): string =>
     candidates.find((c) => c.serviceEndpoint === serviceEndpoint)?.tlsPubkeyHash ?? '';
+  const transportPolicy: NexusTransportPolicy = cfg.allowPrivateAddresses ? { allowPrivateAddresses: true } : {};
 
   const clientFor = (serviceEndpoint: string): TrueOpenClient =>
     new TrueOpenClient({
@@ -291,8 +295,8 @@ export async function buildContext(cfg: CliConfig, mnemonic: string | undefined,
       userAddress: identity.address,
       chain,
       ingressTransport: cfg.nexusUrl === serviceEndpoint
-        ? explicitNexusTransport(serviceEndpoint, pinFor(serviceEndpoint))
-        : nexusTransport(serviceEndpoint, pinFor(serviceEndpoint)),
+        ? explicitNexusTransport(serviceEndpoint, pinFor(serviceEndpoint), transportPolicy)
+        : nexusTransport(serviceEndpoint, pinFor(serviceEndpoint), transportPolicy),
       // Every user signature (order, request envelope, task data request) is EIP-712 typed
       // data signed with the account key: 65 bytes R||S||V.
       wallet: privateKeyTypedDataSigner(identity.privkey),
@@ -307,7 +311,7 @@ export async function buildContext(cfg: CliConfig, mnemonic: string | undefined,
         ? {
             fetchDescriptor: fetchDescriptorBytes,
             // scheme normalization has been pushed down into nexusTransport itself.
-            ingressTransportFactory: nexusTransport,
+            ingressTransportFactory: (url: string, pin?: string) => nexusTransport(url, pin, transportPolicy),
           }
         : {}),
     });

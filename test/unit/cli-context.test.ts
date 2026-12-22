@@ -72,6 +72,55 @@ describe('cli context', () => {
       }),
     ).toEqual(['grpc://b1:8080', 'grpc://b2:8080']);
   });
+
+  it('--allow-private-addresses and TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1 enable local endpoints unless NEXUS_TLS_PUBKEY_HASH_REQUIRED=1 is set', async () => {
+    const hub = {
+      getActiveBuilderSet: async () => ({
+        builderSetId: 'genesis-1',
+        builderSetVersion: 1n,
+        effectiveHeight: 1n,
+        builders: 'b-local',
+        setHash: '00',
+      }),
+      getServiceDescriptor: async (id: string) => ({
+        participantType: 'PARTICIPANT_TYPE_BUILDER',
+        participantId: id,
+        descriptorVersion: 1n,
+        endpoints: [
+          {
+            endpointKind: 'SERVICE_ENDPOINT_KIND_NEXUS_GRPC',
+            uri: 'https://127.0.0.1:8443',
+            protocolVersion: 'v1',
+            tlsPubkeyHash: `0x${'cd'.repeat(32)}`,
+          },
+        ],
+        descriptorHash: 'aa',
+        updatedHeight: 1n,
+      }),
+    } as unknown as HubReader;
+
+    const defaultCfg = resolveConfig({ auto: true }, {});
+    await expect(resolveNexusCandidates(defaultCfg, hub)).rejects.toMatchObject({
+      code: 'CLI_AUTO_NO_ENDPOINT',
+    });
+
+    const flagCfg = resolveConfig({ auto: true, allowPrivateAddresses: true }, {});
+    expect(flagCfg.allowPrivateAddresses).toBe(true);
+    expect(await resolveNexusCandidates(flagCfg, hub)).toEqual(['https://127.0.0.1:8443']);
+
+    const envCfg = resolveConfig({ auto: true }, { TRUEOPEN_ALLOW_PRIVATE_ADDRESSES: '1' });
+    expect(envCfg.allowPrivateAddresses).toBe(true);
+    expect(await resolveNexusCandidates(envCfg, hub)).toEqual(['https://127.0.0.1:8443']);
+
+    const lockedCfg = resolveConfig(
+      { auto: true, allowPrivateAddresses: true },
+      { TRUEOPEN_ALLOW_PRIVATE_ADDRESSES: '1', NEXUS_TLS_PUBKEY_HASH_REQUIRED: '1' },
+    );
+    expect(lockedCfg.allowPrivateAddresses).toBe(false);
+    await expect(resolveNexusCandidates(lockedCfg, hub)).rejects.toMatchObject({
+      code: 'CLI_AUTO_NO_ENDPOINT',
+    });
+  });
 });
 
 /**

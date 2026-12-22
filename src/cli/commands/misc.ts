@@ -12,7 +12,10 @@ export async function cmdAddress(cfg: CliConfig, mnemonic: string): Promise<unkn
 export async function cmdBuilders(cfg: CliConfig): Promise<unknown> {
   const hub = new HubReader({ baseUrl: cfg.requireRest(), fetch: fetchLike });
   const builderSet = await hub.getActiveBuilderSet();
-  const { endpoints, errors } = await resolveBuilderEndpoints(hub);
+  const { endpoints, errors } = await resolveBuilderEndpoints(
+    hub,
+    cfg.allowPrivateAddresses ? { allowPrivateAddresses: true } : undefined,
+  );
   return {
     builderSet,
     endpoints,

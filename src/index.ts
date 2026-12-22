@@ -62,6 +62,8 @@ export {
   isEndpointAddressForbidden,
   tlsPubkeyHashRequiredByEnv,
   insecureHttpAllowedByEnv,
+  privateAddressesAllowedByEnv,
+  resolveAllowPrivateAddresses,
   NEXUS_TLS_PUBKEY_MISMATCH,
   NEXUS_ENDPOINT_ADDRESS_FORBIDDEN,
 } from './transport/nexus-tls';

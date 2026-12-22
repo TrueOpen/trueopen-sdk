@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { TrueOpenError } from '../errors/errors';
+import { resolveAllowPrivateAddresses } from '../transport/nexus-tls';
 
 /** Global options collected by commander (camelCase). */
 export interface CliOptions {
@@ -18,6 +19,7 @@ export interface CliOptions {
   gas?: string;
   keyFile?: string;
   stateDir?: string;
+  allowPrivateAddresses?: boolean;
   allowPrivateManifestHosts?: boolean;
   json?: boolean;
   verbose?: boolean;
@@ -56,6 +58,12 @@ export interface CliConfig {
    * idempotency key), so a retried command resends that order instead of placing another.
    */
   readonly stateDir: string;
+  /**
+   * `--allow-private-addresses` / TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1: allow connecting to
+   * non-public nexus endpoint addresses for local development or loopback testing. Unconditionally
+   * disabled when `NEXUS_TLS_PUBKEY_HASH_REQUIRED=1` is active.
+   */
+  readonly allowPrivateAddresses: boolean;
   /**
    * `--allow-private-manifest-hosts` / TRUEOPEN_ALLOW_PRIVATE_MANIFEST_HOSTS=1: let the manifest
    * and registry downloader connect to non-public addresses (a proxy with fake-IP DNS, a private
@@ -112,8 +120,13 @@ export function resolveConfig(o: CliOptions, env: NodeJS.ProcessEnv): CliConfig 
   const gasPrice = pick(o.gasPrice, env['TRUEOPEN_GAS_PRICE']);
   const gas = pick(o.gas, env['TRUEOPEN_GAS']) ?? '300000';
   const stateDir = pick(o.stateDir, env['TRUEOPEN_STATE_DIR']) ?? join(homedir(), '.trueopen');
+  const allowPrivateAddresses = resolveAllowPrivateAddresses(
+    o.allowPrivateAddresses === true ? { allowPrivateAddresses: true } : undefined,
+    env,
+  );
   const allowPrivateManifestHosts = o.allowPrivateManifestHosts === true || env['TRUEOPEN_ALLOW_PRIVATE_MANIFEST_HOSTS'] === '1';
   return {
+    allowPrivateAddresses,
     allowPrivateManifestHosts,
     ...(restUrl !== undefined ? { restUrl } : {}),
     ...(rpcUrl !== undefined ? { rpcUrl } : {}),

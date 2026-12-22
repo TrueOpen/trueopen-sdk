@@ -281,9 +281,13 @@ class PreconnectedSocketQueue {
 export interface PinnedHttpsAgentOptions extends AgentOptions {
   /**
    * Allow connecting to non-public IP addresses (loopback, RFC 1918 private networks, link-local,
-   * CGNAT, unique-local). Off by default: every socket lookup enforces `isPublicAddress`.
+   * CGNAT, unique-local). Off by default unless `TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1` is set;
+   * an explicit `false`, `strictTlsPinning: true`, or `NEXUS_TLS_PUBKEY_HASH_REQUIRED=1` always
+   * enforces `isPublicAddress`.
    */
   readonly allowPrivateAddresses?: boolean;
+  /** Production strict TLS pinning switch; also forces public unicast endpoint validation. */
+  readonly strictTlsPinning?: boolean;
   /** Custom DNS resolver used by the socket lookup (injectable for deterministic tests). */
   readonly resolve?: HostResolver;
 }
@@ -294,8 +298,12 @@ export class PinnedHttpsAgent extends HttpsAgent {
   private readonly defaultLookup: LookupFunction;
 
   constructor(expectedHash: string, options?: PinnedHttpsAgentOptions) {
-    const { allowPrivateAddresses, resolve, ...agentOptions } = options ?? {};
-    const defaultLookup = agentOptions.lookup ?? createEndpointLookup(allowPrivateAddresses === true, resolve);
+    const { allowPrivateAddresses, strictTlsPinning, resolve, ...agentOptions } = options ?? {};
+    const allowPrivate = resolveAllowPrivateAddresses({
+      ...(allowPrivateAddresses !== undefined ? { allowPrivateAddresses } : {}),
+      ...(strictTlsPinning !== undefined ? { strictTlsPinning } : {}),
+    });
+    const defaultLookup = agentOptions.lookup ?? createEndpointLookup(allowPrivate, resolve);
     super({ keepAlive: true, ...agentOptions, lookup: defaultLookup });
     this.expectedHash = requireHash(expectedHash);
     this.defaultLookup = defaultLookup;
@@ -426,7 +434,10 @@ export interface NexusTransportPolicy {
   /**
    * Allow connecting to non-public endpoint addresses (loopback, RFC 1918 private ranges,
    * link-local, CGNAT, unique-local). Off by default: endpoint literals and DNS lookup results
-   * must satisfy `isPublicAddress`, and sockets dial the validated IP directly.
+   * must satisfy `isPublicAddress`, and sockets dial the validated IP directly. For local
+   * development only, `TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1` enables this when `allowPrivateAddresses`
+   * is omitted. Explicit `allowPrivateAddresses: false`, `strictTlsPinning: true`, or
+   * `NEXUS_TLS_PUBKEY_HASH_REQUIRED=1` always enforces public unicast addresses.
    */
   readonly allowPrivateAddresses?: boolean;
   /** Custom DNS resolver used by the endpoint socket lookup (injectable for tests). */
@@ -487,7 +498,7 @@ export function sharedPinnedHttpsAgent(tlsPubkeyHash: string): PinnedHttpsAgent 
   const hash = requireHash(tlsPubkeyHash);
   let agent = sharedPinnedAgents.get(hash);
   if (agent === undefined) {
-    agent = new PinnedHttpsAgent(hash);
+    agent = new PinnedHttpsAgent(hash, { allowPrivateAddresses: false });
     sharedPinnedAgents.set(hash, agent);
     while (sharedPinnedAgents.size > SHARED_AGENT_LIMIT) {
       const oldest = sharedPinnedAgents.keys().next().value as string;
@@ -521,6 +532,34 @@ export function tlsPubkeyHashRequiredByEnv(env: NodeJS.ProcessEnv = process.env)
 /** When the TRUEOPEN_ALLOW_INSECURE_HTTP env var is 1/true/yes, plaintext http:// nexus endpoints are allowed (localnet only). */
 export function insecureHttpAllowedByEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   return envFlag(env.TRUEOPEN_ALLOW_INSECURE_HTTP);
+}
+
+/**
+ * When the TRUEOPEN_ALLOW_PRIVATE_ADDRESSES env var is 1/true/yes, non-public nexus endpoint
+ * addresses are opted in for local development unless overridden by explicit `allowPrivateAddresses: false`
+ * or strict TLS pinning (`strictTlsPinning: true` / `NEXUS_TLS_PUBKEY_HASH_REQUIRED=1`).
+ */
+export function privateAddressesAllowedByEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return envFlag(env.TRUEOPEN_ALLOW_PRIVATE_ADDRESSES);
+}
+
+/**
+ * Resolves the effective private-address policy:
+ * - `strictTlsPinning: true` or `NEXUS_TLS_PUBKEY_HASH_REQUIRED=1` unconditionally forbids non-public addresses.
+ * - An explicit boolean `policy.allowPrivateAddresses` (`true` or `false`) takes precedence over environment variables.
+ * - Otherwise falls back to `TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1` (default `false`).
+ */
+export function resolveAllowPrivateAddresses(
+  policy?: { readonly allowPrivateAddresses?: boolean; readonly strictTlsPinning?: boolean },
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (policy?.strictTlsPinning === true || tlsPubkeyHashRequiredByEnv(env)) {
+    return false;
+  }
+  if (policy?.allowPrivateAddresses !== undefined) {
+    return policy.allowPrivateAddresses === true;
+  }
+  return privateAddressesAllowedByEnv(env);
 }
 
 function envFlag(value: string | undefined): boolean {
@@ -598,7 +637,7 @@ export function isTLSPubkeyMismatch(err: unknown): boolean {
  */
 export function nexusTransportOptions(uri: string, tlsPubkeyHash = '', policy: NexusTransportPolicy = {}): NexusTransportOptions {
   const { baseUrl, pin } = resolveNexusEndpoint(uri, tlsPubkeyHash, policy);
-  const allowPrivate = policy.allowPrivateAddresses === true;
+  const allowPrivate = resolveAllowPrivateAddresses(policy);
   if (pin !== '') {
     const agent =
       policy.shareConnections === false || policy.resolve !== undefined
@@ -633,6 +672,8 @@ export function resolveNexusEndpoint(
   policy: Omit<NexusTransportPolicy, 'shareConnections'> = {},
 ): { readonly baseUrl: string; readonly pin: string } {
   const baseUrl = nexusHttpBaseUri(uri);
+  const strictRequired = policy.strictTlsPinning === true || tlsPubkeyHashRequiredByEnv();
+  const allowPrivate = resolveAllowPrivateAddresses(policy);
   if (baseUrl.startsWith('https://')) {
     const hash = tlsPubkeyHash.trim() === '' ? '' : requireHash(tlsPubkeyHash);
     if (hash === '') {
@@ -643,7 +684,6 @@ export function resolveNexusEndpoint(
       ) {
         throw new TrueOpenError('SDK_LOCAL', 'NEXUS_TLS_POLICY_INVALID', `unknown unpinnedHttps policy ${JSON.stringify(policy.unpinnedHttps)}`);
       }
-      const strictRequired = policy.strictTlsPinning === true || tlsPubkeyHashRequiredByEnv();
       const effectiveUnpinned: 'reject' | 'certificate-authority' = strictRequired
         ? 'reject'
         : policy.unpinnedHttps ?? (policy.allowUnpinnedBuilderTls === true ? 'certificate-authority' : 'reject');
@@ -655,11 +695,11 @@ export function resolveNexusEndpoint(
         );
       }
     }
-    assertEndpointHostAllowed(baseUrl, policy.allowPrivateAddresses === true);
+    assertEndpointHostAllowed(baseUrl, allowPrivate);
     return { baseUrl, pin: hash };
   }
   if (baseUrl.startsWith('http://')) {
-    if (policy.allowInsecureHttp !== true && !insecureHttpAllowedByEnv()) {
+    if (strictRequired || (policy.allowInsecureHttp !== true && !insecureHttpAllowedByEnv())) {
       throw new TrueOpenError(
         'SDK_LOCAL',
         'NEXUS_INSECURE_HTTP_REFUSED',
@@ -668,7 +708,7 @@ export function resolveNexusEndpoint(
       );
     }
     if (tlsPubkeyHash.trim() !== '') requireHash(tlsPubkeyHash);
-    assertEndpointHostAllowed(baseUrl, policy.allowPrivateAddresses === true);
+    assertEndpointHostAllowed(baseUrl, allowPrivate);
     warnInsecureHttp(baseUrl, policy.warn);
     return { baseUrl, pin: '' };
   }
@@ -1021,7 +1061,7 @@ export function nexusIngressTransport(uri: string, tlsPubkeyHash = '', policy: N
   }
   const { baseUrl, pin } = resolveNexusEndpoint(uri, tlsPubkeyHash, policy);
   const reprobe = policy.http2ReprobeMs !== undefined ? { reprobeMs: policy.http2ReprobeMs } : {};
-  const allowPrivate = policy.allowPrivateAddresses === true;
+  const allowPrivate = resolveAllowPrivateAddresses(policy);
   if (policy.shareConnections === false || policy.resolve !== undefined) {
     return buildAdaptiveTransportEntry(baseUrl, pin, {
       shareConnections: false,
@@ -1108,7 +1148,7 @@ export async function prewarmNexusConnections(uri: string, tlsPubkeyHash = '', o
 
   const url = new URL('/healthz', options.baseUrl);
   const https = url.protocol === 'https:';
-  const allowPrivate = opts.allowPrivateAddresses === true;
+  const allowPrivate = resolveAllowPrivateAddresses(opts);
   // The entry nexusIngressTransport uses for this endpoint under the same policy (same key).
   const sharedEntry =
     shareConnections && preferHttp2 && opts.resolve === undefined

@@ -23,6 +23,7 @@ Node >= 18 (uses global `fetch`). All configuration is via environment variables
 | `TRUEOPEN_ADDR_PREFIX` | bech32 prefix (default `trueopen`) | `trueopen` |
 | `TRUEOPEN_SIGNATURE_CHAIN_ID` | EIP-712 domain chainId the wallet signs under (ADR-0033; default `1`) | `1` |
 | `TRUEOPEN_ALLOW_INSECURE_HTTP` | `1` allows plain `http://` / `grpc://` nexus endpoints. **Localnet only.** | `1` |
+| `TRUEOPEN_ALLOW_PRIVATE_ADDRESSES` | `1` allows loopback / private nexus endpoint addresses (ignored when `NEXUS_TLS_PUBKEY_HASH_REQUIRED=1`). **Localnet only.** | `1` |
 | `TRUEOPEN_FEE_AMOUNT` / `TRUEOPEN_GAS` | tx fee amount and gas for chain writes (defaults `7500` / `300000`) | - |
 | `TRUEOPEN_MODEL_ID` | Hash32 model ID, `0x` + 64 lowercase hex (open-task) | - |
 | `TRUEOPEN_SESSION_ID` / `TRUEOPEN_TASK_ID` | the session and task to use | - |

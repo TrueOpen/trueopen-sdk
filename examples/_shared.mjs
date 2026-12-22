@@ -6,6 +6,7 @@ import {
   connectTrueOpenChainClient,
   ethSecp256k1SignerFromMnemonic,
   nexusIngressTransport,
+  privateAddressesAllowedByEnv,
   privateKeyTypedDataSigner,
   secp256k1PublicKey,
   ethSecp256k1Address,
@@ -59,14 +60,42 @@ export async function deriveIdentity(mnemonic, prefix) {
 }
 
 /**
+ * Local development endpoint policy for the runnable examples: allows private/loopback Builder
+ * addresses when `TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1` is set, or when `TRUEOPEN_REST_URL` itself
+ * targets loopback (`127.0.0.1`, `::1`, `localhost`) and `TRUEOPEN_ALLOW_PRIVATE_ADDRESSES` is not
+ * explicitly disabled (`0`/`false`/`no`). Strict pinning (`NEXUS_TLS_PUBKEY_HASH_REQUIRED=1`) still
+ * enforces public unicast addresses inside the SDK.
+ * @returns {import('../dist/index.js').NexusTransportPolicy & import('../dist/index.js').ResolveBuilderEndpointsOptions}
+ */
+export function exampleBuilderEndpointPolicy() {
+  const raw = (process.env.TRUEOPEN_ALLOW_PRIVATE_ADDRESSES ?? '').trim().toLowerCase();
+  if (raw === '0' || raw === 'false' || raw === 'no') {
+    return { allowPrivateAddresses: false };
+  }
+  if (privateAddressesAllowedByEnv()) {
+    return { allowPrivateAddresses: true };
+  }
+  try {
+    const host = new URL(process.env.TRUEOPEN_REST_URL ?? '').hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
+    if (host === '127.0.0.1' || host === '::1' || host === 'localhost') {
+      return { allowPrivateAddresses: true };
+    }
+  } catch {
+    // keep default public-only policy
+  }
+  return {};
+}
+
+/**
  * Connect transport for a nexus endpoint read from chain. https endpoints are checked against the
  * certificate fingerprint registered on chain and never downgraded to http. A localnet whose
- * endpoints are plain http:// or grpc:// needs TRUEOPEN_ALLOW_INSECURE_HTTP=1.
+ * endpoints are plain http:// or grpc:// needs TRUEOPEN_ALLOW_INSECURE_HTTP=1, and private or
+ * loopback Builder endpoints opt in via TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1.
  * @param {string} url
  * @param {string} [tlsPubkeyHash]
  */
 export function nexusTransport(url, tlsPubkeyHash = '') {
-  return nexusIngressTransport(url, tlsPubkeyHash);
+  return nexusIngressTransport(url, tlsPubkeyHash, exampleBuilderEndpointPolicy());
 }
 
 /**

@@ -19,11 +19,18 @@
 import { connect as tlsConnect } from 'node:tls';
 import type { TLSSocket } from 'node:tls';
 import { isIP } from 'node:net';
+import type { LookupFunction } from 'node:net';
 import type { SecureClientSessionOptions } from 'node:http2';
 import { createGrpcTransport } from '@connectrpc/connect-node';
 import type { GrpcTransportOptions } from '@connectrpc/connect-node';
 import type { Transport } from '@connectrpc/connect';
-import { resolveNexusEndpoint, tlsPubkeyHashOfCertificate, tlsPubkeyMismatchError } from '../transport/nexus-tls';
+import {
+  createEndpointLookup,
+  resolveAllowPrivateAddresses,
+  resolveNexusEndpoint,
+  tlsPubkeyHashOfCertificate,
+  tlsPubkeyMismatchError,
+} from '../transport/nexus-tls';
 import type { NexusTransportPolicy } from '../transport/nexus-tls';
 
 /** Endpoint policy for shieldRelayTransport; the same switches as the IngressAPI transport. */
@@ -39,9 +46,14 @@ export function shieldRelayTransportOptions(
   policy: ShieldRelayTransportPolicy = {},
 ): GrpcTransportOptions {
   const { baseUrl, pin } = resolveNexusEndpoint(uri, tlsPubkeyHash, policy);
-  if (pin === '') return { baseUrl };
+  const allowPrivate = resolveAllowPrivateAddresses(policy);
+  const lookup: LookupFunction | undefined =
+    allowPrivate && policy.resolve === undefined ? undefined : createEndpointLookup(allowPrivate, policy.resolve);
+  if (pin === '') {
+    return lookup !== undefined ? { baseUrl, nodeOptions: { lookup } } : { baseUrl };
+  }
   const nodeOptions: SecureClientSessionOptions = {
-    createConnection: (authority: URL) => pinnedH2Socket(authority, pin),
+    createConnection: (authority: URL) => pinnedH2Socket(authority, pin, lookup),
   };
   return { baseUrl, nodeOptions };
 }
@@ -58,12 +70,13 @@ export function shieldRelayTransport(uri: string, tlsPubkeyHash = '', policy: Sh
  * destroyed with NEXUS_TLS_PUBKEY_MISMATCH instead, which fails the pending call. (Destroying it
  * from an ordinary listener is not enough: http2's own listener still runs on the dead socket.)
  */
-function pinnedH2Socket(authority: URL, pin: string): TLSSocket {
+function pinnedH2Socket(authority: URL, pin: string, lookup?: LookupFunction): TLSSocket {
   const host = authority.hostname.replace(/^\[(.*)\]$/, '$1');
   const port = authority.port === '' ? 443 : Number(authority.port);
   const socket = tlsConnect({
     host,
     port,
+    ...(lookup !== undefined ? { lookup } : {}),
     ALPNProtocols: ['h2'],
     rejectUnauthorized: false,
     // SNI only accepts a hostname; leave it unset for a direct IP connection.

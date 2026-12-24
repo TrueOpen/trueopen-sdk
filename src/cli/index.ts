@@ -34,6 +34,7 @@ program
   .option('--gas-price <p>', 'gas price amount (e.g. 0.025); the denom defaults to the chain business_denom, and any other denom is refused')
   .option('--key-file <path>', 'path to the mnemonic file')
   .option('--state-dir <dir>', 'local state directory (order submit records sent orders under <dir>/opentask); default ~/.trueopen, env TRUEOPEN_STATE_DIR')
+  .option('--allow-private-addresses', 'allow non-public nexus endpoint addresses for local development or loopback testing (ignored when NEXUS_TLS_PUBKEY_HASH_REQUIRED=1); env TRUEOPEN_ALLOW_PRIVATE_ADDRESSES=1')
   .option('--allow-private-manifest-hosts', 'let the manifest and registry downloader connect to non-public addresses (a proxy with fake-IP DNS, a private mirror); the bytes are still hash-checked; env TRUEOPEN_ALLOW_PRIVATE_MANIFEST_HOSTS=1')
   .option('--json', 'JSON output')
   .option('--verbose', 'print stack trace');

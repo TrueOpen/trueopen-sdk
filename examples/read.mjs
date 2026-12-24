@@ -2,7 +2,7 @@
 // Run: TRUEOPEN_REST_URL=http://<rest-host>:1317 node examples/read.mjs
 //   Optional: TRUEOPEN_QUERY_ADDR=<address>  TRUEOPEN_SESSION_ID=<session id>  TRUEOPEN_TASK_ID=<task id>
 import { RestChainReader, HubReader, resolveBuilderEndpoints } from '../dist/index.js';
-import { env, fetchLike, show } from './_shared.mjs';
+import { env, exampleBuilderEndpointPolicy, fetchLike, show } from './_shared.mjs';
 
 const REST = env('TRUEOPEN_REST_URL');
 const reader = new RestChainReader({ baseUrl: REST, fetch: fetchLike });
@@ -30,7 +30,7 @@ if (tid) {
 }
 
 // nexus endpoints come inline in each Builder's on-chain service descriptor.
-const { endpoints, errors } = await resolveBuilderEndpoints(hub);
+const { endpoints, errors } = await resolveBuilderEndpoints(hub, exampleBuilderEndpointPolicy());
 show('nexus endpoints', endpoints);
 if (errors.length) {
   show('resolve errors', errors.map((e) => ({ builder: e.builderAddress, error: e.error instanceof Error ? e.error.message : String(e.error) })));

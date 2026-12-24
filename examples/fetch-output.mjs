@@ -11,7 +11,7 @@
 //   TRUEOPEN_ALLOW_INSECURE_HTTP=1 \      # localnet only: its nexus endpoints are plain http
 //   node examples/fetch-output.mjs
 import { resolveBuilderEndpoints } from '../dist/index.js';
-import { setup, env, poll, show } from './_shared.mjs';
+import { setup, env, exampleBuilderEndpointPolicy, poll, show } from './_shared.mjs';
 
 const { hub, client, clientFor } = await setup();
 const sessionId = env('TRUEOPEN_SESSION_ID');
@@ -27,7 +27,7 @@ show('trust anchors (from chain)', {
 
 // The output lives on the Task Builders that took the order. openTask returns them; here we only
 // have the task id, so ask every active Builder until one has it.
-const { endpoints } = await resolveBuilderEndpoints(hub);
+const { endpoints } = await resolveBuilderEndpoints(hub, exampleBuilderEndpointPolicy());
 const failures = [];
 for (const ep of endpoints) {
   // A client bound to this Builder's endpoint; https is checked against its on-chain fingerprint.

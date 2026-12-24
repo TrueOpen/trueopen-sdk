@@ -56,7 +56,9 @@ describe('tls_pubkey_hash from the descriptor is plumbed all the way to the conn
       },
       getServiceDescriptor: (address: string) => descriptorReader.getServiceDescriptor(address),
     } as unknown as HubReader;
-    const { endpoints } = await resolveBuilderEndpoints(reader);
+    const { endpoints } = await resolveBuilderEndpoints(reader, {
+      resolve: async () => ['93.184.216.34'],
+    });
     expect(endpoints).toHaveLength(1);
     expect(endpoints[0]?.serviceEndpoint).toBe('https://b.example:8443');
     expect(endpoints[0]?.tlsPubkeyHash).toBe(HASH_HEX);

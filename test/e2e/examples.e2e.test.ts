@@ -50,6 +50,7 @@ describe.skipIf(!enabled)('e2e: examples/*.mjs against the simulated network', (
       TRUEOPEN_MODEL_ID: w.MODEL_ID,
       TRUEOPEN_INITIAL_BUILDER: w.BUILDERS[0]!.address,
       TRUEOPEN_INITIAL_DEPOSIT: '100000',
+      TRUEOPEN_ALLOW_PRIVATE_ADDRESSES: '1',
     };
   });
   afterAll(async () => { await world?.close(); });

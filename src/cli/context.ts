@@ -3,6 +3,7 @@ import { GasPrice } from '@cosmjs/stargate';
 import type { StdFee } from '@cosmjs/stargate';
 import { Uint53 } from '@cosmjs/math';
 import { nexusIngressTransport } from '../transport/nexus-tls';
+import type { NexusTransportPolicy } from '../transport/nexus-tls';
 import type { Transport } from '@connectrpc/connect';
 import {
   TrueOpenClient,
@@ -17,7 +18,7 @@ import {
   TRUEOPEN_HD_PATH,
 
 } from '../index';
-import type { ChainClient } from '../index';
+import type { ChainClient, ResolveBuilderEndpointsOptions } from '../index';
 export { TRUEOPEN_HD_PATH };
 import { TrueOpenError } from '../errors/errors';
 import type { CliConfig } from './config';
@@ -71,8 +72,8 @@ export async function fetchDescriptorBytes(url: string): Promise<Uint8Array> {
  * The normalization lives here (rather than at each call site) so that the --auto single-endpoint path
  * and deterministic routing follow the same rules.
  */
-export function nexusTransport(url: string, tlsPubkeyHash = ''): Transport {
-  return nexusIngressTransport(url, tlsPubkeyHash);
+export function nexusTransport(url: string, tlsPubkeyHash = '', policy: NexusTransportPolicy = {}): Transport {
+  return nexusIngressTransport(url, tlsPubkeyHash, policy);
 }
 
 /**
@@ -85,9 +86,9 @@ export function nexusTransport(url: string, tlsPubkeyHash = ''): Transport {
  * real deployments -- nexus certificates are self-signed, so CA chain verification will
  * always fail -- so a fingerprint should always be given alongside a manually specified https endpoint.
  */
-export function explicitNexusTransport(url: string, tlsPubkeyHash = ''): Transport {
-  if (tlsPubkeyHash.trim() !== '') return nexusIngressTransport(url, tlsPubkeyHash);
-  return nexusIngressTransport(url, '', { unpinnedHttps: 'certificate-authority' });
+export function explicitNexusTransport(url: string, tlsPubkeyHash = '', policy: NexusTransportPolicy = {}): Transport {
+  if (tlsPubkeyHash.trim() !== '') return nexusIngressTransport(url, tlsPubkeyHash, policy);
+  return nexusIngressTransport(url, '', { unpinnedHttps: 'certificate-authority', ...policy });
 }
 
 /** A candidate nexus endpoint: the on-chain uri, the certificate public key hash (empty string if not registered), and the operator address of the Builder it belongs to. */
@@ -114,16 +115,27 @@ export interface NexusCandidate {
  * way to work out who to ask. Taking the first one is just gambling (in practice it produces task not
  * found).
  */
-export async function resolveNexusCandidates(cfg: CliConfig, hub: HubReader): Promise<string[]> {
-  return (await resolveNexusCandidateEndpoints(cfg, hub)).map((e) => e.serviceEndpoint);
+export async function resolveNexusCandidates(
+  cfg: CliConfig,
+  hub: HubReader,
+  discoveryOpts?: ResolveBuilderEndpointsOptions,
+): Promise<string[]> {
+  return (await resolveNexusCandidateEndpoints(cfg, hub, discoveryOpts)).map((e) => e.serviceEndpoint);
 }
 
 /** Same as resolveNexusCandidates, but also returns the on-chain tls_pubkey_hash, for verifying the certificate when connecting. */
-export async function resolveNexusCandidateEndpoints(cfg: CliConfig, hub: HubReader): Promise<NexusCandidate[]> {
+export async function resolveNexusCandidateEndpoints(
+  cfg: CliConfig,
+  hub: HubReader,
+  discoveryOpts?: ResolveBuilderEndpointsOptions,
+): Promise<NexusCandidate[]> {
   // An explicit --nexus-url has no on-chain descriptor to look up: the fingerprint comes from --nexus-tls-pubkey-hash (may be empty).
   if (cfg.nexusUrl) return [{ serviceEndpoint: cfg.nexusUrl, tlsPubkeyHash: cfg.nexusTlsPubkeyHash ?? '', builderAddress: '' }];
   if (!cfg.auto) throw new TrueOpenError('SDK_LOCAL', 'CLI_MISSING_NEXUS', 'missing nexus endpoint: use --nexus-url or --auto');
-  const { endpoints, errors } = await resolveBuilderEndpoints(hub);
+  const mergedDiscoveryOpts: ResolveBuilderEndpointsOptions | undefined = cfg.allowPrivateAddresses
+    ? { allowPrivateAddresses: true, ...discoveryOpts }
+    : discoveryOpts;
+  const { endpoints, errors } = await resolveBuilderEndpoints(hub, mergedDiscoveryOpts);
   if (endpoints.length === 0) {
     throw new TrueOpenError('CHAIN_REJECT', 'CLI_AUTO_NO_ENDPOINT', `--auto found no available nexus endpoint${errors.length ? ` (${errors.length} error(s))` : ''}`);
   }
@@ -275,6 +287,7 @@ export async function buildContext(cfg: CliConfig, mnemonic: string | undefined,
   const nexusCandidates = candidates.map((c) => c.serviceEndpoint);
   const pinFor = (serviceEndpoint: string): string =>
     candidates.find((c) => c.serviceEndpoint === serviceEndpoint)?.tlsPubkeyHash ?? '';
+  const transportPolicy: NexusTransportPolicy = cfg.allowPrivateAddresses ? { allowPrivateAddresses: true } : {};
 
   const clientFor = (serviceEndpoint: string): TrueOpenClient =>
     new TrueOpenClient({
@@ -282,8 +295,8 @@ export async function buildContext(cfg: CliConfig, mnemonic: string | undefined,
       userAddress: identity.address,
       chain,
       ingressTransport: cfg.nexusUrl === serviceEndpoint
-        ? explicitNexusTransport(serviceEndpoint, pinFor(serviceEndpoint))
-        : nexusTransport(serviceEndpoint, pinFor(serviceEndpoint)),
+        ? explicitNexusTransport(serviceEndpoint, pinFor(serviceEndpoint), transportPolicy)
+        : nexusTransport(serviceEndpoint, pinFor(serviceEndpoint), transportPolicy),
       // Every user signature (order, request envelope, task data request) is EIP-712 typed
       // data signed with the account key: 65 bytes R||S||V.
       wallet: privateKeyTypedDataSigner(identity.privkey),
@@ -298,7 +311,7 @@ export async function buildContext(cfg: CliConfig, mnemonic: string | undefined,
         ? {
             fetchDescriptor: fetchDescriptorBytes,
             // scheme normalization has been pushed down into nexusTransport itself.
-            ingressTransportFactory: nexusTransport,
+            ingressTransportFactory: (url: string, pin?: string) => nexusTransport(url, pin, transportPolicy),
           }
         : {}),
     });

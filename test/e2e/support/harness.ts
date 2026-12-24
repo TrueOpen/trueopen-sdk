@@ -67,8 +67,8 @@ export async function startWorld(): Promise<World> {
       chain: readOnlyChain,
       hub,
       taskReader,
-      ingressTransport: nexusIngressTransport(nexus[i]!.url, TLS_PUBKEY_HASH),
-      ingressTransportFactory: (uri, tls) => nexusIngressTransport(uri, tls ?? ''),
+      ingressTransport: nexusIngressTransport(nexus[i]!.url, TLS_PUBKEY_HASH, { allowPrivateAddresses: true }),
+      ingressTransportFactory: (uri, tls) => nexusIngressTransport(uri, tls ?? '', { allowPrivateAddresses: true }),
       // Distinct nonces across every client in the world (nexus rejects a replayed one).
       nonce: () => {
         nonce += 1;

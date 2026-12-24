@@ -43,11 +43,14 @@ describe('verifyAndParseBuilderDescriptor', () => {
   });
 });
 
+const PIN = `0x${'11'.repeat(32)}`;
+const PUBLIC_DNS = async (): Promise<readonly string[]> => ['93.184.216.34'];
+
 // ---- resolveBuilderEndpoints: stub reader (#41 inline endpoint model) ----
-function ref(participantId: string, uri: string): ServiceDescriptorRef {
+function ref(participantId: string, uri: string, tlsPubkeyHash = PIN): ServiceDescriptorRef {
   return {
     participantType: 'PARTICIPANT_TYPE_BUILDER', participantId, descriptorVersion: 2n,
-    endpoints: [{ endpointKind: 'SERVICE_ENDPOINT_KIND_NEXUS_GRPC', uri, protocolVersion: 'v1' }],
+    endpoints: [{ endpointKind: 'SERVICE_ENDPOINT_KIND_NEXUS_GRPC', uri, protocolVersion: 'v1', tlsPubkeyHash }],
     descriptorHash: 'aa', updatedHeight: 1n,
   };
 }
@@ -68,7 +71,7 @@ function stubReader(activeBuilders: string[], refs: Record<string, ServiceDescri
 describe('resolveBuilderEndpoints', () => {
   it('fetches inline NEXUS_GRPC endpoints for each builder in the active builder set', async () => {
     const reader = stubReader(['b-active'], { 'b-active': ref('b-active', 'https://builder.example:8080') });
-    const res = await resolveBuilderEndpoints(reader);
+    const res = await resolveBuilderEndpoints(reader, { resolve: PUBLIC_DNS });
     expect(res.errors).toHaveLength(0);
     expect(res.endpoints).toHaveLength(1);
     expect(res.endpoints[0]?.builderAddress).toBe('b-active');
@@ -77,7 +80,7 @@ describe('resolveBuilderEndpoints', () => {
 
   it('records a missing single builder descriptor in errors without blocking the rest', async () => {
     const reader = stubReader(['b1', 'b2'], { b1: ref('b1', 'https://d1:8080') });
-    const res = await resolveBuilderEndpoints(reader);
+    const res = await resolveBuilderEndpoints(reader, { resolve: PUBLIC_DNS });
     expect(res.endpoints.map((e) => e.builderAddress)).toEqual(['b1']);
     expect(res.errors).toHaveLength(1);
     expect(res.errors[0]?.builderAddress).toBe('b2');

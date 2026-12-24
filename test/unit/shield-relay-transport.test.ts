@@ -77,9 +77,11 @@ afterAll(async () => {
 });
 
 describe('shieldRelayTransport: native gRPC over HTTP/2 with the on-chain TLS pin', () => {
+  const localPolicy = { allowPrivateAddresses: true } as const;
+
   it('pin matches: the relay answers over gRPC, and no wallet or auth header is sent', async () => {
     const before = seen.length;
-    const client = new ShieldRelayClient(shieldRelayTransport(`grpcs://127.0.0.1:${tlsPort}`, PIN));
+    const client = new ShieldRelayClient(shieldRelayTransport(`grpcs://127.0.0.1:${tlsPort}`, PIN, localPolicy));
     const policy = await client.getPolicy();
     expect(policy.relayerAddress).toBe(RELAYER);
     expect(seen.length).toBe(before + 1);
@@ -95,7 +97,7 @@ describe('shieldRelayTransport: native gRPC over HTTP/2 with the on-chain TLS pi
 
   it('pin mismatch: the call fails with NEXUS_TLS_PUBKEY_MISMATCH and the server sees no request', async () => {
     const before = seen.length;
-    const client = new ShieldRelayClient(shieldRelayTransport(`grpcs://127.0.0.1:${tlsPort}`, OTHER_PIN));
+    const client = new ShieldRelayClient(shieldRelayTransport(`grpcs://127.0.0.1:${tlsPort}`, OTHER_PIN, localPolicy));
     const err = await client.getPolicy().then(
       () => undefined,
       (e: unknown) => e,
@@ -105,12 +107,19 @@ describe('shieldRelayTransport: native gRPC over HTTP/2 with the on-chain TLS pi
     expect(seen.length).toBe(before);
   });
 
-  it('https without a pin uses CA verification: the self-signed relay is refused, never downgraded', async () => {
+  it('https without a pin is rejected by default and uses CA verification when allowUnpinnedBuilderTls is enabled', async () => {
     const before = seen.length;
-    const client = new ShieldRelayClient(shieldRelayTransport(`https://127.0.0.1:${tlsPort}`));
+    expect(() => shieldRelayTransportOptions(`https://127.0.0.1:${tlsPort}`, '', localPolicy))
+      .toThrow(expect.objectContaining({ code: 'NEXUS_TLS_PUBKEY_HASH_REQUIRED' }));
+    const client = new ShieldRelayClient(
+      shieldRelayTransport(`https://127.0.0.1:${tlsPort}`, '', {
+        ...localPolicy,
+        allowUnpinnedBuilderTls: true,
+      }),
+    );
     await expect(client.getPolicy()).rejects.toThrow();
     expect(seen.length).toBe(before);
-    expect(() => shieldRelayTransportOptions(`https://127.0.0.1:${tlsPort}`, '', { unpinnedHttps: 'reject' }))
+    expect(() => shieldRelayTransportOptions(`https://127.0.0.1:${tlsPort}`, '', { ...localPolicy, unpinnedHttps: 'reject' }))
       .toThrow(expect.objectContaining({ code: 'NEXUS_TLS_PUBKEY_HASH_REQUIRED' }));
   });
 
@@ -123,7 +132,11 @@ describe('shieldRelayTransport: native gRPC over HTTP/2 with the on-chain TLS pi
       }
       const warnings: string[] = [];
       const client = new ShieldRelayClient(
-        shieldRelayTransport(`grpc://127.0.0.1:${h2cPort}`, '', { allowInsecureHttp: true, warn: (m) => warnings.push(m) }),
+        shieldRelayTransport(`grpc://127.0.0.1:${h2cPort}`, '', {
+          ...localPolicy,
+          allowInsecureHttp: true,
+          warn: (m) => warnings.push(m),
+        }),
       );
       expect(warnings).toHaveLength(1);
       expect((await client.getPolicy()).relayEnabled).toBe(true);

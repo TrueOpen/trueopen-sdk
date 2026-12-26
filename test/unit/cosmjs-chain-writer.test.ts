@@ -1,8 +1,9 @@
 import { bech32 } from '@scure/base';
 import { describe, it, expect } from 'vitest';
 import type { EncodeObject } from '@cosmjs/proto-signing';
+import { BroadcastTxError } from '@cosmjs/stargate';
 import type { IndexedTx, StdFee } from '@cosmjs/stargate';
-import { CosmjsChainWriter } from '../../src/transport/cosmjs-chain-writer';
+import { CosmjsChainWriter, DEFAULT_STARTUP_RETRY } from '../../src/transport/cosmjs-chain-writer';
 import type { TxBroadcaster } from '../../src/transport/cosmjs-chain-writer';
 import { ProtoWriter } from '../../src/codec/protobuf';
 import { TYPE_URL } from '../../src/transport/task-msgs';
@@ -50,6 +51,47 @@ const instant = { attempts: 30, intervalMs: 0, sleep: async () => {} };
 const BUILDER = bech32.encode('trueopen', bech32.toWords(new Uint8Array(20).fill(9)));
 
 const fee: StdFee = { amount: [{ denom: 'utrueopen', amount: '1' }], gas: '200000' };
+
+describe('CosmjsChainWriter: a node that has just started', () => {
+  const STARTING = new BroadcastTxError(20, 'sdk', 'the node has just started and takes transactions after its next block: mempool is full');
+  const included = indexedTx(TYPE_URL.createSession, new ProtoWriter().bytes(1, fromHex(SESSION_HEX)).uint64(2, 1n).uint64(3, 1n).finish());
+  /** The first broadcasts fail with these errors, the next one is taken. */
+  function setup(...failures: unknown[]) {
+    const waits: number[] = [];
+    let broadcasts = 0;
+    const broadcaster: TxBroadcaster = {
+      signAndBroadcastSync: async () => {
+        broadcasts += 1;
+        if (failures.length > 0) throw failures.shift();
+        return 'TXHASH';
+      },
+      getTx: async () => included,
+    };
+    const startupRetry = { ...DEFAULT_STARTUP_RETRY, sleep: async (ms: number) => void waits.push(ms) };
+    const w = new CosmjsChainWriter({ broadcaster, signerAddress: 'trueopen1me', fee, inclusion: instant, startupRetry });
+    return { create: () => w.createSession({ initialBuilder: BUILDER, initialDeposit: '0' }), waits, broadcasts: () => broadcasts };
+  }
+
+  it('sends again, about one block later and then after twice as long', async () => {
+    const t = setup(STARTING, STARTING);
+    expect((await t.create()).sessionId).toBe(SESSION_ID);
+    expect([t.broadcasts(), t.waits]).toEqual([3, [1500, 3000]]);
+  });
+
+  it('gives up after four broadcasts with a retriable error', async () => {
+    const t = setup(STARTING, STARTING, STARTING, STARTING, STARTING);
+    await expect(t.create()).rejects.toMatchObject({ code: 'CHAIN_TX_REJECTED', retriable: true, details: { codespace: 'sdk', code: 20 } });
+    expect([t.broadcasts(), t.waits]).toEqual([4, [1500, 3000, 6000]]);
+  });
+
+  it('sends nothing twice after any other failure: wrong signature, full mempool, lost connection', async () => {
+    for (const e of [new BroadcastTxError(4, 'sdk', 'signature verification failed: unauthorized'), new BroadcastTxError(20, 'sdk', 'mempool is full'), new Error('socket hang up')]) {
+      const t = setup(e);
+      await expect(t.create()).rejects.toThrow();
+      expect([t.broadcasts(), t.waits]).toEqual([1, []]);
+    }
+  });
+});
 
 describe('CosmjsChainWriter', () => {
   // node MsgCreateSessionResponse: bytes session_id=1, uint64 session_nonce=2, status=3.

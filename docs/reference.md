@@ -473,7 +473,13 @@ message wins over the Connect code; a local transport failure (socket/TLS) becom
 
 `classifyBroadcastError` turns a CosmJS `BroadcastTxError` (CheckTx rejection) into
 `CHAIN_TX_REJECTED`, keeping codespace/code/log in `details`. An account-sequence mismatch
-(sdk code 32) is retriable; matched by shape, not class name.
+(sdk code 32) is retriable, and so is sdk code 20 (the node takes no transactions at the moment);
+matched by shape, not class name.
+
+A node that has just started refuses transactions until its next block (sdk code 20 with a text
+that says so, `isNodeStartingError`). The chain writer sends the transaction again after 1.5, 3
+and 6 s (`startupRetry`); a Web3 wallet is not asked to sign again. No other failed broadcast is
+repeated.
 
 ---
 

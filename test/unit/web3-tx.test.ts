@@ -227,6 +227,22 @@ describe('Web3 chain client (CosmjsChainWriter + Web3TxBroadcaster)', () => {
     expect(rpc.broadcasts).toHaveLength(0);
   });
 
+  it('a node that has just started gets the same bytes again; the wallet signs once', async () => {
+    const starting = new BroadcastTxError(20, 'sdk', 'the node has just started and takes transactions after its next block: mempool is full');
+    const sent: string[] = [];
+    const w = countingWallet(wallet);
+    const rpc = new FakeRpc(account(stored));
+    rpc.broadcastTxSync = async (tx) => {
+      sent.push(toHex(tx));
+      if (sent.length < 3) throw starting;
+      return 'TXHASH';
+    };
+    const waits: number[] = [];
+    const b = new Web3TxBroadcaster({ rpc, wallet: w, typedDataChainId: 424242n, startupRetry: { attempts: 4, delayMs: 1500, sleep: async (ms) => void waits.push(ms) } });
+    expect(await b.signAndBroadcastSync(OWNER, [CREATE], FEE)).toBe('TXHASH');
+    expect([sent.length, new Set(sent).size, w.calls, waits]).toEqual([3, 1, 1, [1500, 3000]]);
+  });
+
   it('a CheckTx rejection is classified like the DIRECT path', async () => {
     const rpc = new FakeRpc(account(stored), undefined, new BroadcastTxError(4, 'sdk', 'signature verification failed'));
     await expect(client(rpc).createSession(CREATE_INPUT)).rejects.toMatchObject({ code: 'CHAIN_TX_REJECTED' });

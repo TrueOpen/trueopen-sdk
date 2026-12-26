@@ -3,7 +3,7 @@ import type { CreateSessionInput, DepositSessionInput, WithdrawSessionInput } fr
 import type { EncodeObject } from '@cosmjs/proto-signing';
 import type { IndexedTx, StdFee } from '@cosmjs/stargate';
 import { TrueOpenError } from '../errors/errors';
-import { classifyBroadcastError, sessionTxFailureCode } from '../errors/classify';
+import { classifyBroadcastError, isNodeStartingError, sessionTxFailureCode } from '../errors/classify';
 import {
   TYPE_URL,
   encodeMsgCreateSession,
@@ -39,7 +39,10 @@ import type {
  * advanced, and a duplicate `MsgCreateSession` wastes a fee and leaves a stray session.
  */
 export interface TxBroadcaster {
-  /** Broadcasts without waiting and returns the transaction hash. Called exactly once. */
+  /**
+   * Broadcasts without waiting and returns the transaction hash. Called once, and again only
+   * after a refusal by a node that has just started (StartupRetryPolicy).
+   */
   signAndBroadcastSync(
     signerAddress: string,
     messages: readonly EncodeObject[],
@@ -48,6 +51,38 @@ export interface TxBroadcaster {
   ): Promise<string>;
   /** Looks up a broadcast transaction; null while it is still only in the mempool. */
   getTx(id: string): Promise<IndexedTx | null>;
+  /** The broadcaster sends the same signed bytes again by itself (sendUntilStarted), so it is not called again. */
+  readonly resendsWhileStarting?: boolean;
+}
+
+/**
+ * How often a transaction is sent again when the node says it has just started and takes
+ * transactions after its next block. Nothing was accepted, so this cannot submit twice. No other
+ * failure of a broadcast is repeated.
+ */
+export interface StartupRetryPolicy {
+  /** Total broadcasts, the first one included. */
+  readonly attempts: number;
+  /** Wait before the second broadcast, about one block; doubled each time. */
+  readonly delayMs: number;
+  /** Injectable so tests do not spend real time asleep. */
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+/** Waits 1.5, 3 and 6 s. */
+export const DEFAULT_STARTUP_RETRY: StartupRetryPolicy = { attempts: 4, delayMs: 1500 };
+
+/** Runs `send` again while the node answers that it has just started; any other error is thrown at once. */
+export async function sendUntilStarted<T>(send: () => Promise<T>, policy: StartupRetryPolicy = DEFAULT_STARTUP_RETRY): Promise<T> {
+  const sleep = policy.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await send();
+    } catch (e) {
+      if (attempt >= policy.attempts || !isNodeStartingError(e)) throw e;
+    }
+    await sleep(policy.delayMs * 2 ** (attempt - 1));
+  }
 }
 
 /**
@@ -77,6 +112,8 @@ export interface CosmjsChainWriterOptions {
   readonly memo?: string;
   /** Defaults to DEFAULT_TX_INCLUSION. */
   readonly inclusion?: TxInclusionPolicy;
+  /** Defaults to DEFAULT_STARTUP_RETRY; not used by a broadcaster with resendsWhileStarting. */
+  readonly startupRetry?: StartupRetryPolicy;
 }
 
 /**
@@ -93,20 +130,18 @@ export class CosmjsChainWriter {
    * Broadcasts once, then waits for inclusion by hash.
    *
    * The split is what makes the wait resumable. `signAndBroadcastSync` is called exactly
-   * once and is never retried -- a dropped socket there leaves the outcome genuinely
-   * unknown, and re-broadcasting would sign a second transaction. Everything after it is a
+   * once and is not retried -- a dropped socket there leaves the outcome genuinely
+   * unknown, and re-broadcasting would sign a second transaction. The one exception is a node
+   * that refused the transaction because it has just started: nothing was accepted there. Everything after it is a
    * read keyed by that hash, so a dropped socket during the wait costs one more lookup and
    * nothing else.
    */
   private async broadcast(messages: EncodeObject[]): Promise<IndexedTx> {
     let hash: string;
     try {
-      hash = await this.opts.broadcaster.signAndBroadcastSync(
-        this.opts.signerAddress,
-        messages,
-        this.opts.fee,
-        this.opts.memo,
-      );
+      const { broadcaster, signerAddress, fee, memo, startupRetry } = this.opts;
+      const send = () => broadcaster.signAndBroadcastSync(signerAddress, messages, fee, memo);
+      hash = broadcaster.resendsWhileStarting === true ? await send() : await sendUntilStarted(send, startupRetry);
     } catch (e) {
       // CheckTx refused it (BroadcastTxError) -> CHAIN_TX_REJECTED with code and log kept.
       throw classifyBroadcastError(e);

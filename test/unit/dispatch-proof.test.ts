@@ -4,7 +4,7 @@ import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { DispatchResultHeaderV1Schema } from '../../src/gen/nexus/v1/dispatch_pb.js';
 import type { DispatchResultHeaderV1 } from '../../src/gen/nexus/v1/dispatch_pb.js';
-import { DispatchAcceptV1Schema, DispatchRecordStatusV1 } from '../../src/gen/task/v1/dispatch_pb.js';
+import { DispatchAcceptV1Schema, DispatchRecordStatusV1, DispatchTicketV1Schema } from '../../src/gen/task/v1/dispatch_pb.js';
 import {
   dispatchAcceptDigest,
   dispatchResultHeaderDigest,
@@ -81,6 +81,56 @@ describe('dispatch signing projections match wire vectors', () => {
     expect(toHex(dispatchAcceptDigest(header.accept!))).toBe(vector(VECTORS[2]!).digest_hex);
     // The accept names its ticket by the ticket's signing digest.
     expect(toHex(header.accept!.dispatchTicketHash)).toBe(vector(VECTORS[1]!).digest_hex);
+  });
+
+  // Fields added after the messages' first release (wire framedWhenSet). The pinned wire submodule predates them, so
+  // their vectors are copied; the decoder sees them as unknown fields, which protobuf-es keeps.
+  describe('fields added later', () => {
+    const later = (JSON.parse(readFileSync('test/fixtures/dispatch_attestation_vectors.json', 'utf8')) as { vectors: Vector[] }).vectors;
+    const TICKET = 'task.v1.DispatchTicketV1';
+    const ACCEPT = 'task.v1.DispatchAcceptV1';
+    const ticket = fromHex(vector('task_v1_dispatchticketv1').protobuf_hex);
+    const accept = fromHex(vector('task_v1_dispatchacceptv1').protobuf_hex);
+    const plus = (raw: Uint8Array, ...bytes: number[]) => Uint8Array.from([...raw, ...bytes]);
+
+    for (const v of later) {
+      it(v.name, () => {
+        const raw = fromHex(v.protobuf_hex);
+        expect(toHex(dispatchSigningPreimage(v.message_name, raw))).toBe(v.preimage_hex);
+        const digest = dispatchSigningDigest(v.message_name, raw);
+        expect(toHex(digest)).toBe(v.digest_hex);
+        expect(verifyServiceDigestSignature(fromHex(v.public_key_hex), digest, fromHex(v.signature_hex))).toBe(true);
+        // the path a client takes: decoded inside the header, then digested again
+        const decoded = v.message_name === TICKET
+          ? dispatchTicketDigest(fromBinary(DispatchTicketV1Schema, raw))
+          : dispatchAcceptDigest(fromBinary(DispatchAcceptV1Schema, raw));
+        expect(toHex(decoded)).toBe(v.digest_hex);
+      });
+    }
+
+    it('covers the ticket and every combination of the accept', () => {
+      expect(later.map((v) => v.name)).toHaveLength(4);
+    });
+
+    it('an encoded zero is refused: it would be a second encoding of the digest without the field', () => {
+      expect(() => dispatchSigningDigest(ACCEPT, plus(accept, 0x48, 0))).toThrow(/accept_height is encoded as zero/);
+      expect(() => dispatchSigningDigest(ACCEPT, plus(accept, 0x50, 0))).toThrow(/input_held is encoded as zero/);
+      expect(() => dispatchSigningDigest(TICKET, plus(ticket, 0xe0, 1, 0, 0xe8, 1, 9))).toThrow(/issue_height is encoded as zero/);
+      expect(() => dispatchSigningDigest(TICKET, plus(ticket, 0xe0, 1, 9, 0xe8, 1, 0))).toThrow(/answer_by_ms is encoded as zero/);
+    });
+
+    it('input_held is a bool; the two ticket fields come together or not at all', () => {
+      expect(() => dispatchSigningDigest(ACCEPT, plus(accept, 0x50, 2))).toThrow(/input_held out of range/);
+      expect(() => dispatchSigningDigest(TICKET, plus(ticket, 0xe0, 1, 9))).toThrow(/set together/);
+      expect(() => dispatchSigningDigest(TICKET, plus(ticket, 0xe8, 1, 9))).toThrow(/set together/);
+    });
+
+    it('changing a signed field changes the digest', () => {
+      const digest = (raw: Uint8Array, name: DispatchSignedMessageName) => toHex(dispatchSigningDigest(name, raw));
+      const seen = [accept, plus(accept, 0x48, 1), plus(accept, 0x50, 1), plus(accept, 0x48, 1, 0x50, 1)].map((r) => digest(r, ACCEPT));
+      expect(new Set(seen).size).toBe(4);
+      expect(digest(plus(ticket, 0xe0, 1, 9, 0xe8, 1, 9), TICKET)).not.toBe(digest(plus(ticket, 0xe0, 1, 9, 0xe8, 1, 8), TICKET));
+    });
   });
 
   it('refuses material wire refuses', () => {

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added: the dispatch fields of input attestation
+
+- The dispatch proof takes `DispatchTicketV1.issue_height` / `answer_by_ms` (28, 29) and
+  `DispatchAcceptV1.accept_height` / `input_held` (9, 10). Before, a stream whose ticket or accept
+  carried one of them was refused as `unknown ... field`, so the client got no output for an order
+  it paid for. A message without them keeps its digest.
+
 ### Added: a transaction refused by a node that has just started is sent again
 
 - `classifyBroadcastError` marks sdk code 20 retriable. A wrong signature (sdk code 4) stays final.

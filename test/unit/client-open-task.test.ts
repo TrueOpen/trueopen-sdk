@@ -143,6 +143,27 @@ describe('TrueOpenClient.openTask', () => {
     expect(res.context.sessionAnchorHeight).toBe(1000n);
   });
 
+  it('every OpenTask declares the input attestation fields; the only setting turns that off', async () => {
+    const headers: Headers[] = [];
+    const transport = createRouterTransport(({ service }) => {
+      service(IngressAPI, {
+        async openTask(reqs: AsyncIterable<OpenTaskRequest>, ctx: { requestHeader: Headers }) {
+          headers.push(ctx.requestHeader);
+          for await (const _ of reqs) void _;
+          return { taskId: '', accepted: true, reason: '', sessionId: SESSION };
+        },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+    });
+    const open = (over: { declareInputAttestation?: false }) => new TrueOpenClient({
+      chainId: 'trueopen-localnet-1', userAddress: USER, wallet, chain: fakeChain(), ingressTransport: transport, hub,
+      ingressTransportFactory: () => transport, nonce: () => new Uint8Array(32).fill(1), signatureChainId: 424242n, feeDenom: 'utrueopen', ...over,
+    }).openTask({ sessionId: SESSION, orderSequence: 3n, order, idempotencyKey: 'idem-1' });
+    await open({});
+    await open({ declareInputAttestation: false });
+    expect(headers.map((h) => h.get('Trueopen-Input-Attestation'))).toEqual(['1', null]);
+  });
+
   it('sends no input token statement unless a counter is configured', async () => {
     const seen = { calls: 0, frames: [] as OpenTaskRequest[] };
     await makeClient(seen).openTask({ sessionId: SESSION, orderSequence: 3n, order, idempotencyKey: 'idem-1' });

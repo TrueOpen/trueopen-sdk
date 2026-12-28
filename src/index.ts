@@ -383,7 +383,7 @@ export {
 export type { OpenTaskBody } from './transport/sdk-request-body';
 export type { SdkRequestFields, SignedSdkRequestEnvelope } from './transport/sdk-request-envelope';
 
-export { IngressClient, DEFAULT_OPEN_TASK_CHUNK_BYTES, envelopeMessage, isSessionGrantExpired } from './transport/ingress-client';
+export { IngressClient, DEFAULT_OPEN_TASK_CHUNK_BYTES, INPUT_ATTESTATION_HEADER, envelopeMessage, isSessionGrantExpired } from './transport/ingress-client';
 export {
   taskDataRequestSignBytes,
   taskDataRequestEip712Digest,

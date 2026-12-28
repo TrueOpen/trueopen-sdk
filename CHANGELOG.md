@@ -8,6 +8,9 @@
   `DispatchAcceptV1.accept_height` / `input_held` (9, 10). Before, a stream whose ticket or accept
   carried one of them was refused as `unknown ... field`, so the client got no output for an order
   it paid for. A message without them keeps its digest.
+- Every OpenTask carries `Trueopen-Input-Attestation: 1` (`INPUT_ATTESTATION_HEADER`); only then does a gateway
+  issue a ticket with these fields. **Upgrade every instance that reads the outputs before, or set
+  `declareInputAttestation: false` until then:** an older SDK cannot read an order opened with it.
 
 ### Added: a transaction refused by a node that has just started is sent again
 

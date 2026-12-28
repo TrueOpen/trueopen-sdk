@@ -154,6 +154,12 @@ export interface TrueOpenClientConfig {
    */
   readonly requestTtlBlocks?: number;
   /**
+   * `false`: do not tell the gateway that this client takes the input attestation fields on tickets and accepts
+   * (INPUT_ATTESTATION_HEADER, sent with every OpenTask by default). Set it while several instances share orders and some
+   * of them still run an older SDK: an older SDK cannot read the output of an order opened with the declaration.
+   */
+  readonly declareInputAttestation?: false;
+  /**
    * Counts an order's input tokens with the Profile's tokenizer and chat template (the SDK ships
    * no tokenizer). When set, every new order carries the user's signed count
    * (OrderInputTokensAttestationV1), which costs one more signature by the order's signer: with a
@@ -2796,6 +2802,7 @@ export class TrueOpenClient {
         usedEndpoint.set(endpoint.address, at);
         return new IngressClient(ingressTransportFactory(at.uri, at.tlsPubkeyHash)).openTask(req, {
           timeoutMs: params.ackTimeoutMs ?? 30_000,
+          ...(this.cfg.declareInputAttestation === false ? { declareInputAttestation: false } : {}),
           ...(params.signal === undefined ? {} : { signal: params.signal }),
         });
       };

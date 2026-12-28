@@ -34,7 +34,9 @@ import type { DispatchDrawCache, DispatchDrawReader } from './dispatch-draw';
  * the header's projection covers the ticket's and the accept's signatures). An absent field
  * projects as its zero value. Unknown fields, duplicate fields, non-minimal varints, wrong wire
  * types, out-of-range scalars, unknown enum values and invalid UTF-8 are refused, as wire refuses
- * them. The digest is SHA-256 of the preimage and is signed directly (no further hashing) with a
+ * them. A field marked `whenSet` was added after the message's first release: unset, it is left out of
+ * the projection, so older signatures keep their digest, and an encoded zero is refused.
+ * The digest is SHA-256 of the preimage and is signed directly (no further hashing) with a
  * 64-byte low-S R||S signature.
  */
 
@@ -68,6 +70,8 @@ interface FieldSpec {
   readonly address?: true;
   readonly hash?: true;
   readonly enumValues?: readonly number[];
+  /** wire framedWhenSet: left out of the projection when unset; an encoded zero is refused */
+  readonly whenSet?: true;
 }
 
 // Pinned field metadata, copied from wire dispatch/tables.go. None of these messages has a
@@ -107,6 +111,8 @@ const TABLES: Readonly<Record<string, Readonly<Record<number, FieldSpec>>>> = {
     23: { name: 'sticky_run_count', kind: 'varint', bits32: true },
     25: { name: 'builder_service_signature', kind: 'bytes' },
     27: { name: 'service_authorization_nonce', kind: 'varint' },
+    28: { name: 'issue_height', kind: 'varint', whenSet: true },
+    29: { name: 'answer_by_ms', kind: 'varint', whenSet: true },
   },
   'task.v1.DispatchAcceptV1': {
     1: { name: 'schema_version', kind: 'varint', bits32: true },
@@ -117,6 +123,8 @@ const TABLES: Readonly<Record<string, Readonly<Record<number, FieldSpec>>>> = {
     6: { name: 'member', kind: 'message', message: 'task.v1.CandidateMemberRefV1' },
     7: { name: 'service_authorization_nonce', kind: 'varint' },
     8: { name: 'service_signature', kind: 'bytes' },
+    9: { name: 'accept_height', kind: 'varint', whenSet: true },
+    10: { name: 'input_held', kind: 'varint', boolean: true, whenSet: true },
   },
   'task.v1.CandidateMemberRefV1': {
     1: { name: 'candidate_pool_snapshot_id', kind: 'bytes', hash: true },
@@ -187,6 +195,7 @@ function decode(name: string, raw: Uint8Array, depth: number): Decoded {
       if (field.enumValues !== undefined && !field.enumValues.includes(Number(v.value))) {
         throw malformed(`${name}.${field.name} has an unknown enum value`);
       }
+      if (field.whenSet === true && v.value === 0n) throw malformed(`${name}.${field.name} is encoded as zero`);
       out.set(Number(number), { varint: v.value, bytes: new Uint8Array() });
       continue;
     }
@@ -205,6 +214,9 @@ function decode(name: string, raw: Uint8Array, depth: number): Decoded {
     }
     if (field.kind === 'message') decode(field.message!, bytes, depth + 1);
     out.set(Number(number), { varint: 0n, bytes });
+  }
+  if (name === 'task.v1.DispatchTicketV1' && out.has(28) !== out.has(29)) {
+    throw malformed(`${name}: issue_height and answer_by_ms are set together`);
   }
   return out;
 }
@@ -237,6 +249,7 @@ function canonicalFields(name: string, raw: Uint8Array, excludeSignatures: boole
   for (const n of numbers) {
     const field = spec[n]!;
     if (excludeSignatures && SIGNATURE_FIELDS.has(field.name)) continue;
+    if (field.whenSet === true && !values.has(n)) continue;
     fields.push(canonicalValue(field, values.get(n) ?? { varint: 0n, bytes: new Uint8Array() }, depth));
   }
   return fields;

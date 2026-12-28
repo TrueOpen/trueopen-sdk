@@ -65,6 +65,13 @@ import type { TaskDataObjectRef, ByteRange } from './task-data-signbytes';
  */
 export const DEFAULT_OPEN_TASK_CHUNK_BYTES = 64 * 1024;
 
+/**
+ * OpenTask HTTP header that says: whoever reads this order's output takes the ticket's issue_height / answer_by_ms and the
+ * accept's input_held (output/dispatch-proof.ts). Without it, or with any value but `1`, the gateway issues a ticket without
+ * them. It is not signed and is not part of the order.
+ */
+export const INPUT_ATTESTATION_HEADER = 'Trueopen-Input-Attestation';
+
 /** OpenTask request (header fields plus the input body to be chunked). */
 export interface OpenTaskInput {
   /** Protobuf bytes of the frozen SignedOrderV2. */
@@ -218,9 +225,13 @@ export class IngressClient {
    *  - the input body goes over chunk frames and is not part of body_digest;
    *  - request_envelope's expiry **must be a block height** (0 < expiry < 1e12; anything above
    *    that is Unix milliseconds, which OpenTask does not accept);
-   *  - the envelope is wallet-signed and never carries a session grant.
+   *  - the envelope is wallet-signed and never carries a session grant;
+   *  - every call carries INPUT_ATTESTATION_HEADER unless `declareInputAttestation` is false.
    */
-  async openTask(req: OpenTaskInput, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<OpenTaskAck> {
+  async openTask(
+    req: OpenTaskInput,
+    options?: { signal?: AbortSignal; timeoutMs?: number; declareInputAttestation?: boolean },
+  ): Promise<OpenTaskAck> {
     // A session-signed OpenTask is allowed only under a grant for the order's own user (wire PR
     // #43); the Builder would refuse any other with SDK_AUTH_SESSION_GRANT_INVALID.
     const grant = req.requestEnvelope.sessionGrant;
@@ -263,7 +274,11 @@ export class IngressClient {
       }
     }
 
-    const res = await this.client.openTask(frames(), options);
+    const { declareInputAttestation, ...call } = options ?? {};
+    const res = await this.client.openTask(
+      frames(),
+      declareInputAttestation === false ? call : { ...call, headers: { [INPUT_ATTESTATION_HEADER]: '1' } },
+    );
     return {
       taskId: responseHash32('OpenTaskResponse.task_id', res.taskId),
       accepted: res.accepted,

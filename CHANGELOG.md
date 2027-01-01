@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added: a server can replace the signature library
+
+- **Added:** `setEcdsaBackend(backend)` replaces the ECDSA sign, recover and verify used for orders
+  and service signatures, for a server that signs many orders. The default is unchanged, and the SDK
+  takes no new dependency. A backend whose answers differ from the default is refused with
+  `SDK_LOCAL_ECDSA_BACKEND_MISMATCH`.
+
 ### Changed: the configuration is checked per feature; one spelling of task types; the draw check always needs the weight inputs
 
 - **Added:** `TrueOpenClientConfig.features` names the features a client will serve

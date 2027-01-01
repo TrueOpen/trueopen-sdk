@@ -9,6 +9,13 @@
   takes no new dependency. A backend whose answers differ from the default is refused with
   `SDK_LOCAL_ECDSA_BACKEND_MISMATCH`.
 
+### Added: a transaction refused by a node that has just started is sent again
+
+- `classifyBroadcastError` marks sdk code 20 retriable. A wrong signature (sdk code 4) stays final.
+- The chain writer and `Web3TxBroadcaster` repeat a broadcast only after the refusal "the node has
+  just started and takes transactions after its next block": three times, after 1.5, 3 and 6 s
+  (`startupRetry`). New: `isNodeStartingError`.
+
 ### Changed: the configuration is checked per feature; one spelling of task types; the draw check always needs the weight inputs
 
 - **Added:** `TrueOpenClientConfig.features` names the features a client will serve

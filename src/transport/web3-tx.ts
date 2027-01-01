@@ -11,7 +11,8 @@ import { signTypedDataAs, typedDataDigest } from '../signer/typed-data-signer';
 import type { TypedData, TypedDataSigner } from '../signer/typed-data-signer';
 import { bytesEqual, toHex } from '../util/bytes';
 import { aminoMsgFromEncodeObject, canonicalAminoSignDoc, web3Fee } from './amino-json';
-import type { TxBroadcaster } from './cosmjs-chain-writer';
+import { sendUntilStarted } from './cosmjs-chain-writer';
+import type { StartupRetryPolicy, TxBroadcaster } from './cosmjs-chain-writer';
 import { TYPE_URL, encodeMsgCancelOrder, encodeMsgCreateIsolatedSession, encodeMsgCreateSession, encodeMsgUpdateSessionKey } from './task-msgs';
 import type { MsgCancelOrder, MsgCreateIsolatedSession, MsgCreateSession, MsgUpdateSessionKey } from './task-msgs';
 import { SESSION_FUNDING_TYPE_URL, encodeDepositSession, encodeWithdrawSession } from './session-funding';
@@ -229,6 +230,8 @@ export interface Web3TxBroadcasterOptions {
   readonly wallet: TypedDataSigner;
   /** The EIP-712 domain chainId (the wallet's network; the client's signatureChainId). */
   readonly typedDataChainId: bigint | number | string;
+  /** Defaults to DEFAULT_STARTUP_RETRY. The signed bytes are sent again; the wallet is not asked twice. */
+  readonly startupRetry?: StartupRetryPolicy;
 }
 
 /**
@@ -236,6 +239,7 @@ export interface Web3TxBroadcasterOptions {
  * Web3 path shares its broadcast-once-then-poll handling and its error classification.
  */
 export class Web3TxBroadcaster implements TxBroadcaster {
+  readonly resendsWhileStarting = true;
   private chainId: Promise<string> | undefined;
   private readonly typedDataChainId: bigint;
 
@@ -278,7 +282,7 @@ export class Web3TxBroadcaster implements TxBroadcaster {
       typedDataChainId: this.typedDataChainId,
       msg: messages[0]!,
     });
-    return this.opts.rpc.broadcastTxSync(signed.txBytes);
+    return sendUntilStarted(() => this.opts.rpc.broadcastTxSync(signed.txBytes), this.opts.startupRetry);
   }
 
   getTx(id: string): Promise<IndexedTx | null> {

@@ -255,23 +255,34 @@ export function sessionTxFailureCode(code: number, log: string | undefined, code
 }
 
 /**
+ * True for the refusal a node gives between its start and its next block: sdk code 20
+ * (ErrMempoolIsFull) with that text (validator app/check_tx.go). The transaction was not taken and
+ * the account sequence is unchanged, so the same bytes can be sent again about one block later.
+ * A wrong signature is sdk code 4 and never matches.
+ */
+export function isNodeStartingError(err: unknown): boolean {
+  return isBroadcastTxError(err) && err.codespace === 'sdk' && err.code === 20 && /\bnode has just started\b/.test(err.log ?? '');
+}
+
+/**
  * Turns a CheckTx failure (CosmJS `BroadcastTxError`) into `CHAIN_TX_REJECTED`, keeping the
  * codespace, code and log in `details`. The transaction never entered the mempool, so an
- * account sequence mismatch (sdk code 32) is safe to re-sign and retry; everything else will
- * be rejected the same way again. A session-key registration failure gets its own code
+ * account sequence mismatch (sdk code 32) is safe to re-sign and retry, and so is a node that
+ * takes no transactions at the moment (sdk code 20: its mempool is full, or it has just started,
+ * see isNodeStartingError); everything else will be rejected the same way again. A session-key registration failure gets its own code
  * (sessionTxFailureCode), with `details.txFailure: 'CHAIN_TX_REJECTED'`. Other errors are
  * returned unchanged.
  */
 export function classifyBroadcastError(err: unknown): unknown {
   if (!isBroadcastTxError(err)) return err;
-  const sequenceMismatch = err.codespace === 'sdk' && err.code === 32;
+  const retriable = err.codespace === 'sdk' && (err.code === 32 || err.code === 20);
   const session = sessionTxFailureCode(err.code, err.log, err.codespace);
   return new TrueOpenError(
     'CHAIN_REJECT',
     session ?? 'CHAIN_TX_REJECTED',
     `tx rejected by CheckTx (codespace ${err.codespace}, code ${err.code}): ${err.log ?? ''}`,
     {
-      retriable: sequenceMismatch,
+      retriable,
       category: 'chain-rejected',
       details: { codespace: err.codespace, code: err.code, log: err.log, ...(session !== undefined ? { txFailure: 'CHAIN_TX_REJECTED' } : {}) },
       cause: err,

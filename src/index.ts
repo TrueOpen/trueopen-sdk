@@ -2,7 +2,7 @@ export const SDK_WIRE_VERSION = 'SDK_WIRE_V1' as const;
 
 export { TrueOpenError, dataError } from './errors/errors';
 export type { ErrorFamily, ErrorCategory, TrueOpenErrorOptions } from './errors/errors';
-export { classifyNexusError, classifyBroadcastError, nexusErrorCode, sessionTxFailureCode } from './errors/classify';
+export { classifyNexusError, classifyBroadcastError, isNodeStartingError, nexusErrorCode, sessionTxFailureCode } from './errors/classify';
 
 // Task lifecycle enums come straight from the wire contract.
 export { TaskPhase, AssignmentStatus, ReceiptStatus, VerificationStatus, SettlementStatus } from './gen/task/v1/assignment_pb.js';
@@ -97,8 +97,8 @@ export type {
 
 export { taskRegistry } from './transport/cosmjs-registry';
 export { CosmjsChainWriter, composeChainClient } from './transport/cosmjs-chain-writer';
-export type { TxBroadcaster, CosmjsChainWriterOptions, TxInclusionPolicy } from './transport/cosmjs-chain-writer';
-export { DEFAULT_TX_INCLUSION } from './transport/cosmjs-chain-writer';
+export type { TxBroadcaster, CosmjsChainWriterOptions, StartupRetryPolicy, TxInclusionPolicy } from './transport/cosmjs-chain-writer';
+export { DEFAULT_STARTUP_RETRY, DEFAULT_TX_INCLUSION } from './transport/cosmjs-chain-writer';
 
 export {
   createTrueOpenChainClient,

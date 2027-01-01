@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { ConnectError, Code, createRouterTransport } from '@connectrpc/connect';
 import { BroadcastTxError } from '@cosmjs/stargate';
 import type { IndexedTx } from '@cosmjs/stargate';
-import { classifyNexusError, classifyBroadcastError, nexusErrorCode } from '../../src/errors/classify';
+import { classifyNexusError, classifyBroadcastError, isNodeStartingError, nexusErrorCode } from '../../src/errors/classify';
 import { TrueOpenError, dataError } from '../../src/errors/errors';
 import { IngressClient } from '../../src/transport/ingress-client';
 import { IngressAPI } from '../../src/gen/nexus/v1/ingress_pb.js';
@@ -127,6 +127,28 @@ describe('classifyNexusError', () => {
     await expect(ingress.raw.getTaskStatus({ sessionId: 's', taskId: 't' })).rejects.toMatchObject({ code: 'NEXUS_DATA_NOT_FOUND', category: 'not-found' });
     const it = ingress.raw.getTaskEvents({ sessionId: 's', taskId: 't' })[Symbol.asyncIterator]();
     await expect(it.next()).rejects.toMatchObject({ code: 'NEXUS_DATA_EXPIRED', category: 'expired', retriable: true });
+  });
+});
+
+describe('a node that has just started (validator app/check_tx.go)', () => {
+  const STARTING = 'the node has just started and takes transactions after its next block: mempool is full';
+
+  it('is retriable; a wrong signature, and the same text under another code, are not', () => {
+    const c = classifyBroadcastError(new BroadcastTxError(20, 'sdk', STARTING)) as TrueOpenError;
+    expect([c.code, c.retriable, isNodeStartingError(new BroadcastTxError(20, 'sdk', STARTING))]).toEqual(['CHAIN_TX_REJECTED', true, true]);
+    const others: [number, string, string][] = [
+      [4, 'sdk', 'signature verification failed; please verify account number (0) and chain-id (x): unauthorized'],
+      [4, 'sdk', STARTING],
+      [20, 'task', STARTING],
+      [8, 'sdk', 'invalid pubkey'],
+    ];
+    for (const [code, codespace, log] of others) {
+      const e = new BroadcastTxError(code, codespace, log);
+      expect([(classifyBroadcastError(e) as TrueOpenError).retriable, isNodeStartingError(e)]).toEqual([false, false]);
+    }
+    // A full mempool is worth another try too, but is not taken for a node that has just started.
+    const full = new BroadcastTxError(20, 'sdk', 'mempool is full');
+    expect([(classifyBroadcastError(full) as TrueOpenError).retriable, isNodeStartingError(full)]).toEqual([true, false]);
   });
 });
 

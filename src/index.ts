@@ -332,6 +332,8 @@ export {
   verifyEip712,
   TRUEOPEN_HD_PATH,
 } from './signer/eth-secp256k1';
+export { setEcdsaBackend, ecdsaBackend, defaultEcdsaBackend } from './signer/ecdsa';
+export type { EcdsaBackend } from './signer/ecdsa';
 export {
   privateKeyTypedDataSigner,
   eip1193TypedDataSigner,

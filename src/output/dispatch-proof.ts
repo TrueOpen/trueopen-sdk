@@ -1,5 +1,4 @@
 import { toBinary } from '@bufbuild/protobuf';
-import { secp256k1 } from '@noble/curves/secp256k1';
 import type { DispatchResultHeaderV1 } from '../gen/nexus/v1/dispatch_pb.js';
 import { DispatchResultHeaderV1Schema } from '../gen/nexus/v1/dispatch_pb.js';
 import type { DispatchAcceptV1, DispatchTicketV1 } from '../gen/task/v1/dispatch_pb.js';
@@ -16,6 +15,7 @@ import type { ParticipantTypeName } from '../types/hub';
 import { bytesEqual } from '../util/bytes';
 import { verifyDispatchDraw } from './dispatch-draw';
 import type { DispatchDrawCache, DispatchDrawReader } from './dispatch-draw';
+import { ecdsaBackend } from '../signer/ecdsa';
 
 /**
  * Direct-dispatch signing projections and signature checks for the three messages a client sees
@@ -284,7 +284,7 @@ export function verifyServiceDigestSignature(pubKey: Uint8Array, digest: Uint8Ar
   if (digest.length !== 32 || signature.length !== 64) return false;
   if (pubKey.length !== 33 || (pubKey[0] !== 2 && pubKey[0] !== 3)) return false;
   try {
-    return secp256k1.verify(signature, digest, pubKey, { lowS: true });
+    return ecdsaBackend().verify(digest, signature, pubKey);
   } catch {
     return false;
   }

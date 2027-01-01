@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added: a server can replace the signature library
+
+- **Added:** `setEcdsaBackend(backend)` replaces the ECDSA sign, recover and verify used for orders
+  and service signatures, for a server that signs many orders. The default is unchanged, and the SDK
+  takes no new dependency. A backend whose answers differ from the default is refused with
+  `SDK_LOCAL_ECDSA_BACKEND_MISMATCH`.
+
 ### Added: a transaction refused by a node that has just started is sent again
 
 - `classifyBroadcastError` marks sdk code 20 retriable. A wrong signature (sdk code 4) stays final.

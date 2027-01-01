@@ -3,6 +3,7 @@ import { keccak_256 } from '@noble/hashes/sha3';
 import { bech32 } from '@scure/base';
 import { concatBytes, toHex } from '../util/bytes';
 import { TrueOpenError } from '../errors/errors';
+import { ecdsaBackend } from './ecdsa';
 
 /**
  * EVM-style secp256k1 identity (the scheme on-chain accounts use).
@@ -115,10 +116,8 @@ export function privKeyEip712Signer(privKey: Uint8Array): Eip712Signer {
         `EIP-712 signing digest must be exactly 32 bytes, got ${digest.length}`,
       );
     }
-    // @noble outputs low-S with a recovery bit by default.
-    const sig = secp256k1.sign(digest, privKey);
-    if (sig.recovery === undefined) throw badKey('signature is missing its recovery bit');
-    return concatBytes(sig.toCompactRawBytes(), new Uint8Array([27 + sig.recovery]));
+    const sig = ecdsaBackend().sign(digest, privKey);
+    return concatBytes(sig.compact, new Uint8Array([27 + sig.recovery]));
   };
 }
 
@@ -134,7 +133,7 @@ export function recoverEip712PubKey(digest: Uint8Array, sig: Uint8Array): Uint8A
   const { compact, recovery } = splitSig65(sig);
   const parsed = secp256k1.Signature.fromCompact(compact);
   if (parsed.hasHighS()) throw badKey('signature must be low-S');
-  return parsed.addRecoveryBit(recovery).recoverPublicKey(digest).toRawBytes(true);
+  return ecdsaBackend().recover(digest, compact, recovery);
 }
 
 /** Recovers the signer's address from a 65-byte signature. */
